@@ -1,4 +1,4 @@
-import { act, screen } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { setAuth } from "@/api/client";
 import Approvals from "@/pages/Approvals";
@@ -46,4 +46,75 @@ test("a 409 tells the user someone else already decided", async () => {
   const btn = await screen.findByRole("button", { name: "Approve" });
   await act(() => userEvent.click(btn));
   expect(await screen.findByText("Someone else already decided this one.")).toBeInTheDocument();
+});
+
+function posted(spy: ReturnType<typeof respond>) {
+  const call = spy.mock.calls.find(([, init]) => init?.method === "POST");
+  return call ? JSON.parse(String(call[1]!.body)) : null;
+}
+
+const decided = (body: unknown) => [200, { ...approval, status: "approved", ...(body as object) }] as [number, unknown];
+
+test("a question takes an answer, and suggested answers fill it in", async () => {
+  signInAs("operator");
+  const question = { ...approval, kind: "question", action_tool: "control.ask_human", description: "Which day suits the installer?", options: ["Tue", "Wed"], min_role: "operator", editable_fields: [] };
+  const spy = respond((_u, init) => (init?.method === "POST" ? decided({}) : [200, [question]]));
+  renderWithApp(<Approvals />);
+  const target = await screen.findByRole("button", { name: "Wed" });
+  await act(() => userEvent.click(target));
+  expect(screen.getByLabelText("Your answer")).toHaveValue("Wed");
+  await act(() => userEvent.click(screen.getByRole("button", { name: "Send answer" })));
+  expect(posted(spy)).toEqual({ approved: true, answer: "Wed" });
+  expect(await screen.findByText("Answer sent — the agent is continuing.")).toBeInTheDocument();
+});
+
+test("sending an empty answer does nothing", async () => {
+  signInAs("operator");
+  const question = { ...approval, kind: "question", description: "Which day?", options: [], min_role: "operator", editable_fields: [] };
+  const spy = respond(() => [200, [question]]);
+  renderWithApp(<Approvals />);
+  const target = await screen.findByRole("button", { name: "Send answer" });
+  await act(() => userEvent.click(target));
+  expect(posted(spy)).toBeNull();
+  expect(screen.getByLabelText("Your answer")).toHaveFocus();
+});
+
+test("approve with edits sends only changed values, with identifiers locked", async () => {
+  signInAs("operator");
+  const discount = { ...approval, kind: "action", action_tool: "crm.apply_discount", action_args: { deal_id: "d1", discount_pct: 15 }, description: "Apply a 15% discount", editable_fields: ["discount_pct"], min_role: "operator" };
+  const spy = respond((_u, init) => (init?.method === "POST" ? decided({}) : [200, [discount]]));
+  renderWithApp(<Approvals />);
+  const target = await screen.findByRole("button", { name: "Edit" });
+  await act(() => userEvent.click(target));
+  expect(screen.getByText(/Stays the same: Deal id/)).toBeInTheDocument();
+  const pct = screen.getByLabelText("Discount pct");
+  await act(async () => {
+    await userEvent.clear(pct);
+    await userEvent.type(pct, "10");
+  });
+  await act(() => userEvent.click(screen.getByRole("button", { name: "Approve with changes" })));
+  expect(posted(spy)).toEqual({ approved: true, comment: null, edited_args: { deal_id: "d1", discount_pct: 10 } });
+});
+
+test("a failed step offers retry with a note, skip and stop", async () => {
+  signInAs("operator");
+  const failure = { ...approval, kind: "failure", action_tool: null, action_args: {}, description: "The sales agent on 'qualify' couldn't finish: no contact", options: ["retry", "skip", "stop"], min_role: "operator", editable_fields: [] };
+  const spy = respond((_u, init) => (init?.method === "POST" ? decided({}) : [200, [failure]]));
+  renderWithApp(<Approvals />);
+  const panel = await screen.findByRole("region", { name: "Decision" });
+  expect(within(panel).getByText("Step failed")).toBeInTheDocument();
+  await act(() => userEvent.type(screen.getByLabelText("Note for the agent if it retries (optional)"), "Use the billing email"));
+  await act(() => userEvent.click(screen.getByRole("button", { name: "Retry" })));
+  expect(posted(spy)).toEqual({ approved: true, choice: "retry", comment: "Use the billing email" });
+  expect(screen.getByRole("button", { name: "Skip step" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Stop run" })).toBeInTheDocument();
+});
+
+test("a budget request is allow more or stop", async () => {
+  signInAs("operator");
+  const budget = { ...approval, kind: "budget", action_tool: null, action_args: { reason: "tokens", tokens: 20431 }, description: "The sales agent reached its limit", min_role: "operator", editable_fields: [] };
+  respond(() => [200, [budget]]);
+  renderWithApp(<Approvals />);
+  expect(await screen.findByRole("button", { name: "Allow more" })).toBeInTheDocument();
+  expect(within(screen.getByRole("region", { name: "Decision" })).getByText("20,431 tokens")).toBeInTheDocument();
 });

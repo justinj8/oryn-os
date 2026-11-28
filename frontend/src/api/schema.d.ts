@@ -521,6 +521,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workflows/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check
+         * @description What would go wrong if this ran: blocking errors, and findings that are worth a look.
+         */
+        post: operations["check_api_workflows_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workflows/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview
+         * @description Which path the definition would take for recent real events. Starts nothing, writes nothing.
+         */
+        post: operations["preview_api_workflows_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workflows/{workflow_id}": {
         parameters: {
             query?: never;
@@ -550,6 +590,63 @@ export interface paths {
         put?: never;
         /** New Version */
         post: operations["new_version_api_workflows__workflow_id__versions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workflows/{workflow_id}/versions/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Version */
+        get: operations["get_version_api_workflows__workflow_id__versions__version__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workflows/{workflow_id}/diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Diff
+         * @description What changed between two versions (by default, the previous one and the current one).
+         */
+        get: operations["diff_api_workflows__workflow_id__diff_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workflows/{workflow_id}/rollback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rollback
+         * @description Make an earlier version current again, as a new version. Runs in progress keep theirs.
+         */
+        post: operations["rollback_api_workflows__workflow_id__rollback_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1001,6 +1098,7 @@ export interface components {
             role: components["schemas"]["AgentRole"];
             /** Goal */
             goal: string;
+            on_failure?: components["schemas"]["FailurePolicy"] | null;
         };
         /** ApiKeyCreated */
         ApiKeyCreated: {
@@ -1061,12 +1159,31 @@ export interface components {
             run_title?: string | null;
             /** Step Id */
             step_id: string;
+            /**
+             * Kind
+             * @default action
+             */
+            kind: string;
             /** Action Tool */
             action_tool: string | null;
             /** Action Args */
             action_args: {
                 [key: string]: unknown;
             };
+            /**
+             * Editable Fields
+             * @default []
+             */
+            editable_fields: string[];
+            /**
+             * Options
+             * @default []
+             */
+            options: string[];
+            /** Response */
+            response?: {
+                [key: string]: unknown;
+            } | null;
             /** Description */
             description: string;
             /** Risk Reasons */
@@ -1142,6 +1259,22 @@ export interface components {
          * @enum {string}
          */
         Autonomy: "suggest" | "act_with_approval" | "autonomous";
+        /** Change */
+        Change: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "added" | "removed" | "changed" | "moved";
+            /** Path */
+            path: string;
+            /** Summary */
+            summary: string;
+            /** Before */
+            before?: unknown;
+            /** After */
+            after?: unknown;
+        };
         /** Check */
         Check: {
             /** Name */
@@ -1152,6 +1285,28 @@ export interface components {
             latency_ms: number;
             /** Detail */
             detail: string;
+        };
+        /** CheckIn */
+        CheckIn: {
+            /** Definition */
+            definition: {
+                [key: string]: unknown;
+            };
+            /** Workflow Id */
+            workflow_id?: string | null;
+        };
+        /** CheckResult */
+        CheckResult: {
+            /**
+             * Errors
+             * @default []
+             */
+            errors: string[];
+            /**
+             * Findings
+             * @default []
+             */
+            findings: components["schemas"]["Finding"][];
         };
         /** ClauseMatch */
         ClauseMatch: {
@@ -1216,6 +1371,14 @@ export interface components {
             approved: boolean;
             /** Comment */
             comment?: string | null;
+            /** Edited Args */
+            edited_args?: {
+                [key: string]: unknown;
+            } | null;
+            /** Answer */
+            answer?: string | null;
+            /** Choice */
+            choice?: string | null;
         };
         /** DefinitionIn */
         DefinitionIn: {
@@ -1226,13 +1389,24 @@ export interface components {
             /** Source Text */
             source_text?: string | null;
         };
+        /** DiffOut */
+        DiffOut: {
+            /** From Version */
+            from_version: number;
+            /** To Version */
+            to_version: number;
+            /** Changes */
+            changes: components["schemas"]["Change"][];
+        };
         /** DraftIn */
         DraftIn: {
             /** Text */
             text: string;
+            /** Workflow Id */
+            workflow_id?: string | null;
         };
-        /** DraftResult */
-        DraftResult: {
+        /** DraftOut */
+        DraftOut: {
             definition: components["schemas"]["WorkflowDefinition"] | null;
             /**
              * Warnings
@@ -1249,6 +1423,11 @@ export interface components {
              * @default []
              */
             clauses: components["schemas"]["ClauseMatch"][];
+            /**
+             * Findings
+             * @default []
+             */
+            findings: components["schemas"]["Finding"][];
         };
         /** EnabledIn */
         EnabledIn: {
@@ -1272,6 +1451,32 @@ export interface components {
              */
             ladder: components["schemas"]["Role"][];
         };
+        /**
+         * FailurePolicy
+         * @description What happens when a step fails or its agent escalates.
+         *
+         *     ``retries`` fresh attempts run first (each told what the earlier attempt already did). Then:
+         *     ``stop`` ends the run (today's behaviour), ``ask`` puts the failure in front of a person who
+         *     chooses retry (with an optional note to the agent), skip or stop, ``skip`` carries on with the
+         *     next step, and ``goto`` jumps to a fallback step.
+         */
+        FailurePolicy: {
+            /**
+             * Then
+             * @default stop
+             * @enum {string}
+             */
+            then: "stop" | "ask" | "skip" | "goto";
+            /**
+             * Retries
+             * @default 0
+             */
+            retries: number;
+            /** Goto */
+            goto?: string | null;
+            /** @default operator */
+            ask_role: components["schemas"]["Role"];
+        };
         /** FaultSettings */
         FaultSettings: {
             /**
@@ -1289,6 +1494,18 @@ export interface components {
              * @default 0
              */
             fail_attempts: number;
+        };
+        /** Finding */
+        Finding: {
+            /**
+             * Level
+             * @enum {string}
+             */
+            level: "warning" | "info";
+            /** Message */
+            message: string;
+            /** Step Id */
+            step_id?: string | null;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -1433,6 +1650,7 @@ export interface components {
             template: string;
             /** To */
             to?: string | null;
+            on_failure?: components["schemas"]["FailurePolicy"] | null;
         };
         /** OutcomeOut */
         OutcomeOut: {
@@ -1522,6 +1740,24 @@ export interface components {
             type: "parallel";
             /** Branches */
             branches: components["schemas"]["AgentStep"][];
+            on_failure?: components["schemas"]["FailurePolicy"] | null;
+        };
+        /** PathGroup */
+        PathGroup: {
+            /** Steps */
+            steps: string[];
+            /** Count */
+            count: number;
+            /**
+             * Examples
+             * @default []
+             */
+            examples: string[];
+            /**
+             * Notes
+             * @default []
+             */
+            notes: string[];
         };
         /** PolicySet */
         PolicySet: {
@@ -1545,12 +1781,60 @@ export interface components {
              *     }
              */
             escalation: components["schemas"]["EscalationPolicy"];
+            /**
+             * @default {
+             *       "then": "stop",
+             *       "retries": 0,
+             *       "ask_role": "operator"
+             *     }
+             */
+            on_failure: components["schemas"]["FailurePolicy"];
+            /**
+             * @default {
+             *       "max_agent_steps": 25
+             *     }
+             */
+            limits: components["schemas"]["RunLimits"];
+        };
+        /** PreviewIn */
+        PreviewIn: {
+            /** Definition */
+            definition: {
+                [key: string]: unknown;
+            };
+            /**
+             * Limit
+             * @default 50
+             */
+            limit: number;
+        };
+        /** PreviewResult */
+        PreviewResult: {
+            /** Sampled */
+            sampled: number;
+            /**
+             * Skipped By Filter
+             * @default 0
+             */
+            skipped_by_filter: number;
+            /**
+             * Paths
+             * @default []
+             */
+            paths: components["schemas"]["PathGroup"][];
+            /** Message */
+            message?: string | null;
         };
         /**
          * Role
          * @enum {string}
          */
         Role: "viewer" | "operator" | "admin" | "owner";
+        /** RollbackIn */
+        RollbackIn: {
+            /** Version */
+            version: number;
+        };
         /** RunDetail */
         RunDetail: {
             /**
@@ -1610,6 +1894,19 @@ export interface components {
             live_state: {
                 [key: string]: unknown;
             } | null;
+        };
+        /**
+         * RunLimits
+         * @description Run-wide guards, on top of each agent's own per-step caps.
+         */
+        RunLimits: {
+            /** Max Cost Usd */
+            max_cost_usd?: number | null;
+            /**
+             * Max Agent Steps
+             * @default 25
+             */
+            max_agent_steps: number;
         };
         /** RunOut */
         RunOut: {
@@ -1864,6 +2161,22 @@ export interface components {
             input?: unknown;
             /** Context */
             ctx?: Record<string, never>;
+        };
+        /** VersionDetail */
+        VersionDetail: {
+            /** Version */
+            version: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Source Text */
+            source_text: string | null;
+            /** Definition */
+            definition: {
+                [key: string]: unknown;
+            };
         };
         /** VersionOut */
         VersionOut: {
@@ -3135,7 +3448,79 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["DraftResult"];
+                    "application/json": components["schemas"]["DraftOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    check_api_workflows_check_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CheckIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CheckResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_api_workflows_preview_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreviewIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewResult"];
                 };
             };
             /** @description Validation Error */
@@ -3236,6 +3621,116 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["DefinitionIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_version_api_workflows__workflow_id__versions__version__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                workflow_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    diff_api_workflows__workflow_id__diff_get: {
+        parameters: {
+            query?: {
+                from_version?: number | null;
+                to_version?: number | null;
+            };
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                workflow_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiffOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rollback_api_workflows__workflow_id__rollback_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                workflow_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RollbackIn"];
             };
         };
         responses: {

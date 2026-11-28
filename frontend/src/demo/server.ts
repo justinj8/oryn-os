@@ -364,6 +364,41 @@ const ACCOUNTS: Record<string, Role> = {
   "viewer@northwind.test": "viewer",
 };
 
+type Definitionish = { trigger?: { event?: string }; steps?: { id: string; type: string; role?: string; branches?: { id: string; role?: string }[] }[] };
+
+/** The same per-kind rules as the real API (services/approvals.py), so the demo behaves the same. */
+function demoDecision(a: Approval, b: Record<string, unknown>): { approved: boolean; response: Record<string, unknown> | null } {
+  const kind = a.kind ?? (a.action_tool ? "action" : "gate");
+  if (kind === "question") {
+    const answer = String(b.answer ?? "").trim();
+    if (b.approved && !answer) throw new DemoError(422, "an answer is required (or dismiss the question)");
+    return { approved: !!b.approved, response: b.approved ? { answer } : null };
+  }
+  if (kind === "failure") {
+    if (!(a.options ?? []).includes(String(b.choice))) throw new DemoError(422, `choose one of: ${(a.options ?? []).join(", ")}`);
+    return { approved: b.choice !== "stop", response: { choice: b.choice } };
+  }
+  if (kind === "action" && b.edited_args) {
+    if (!b.approved) throw new DemoError(422, "edits only apply when approving; reject without edited_args");
+    return { approved: true, response: { edited_args: b.edited_args } };
+  }
+  return { approved: !!b.approved, response: null };
+}
+
+function demoCheck(d: Definitionish | undefined, workflowId?: string) {
+  if (!d?.trigger?.event || !Array.isArray(d.steps)) return { errors: ["trigger: Field required"], findings: [] };
+  const agents = (lists["/api/agents"] as S["AgentOut"][]).filter((x) => x.enabled).map((x) => x.role as string);
+  const findings: S["Finding"][] = [];
+  for (const step of d.steps.flatMap((x) => (x.type === "parallel" ? (x.branches ?? []) : x.type === "agent" ? [x] : []))) {
+    if (step.role && !agents.includes(step.role))
+      findings.push({ level: "warning", step_id: step.id, message: `There's no enabled ${step.role} agent, so step '${step.id}' will fail.` });
+  }
+  for (const w of lists["/api/workflows"] as S["WorkflowOut"][])
+    if (w.trigger_event === d.trigger.event && w.enabled && w.id !== workflowId)
+      findings.push({ level: "info", step_id: null, message: `'${w.name}' also starts on ${d.trigger.event}; both will run for every event.` });
+  return { errors: [], findings };
+}
+
 function need(role: Role) {
   if (!session || rank(session.role) < rank(role)) throw new DemoError(403, `this needs the ${role} role or higher`);
 }
@@ -442,13 +477,14 @@ export async function demoRequest(method: string, path: string, query: Query = {
       if (!a) throw new DemoError(404, "approval not found");
       if (rank(session.role) < rank(a.min_role)) throw new DemoError(403, `this approval requires role ${a.min_role} or higher`);
       if (a.status !== "pending") throw new DemoError(409, `already ${a.status}`);
-      Object.assign(a, { status: b.approved ? "approved" : "rejected", decided_at: now(), decided_by: session.userId, comment: (b.comment as string) ?? null });
+      const { approved, response } = demoDecision(a, b);
+      Object.assign(a, { status: approved ? "approved" : "rejected", decided_at: now(), decided_by: session.userId, comment: (b.comment as string) ?? null, response });
       emit("approval.decided", a.run_id);
       const e = runs.get(a.run_id);
       const resume = resumeAfter.get(a.id);
       resumeAfter.delete(a.id);
-      if (resume) resume(!!b.approved);
-      else if (e && e.detail.status === "waiting_approval") continueRecorded(e, !!b.approved);
+      if (resume) resume(approved);
+      else if (e && e.detail.status === "waiting_approval") continueRecorded(e, approved);
       if (e) sync(e);
       return a;
     }
@@ -481,6 +517,14 @@ export async function demoRequest(method: string, path: string, query: Query = {
       }
       return { status: "cancel_requested" };
     }
+    if (path === "/api/workflows/check") return demoCheck(b.definition as Definitionish, b.workflow_id as string | undefined);
+    if (path === "/api/workflows/preview")
+      return {
+        sampled: 0,
+        skipped_by_filter: 0,
+        paths: [],
+        message: "Previews read your workspace's recent events, which the hosted demo doesn't keep. Run Oryn OS locally to try it.",
+      };
     if (path === "/api/workflows/draft") {
       const hit = data.drafts[String(b.text ?? "")];
       if (hit) return hit;

@@ -1,0 +1,318 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Gauge,
+  Lock,
+  MessageCircleQuestionMark,
+  OctagonX,
+  Pencil,
+  RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
+  SkipForward,
+  TriangleAlert,
+  X,
+  type LucideIcon,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { api, ApiError } from "@/api/client";
+import { useAuth } from "@/auth/AuthProvider";
+import { Button, cx, Kbd, Tag, Toolbar } from "@/components/ui";
+import { useToast } from "@/components/ui/toast";
+import { ago, humanize } from "@/lib/format";
+import { changedFields, coerceEdits, headline, KIND_LABEL, kindOf, outcome, WHY_HEADING, type Request, type RequestKind } from "@/lib/requests";
+
+const ROLE_PHRASE: Record<string, string> = {
+  operator: "an operator, admin or owner",
+  admin: "an admin or owner",
+  owner: "an owner",
+};
+
+export const KIND_ICON: Record<RequestKind, LucideIcon> = {
+  action: ShieldAlert,
+  gate: ShieldCheck,
+  question: MessageCircleQuestionMark,
+  failure: TriangleAlert,
+  budget: Gauge,
+};
+
+type Body = { approved: boolean; comment?: string | null; answer?: string; choice?: string; edited_args?: Record<string, unknown> };
+
+const TOAST: Record<RequestKind, (b: Body, res: Request) => string> = {
+  action: (b, res) =>
+    res.status !== "approved" ? "Rejected — the agent will continue without it." : b.edited_args ? "Approved with your changes — the agent is continuing." : "Approved — the agent is continuing.",
+  gate: (_b, res) => (res.status === "approved" ? "Approved — the run is continuing." : "Rejected — the run stops here."),
+  question: (b) => (b.approved ? "Answer sent — the agent is continuing." : "Dismissed — the agent will use its own judgment."),
+  failure: (b) => ({ retry: "Retrying the step.", skip: "Skipped — the run is moving on." }[b.choice ?? ""] ?? "Stopped the run."),
+  budget: (b) => (b.approved ? "Allowed — the agent is continuing." : "Stopped the run."),
+};
+
+function ArgEditor({ a, drafts, setDrafts }: { a: Request; drafts: Record<string, string>; setDrafts: (d: Record<string, string>) => void }) {
+  const args = (a.action_args ?? {}) as Record<string, unknown>;
+  const editable = a.editable_fields ?? [];
+  const locked = Object.keys(args).filter((k) => !editable.includes(k));
+  return (
+    <div className="mt-4 rounded-xl bg-group p-4 shadow-[inset_0_0_0_0.5px_var(--line)]">
+      <p className="text-[11.5px] font-semibold text-ink-3">Change before approving</p>
+      <div className="mt-2 grid gap-3 sm:grid-cols-2">
+        {editable.map((k) => {
+          const was = args[k];
+          const id = `edit-${a.id}-${k}`;
+          return (
+            <label key={k} htmlFor={id} className="block text-[12.5px] text-ink-2">
+              {humanize(k)}
+              <input
+                id={id}
+                className="field mt-1 w-full"
+                type={typeof was === "number" ? "number" : "text"}
+                step="any"
+                value={drafts[k] ?? String(was ?? "")}
+                onChange={(e) => setDrafts({ ...drafts, [k]: e.target.value })}
+              />
+            </label>
+          );
+        })}
+      </div>
+      {locked.length > 0 && (
+        <p className="mt-3 flex items-center gap-1.5 text-[12px] text-ink-3">
+          <Lock size={12} aria-hidden /> Stays the same: {locked.map(humanize).join(", ")}. Edits can't point the action at a different record.
+        </p>
+      )}
+    </div>
+  );
+}
+
+export function RequestDecision({ a, onDecided, onBack }: { a: Request; onDecided: () => void; onBack: () => void }) {
+  const { can } = useAuth();
+  const toast = useToast();
+  const qc = useQueryClient();
+  const kind = kindOf(a);
+  const Icon = KIND_ICON[kind];
+  const [comment, setComment] = useState("");
+  const [answer, setAnswer] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const answerRef = useRef<HTMLTextAreaElement>(null);
+  const allowed = can(a.min_role as "operator" | "admin" | "owner");
+  const pending = a.status === "pending";
+  const args = useMemo(() => (a.action_args ?? {}) as Record<string, unknown>, [a.action_args]);
+  const edited = useMemo(() => coerceEdits(args, drafts), [args, drafts]);
+  const changes = editing ? changedFields(args, edited) : [];
+  const canEdit = kind === "action" && (a.editable_fields ?? []).length > 0;
+
+  const decide = useMutation({
+    mutationFn: (b: Body) => api.post<Request>(`/api/approvals/${a.id}/decision`, b).then((res) => ({ res, b })),
+    onSuccess: ({ res, b }) => {
+      toast(TOAST[kind](b, res));
+      for (const key of ["approvals", "runs", "metrics", "activity"]) qc.invalidateQueries({ queryKey: [key] });
+      onDecided();
+    },
+    onError: (e) => {
+      if (e instanceof ApiError && e.status === 409) {
+        toast("Someone else already decided this one.");
+        qc.invalidateQueries({ queryKey: ["approvals"] });
+      } else toast((e as Error).message, "error");
+    },
+  });
+  const note = comment.trim() || null;
+  const actions = {
+    approve: () => decide.mutate({ approved: true, comment: note, ...(changes.length ? { edited_args: edited } : {}) }),
+    reject: () => decide.mutate({ approved: false, comment: note }),
+    answer: () => {
+      if (!answer.trim()) return answerRef.current?.focus();
+      decide.mutate({ approved: true, answer: answer.trim() });
+    },
+    dismiss: () => decide.mutate({ approved: false, comment: note }),
+    choose: (choice: "retry" | "skip" | "stop") => decide.mutate({ approved: choice !== "stop", choice, comment: note }),
+  };
+
+  // A is the positive answer, R the negative one; S skips a failed step. Only when allowed to decide.
+  useEffect(() => {
+    if (!pending) return;
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement;
+      if (e.metaKey || e.ctrlKey || e.altKey || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName)) return;
+      if (document.querySelector('[aria-modal="true"]') || !allowed || decide.isPending) return;
+      const run = (fn: () => void) => {
+        e.preventDefault();
+        fn();
+      };
+      if (e.key === "a") run(kind === "question" ? actions.answer : kind === "failure" ? () => actions.choose("retry") : actions.approve);
+      if (e.key === "r") run(kind === "question" ? actions.dismiss : kind === "failure" ? () => actions.choose("stop") : actions.reject);
+      if (e.key === "s" && kind === "failure") run(() => actions.choose("skip"));
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  const amount = headline(a);
+  const done = outcome(a);
+  const off = !allowed || decide.isPending;
+  return (
+    <section aria-label="Decision" className="flex min-w-0 flex-1 flex-col">
+      <Toolbar
+        leading={
+          <button onClick={onBack} className="-ml-1 flex items-center text-[13px] text-accent lg:hidden" aria-label="Back to requests">
+            <ChevronLeft size={18} /> Approvals
+          </button>
+        }
+      />
+      <div key={a.id} className="min-h-0 flex-1 animate-[fade_180ms_ease-out] overflow-y-auto">
+        <div className="mx-auto max-w-2xl px-6 pt-10 pb-12">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-ink-3">
+            <Tag tone={kind === "failure" ? "fail" : kind === "question" ? "accent" : "hold"}>
+              <Icon size={12} aria-hidden className="mr-1 inline" />
+              {KIND_LABEL[kind]}
+            </Tag>
+            <span className="flex items-center gap-1.5">
+              <Clock size={12} aria-hidden /> Requested {ago(a.requested_at)}
+            </span>
+            {a.escalation_level > 0 && <span className="font-medium text-hold">Escalated {a.escalation_level}×</span>}
+            {!pending && (
+              <span className={cx("font-medium", a.status === "approved" ? "text-clear" : "text-ink-2")}>
+                {done ?? humanize(a.status)}
+                {a.comment ? `: ${a.comment}` : ""}
+              </span>
+            )}
+          </div>
+          <h2 className="mt-3 text-[26px] leading-tight font-semibold tracking-[-0.022em] text-balance">{a.description}</h2>
+          {amount && <p className="mt-4 font-figure text-[56px] text-ink">{amount}</p>}
+
+          <div className="mt-6 overflow-hidden rounded-xl bg-group shadow-[inset_0_0_0_0.5px_var(--line)]">
+            <p className="px-4 pt-3 pb-1 text-[11.5px] font-semibold text-ink-3">{WHY_HEADING[kind]}</p>
+            <ul>
+              {a.risk_reasons.map((r) => (
+                <li key={r} className="flex items-start gap-2.5 px-4 py-2 text-[13px] text-ink-2">
+                  <Icon size={14} className="mt-0.5 shrink-0 text-hold" aria-hidden />
+                  <span>{r}</span>
+                </li>
+              ))}
+            </ul>
+            <Link to={`/runs/${a.run_id}`} className="flex items-center justify-between border-t border-line/70 px-4 py-2.5 text-[13px] text-ink hover:bg-fill">
+              <span className="truncate">{a.run_title ?? "View run"}</span>
+              <ChevronRight size={14} className="shrink-0 text-ink-3" aria-hidden />
+            </Link>
+          </div>
+
+          {pending && (
+            <div className="mt-6">
+              {kind === "question" ? (
+                <>
+                  {(a.options ?? []).length > 0 && (
+                    <div className="mb-3 flex flex-wrap gap-2" role="group" aria-label="Suggested answers">
+                      {a.options.map((o) => (
+                        <button
+                          key={o}
+                          type="button"
+                          onClick={() => setAnswer(o)}
+                          className={cx("rounded-full border px-3 py-1 text-[13px]", answer === o ? "border-accent bg-accent-soft text-accent" : "border-line text-ink-2 hover:border-ink-3")}
+                        >
+                          {o}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <label className="text-[12px] text-ink-3" htmlFor={`ans-${a.id}`}>
+                    Your answer
+                  </label>
+                  <textarea
+                    id={`ans-${a.id}`}
+                    ref={answerRef}
+                    rows={3}
+                    maxLength={2000}
+                    placeholder="The agent reads this and carries on"
+                    value={answer}
+                    onChange={(e) => setAnswer(e.target.value)}
+                    className="field mt-1.5 w-full resize-none"
+                  />
+                </>
+              ) : (
+                <>
+                  {canEdit && editing && <ArgEditor a={a} drafts={drafts} setDrafts={setDrafts} />}
+                  <label className="mt-4 block text-[12px] text-ink-3" htmlFor={`c-${a.id}`}>
+                    {kind === "failure" ? "Note for the agent if it retries (optional)" : "Note for the record (optional)"}
+                  </label>
+                  <textarea
+                    id={`c-${a.id}`}
+                    rows={2}
+                    maxLength={2000}
+                    placeholder={kind === "failure" ? "e.g. Use the billing contact instead" : "Why you decided"}
+                    value={comment}
+                    onChange={(e) => setComment(e.target.value)}
+                    className="field mt-1.5 w-full resize-none"
+                  />
+                </>
+              )}
+
+              <div className="mt-4 flex flex-wrap items-center gap-2.5">
+                {kind === "question" && (
+                  <>
+                    <Button size="lg" variant="primary" className="min-w-36" disabled={off} onClick={actions.answer}>
+                      <Check size={16} aria-hidden /> Send answer
+                    </Button>
+                    <Button size="lg" className="min-w-28" disabled={off} onClick={actions.dismiss}>
+                      Dismiss
+                    </Button>
+                  </>
+                )}
+                {kind === "failure" && (
+                  <>
+                    <Button size="lg" variant="primary" className="min-w-28" disabled={off} onClick={() => actions.choose("retry")}>
+                      <RotateCcw size={16} aria-hidden /> Retry
+                    </Button>
+                    <Button size="lg" disabled={off} onClick={() => actions.choose("skip")}>
+                      <SkipForward size={16} aria-hidden /> Skip step
+                    </Button>
+                    <Button size="lg" variant="danger" disabled={off} onClick={() => actions.choose("stop")}>
+                      <OctagonX size={16} aria-hidden /> Stop run
+                    </Button>
+                  </>
+                )}
+                {(kind === "action" || kind === "gate" || kind === "budget") && (
+                  <>
+                    <Button size="lg" variant="primary" className="min-w-36" disabled={off} onClick={actions.approve}>
+                      <Check size={16} aria-hidden /> {kind === "budget" ? "Allow more" : changes.length ? "Approve with changes" : "Approve"}
+                    </Button>
+                    <Button size="lg" variant="danger" className="min-w-28" disabled={off} onClick={actions.reject}>
+                      <X size={16} aria-hidden /> {kind === "budget" ? "Stop" : "Reject"}
+                    </Button>
+                    {canEdit && !editing && (
+                      <Button size="lg" variant="ghost" disabled={off} onClick={() => setEditing(true)}>
+                        <Pencil size={15} aria-hidden /> Edit
+                      </Button>
+                    )}
+                  </>
+                )}
+                {allowed ? (
+                  <span className="ml-auto hidden items-center gap-1.5 text-[12px] text-ink-3 sm:flex">
+                    {kind === "failure" ? (
+                      <>
+                        <Kbd>A</Kbd> retry <Kbd>S</Kbd> skip <Kbd>R</Kbd> stop
+                      </>
+                    ) : kind === "question" ? (
+                      <>
+                        <Kbd>A</Kbd> send <Kbd>R</Kbd> dismiss
+                      </>
+                    ) : (
+                      <>
+                        <Kbd>A</Kbd> approve <Kbd>R</Kbd> reject
+                      </>
+                    )}
+                  </span>
+                ) : (
+                  <p className="w-full text-[13px] text-ink-3">Needs {ROLE_PHRASE[a.min_role] ?? a.min_role} to decide.</p>
+                )}
+              </div>
+              {kind === "question" && <p className="mt-3 text-[12.5px] text-ink-3">If you dismiss it, the agent continues with its own judgment.</p>}
+              {changes.length > 0 && <p className="mt-3 text-[12.5px] text-ink-3">Your changes are checked against the approval policy again before anything runs.</p>}
+            </div>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
