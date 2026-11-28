@@ -89,11 +89,13 @@ async def test_resume_after_rejection_continues_without_discount(world, session_
 
 
 class LoopingLLM:
+    """Never finishes, but never repeats itself exactly either (that would be caught as stuck)."""
+
     async def complete(self, **kw) -> LLMResult:
         n = len(kw["messages"])
         return LLMResult(
             text="",
-            tool_calls=[ToolCall(id=f"c{n}", name="crm.find_contact", arguments={"email": "x@y.z"})],
+            tool_calls=[ToolCall(id=f"c{n}", name="crm.find_contact", arguments={"email": f"x{n}@y.z"})],
             usage=Usage(input_tokens=10, output_tokens=5),
             model="m",
             simulated=True,
@@ -101,20 +103,20 @@ class LoopingLLM:
         )
 
 
-async def test_iteration_cap_escalates(world, session_for) -> None:
+async def test_iteration_cap_pauses_for_budget(world, session_for) -> None:
     t, run_id = world
     out = await _run(session_for, t, _inp(t, run_id), llm=LoopingLLM())
-    assert out.status == "escalated"
+    assert out.status == "over_budget"
     assert out.iterations == MAX_AGENT_ITERATIONS
 
 
-async def test_budget_cap_escalates(world, session_for) -> None:
+async def test_budget_cap_pauses(world, session_for) -> None:
     t, run_id = world
     async with owner_session() as s:
         a = (await s.execute(select(Agent).where(Agent.role == AgentRole.sales))).scalar_one()
         a.max_tokens_per_run = 50
     out = await _run(session_for, t, _inp(t, run_id))
-    assert out.status == "escalated" and "budget" in out.summary
+    assert out.status == "over_budget" and "budget" in out.summary
 
 
 async def test_spans_recorded(world, session_for) -> None:

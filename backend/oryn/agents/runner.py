@@ -60,6 +60,27 @@ async def _load_agent(s: AsyncSession, inp: AgentStepInput) -> Agent | None:
     return (await s.execute(q)).scalar_one_or_none()
 
 
+def resume_payload(r: ActionOutcome) -> dict:
+    """The tool result the agent sees once a person has decided what it was waiting on."""
+    if r.kind == "question":
+        if r.approved and r.answer:
+            return {"answered": True, "answer": r.answer}
+        return {
+            "answered": False,
+            "note": "No one answered"
+            + (f" ({r.comment})" if r.comment else "")
+            + ". Continue with your best judgment, or escalate if you can't proceed safely.",
+        }
+    if not r.approved:
+        return {"approved": False, "declined": True, "comment": r.comment or "declined by a human reviewer"}
+    payload: dict = {"approved": True, **(r.result or {})}
+    if r.applied_args is not None and r.applied_args != r.original_args:
+        payload |= {"edited_by_human": True, "requested_args": r.original_args, "applied_args": r.applied_args}
+    if r.comment:
+        payload["comment"] = r.comment
+    return payload
+
+
 async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
     s = deps.session
     agent = await _load_agent(s, inp)
@@ -75,7 +96,9 @@ async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
         tenant = await s.get(Tenant, inp.tenant_id)
         subjects = [*inp.subject_keys, (MemoryScope.agent, f"agent:{agent.role.value}")]
         memories = await deps.memory.recall(s, subjects, inp.goal + " " + (inp.inbound_message or ""))
-        messages = [ChatMessage(role="user", content=task_message(inp.goal, inp.trigger, inp.blackboard, memories))]
+        messages = [
+            ChatMessage(role="user", content=task_message(inp.goal, inp.trigger, inp.blackboard, memories, inp.notes))
+        ]
         thread = AgentThread(
             tenant_id=inp.tenant_id,
             run_id=inp.run_id,
@@ -93,12 +116,9 @@ async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
         tenant_name = ""
     if inp.resume_with:
         r = inp.resume_with
-        payload = (
-            {"approved": True, **(r.result or {})}
-            if r.approved
-            else {"approved": False, "declined": True, "comment": r.comment or "declined by a human reviewer"}
+        messages.append(
+            ChatMessage(role="tool", tool_call_id=r.tool_call_id, content=json.dumps(resume_payload(r), default=str))
         )
-        messages.append(ChatMessage(role="tool", tool_call_id=r.tool_call_id, content=json.dumps(payload, default=str)))
     if inp.inbound_message:
         messages.append(ChatMessage(role="user", content=inp.inbound_message))
 
@@ -121,6 +141,7 @@ async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
         base_iterations=thread.iterations if inp.inbound_message else 0,
         base_tokens=(thread.input_tokens + thread.output_tokens) if inp.inbound_message else 0,
         base_cost=Decimal(thread.cost_usd) if inp.inbound_message else Decimal(0),
+        budget_multiplier=1 + max(0, inp.budget_extensions),
     )
     graph = build_agent_graph(deps, agent, scope)
     prior_usage = Usage(input_tokens=thread.input_tokens, output_tokens=thread.output_tokens)
@@ -158,6 +179,7 @@ async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
         cost_usd=step_cost,
         iterations=final["iterations"],
         agent_id=agent.id,
+        budget=final.get("budget"),
     )
     await deps.spans.end(
         agent_span,
