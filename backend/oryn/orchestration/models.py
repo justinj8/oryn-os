@@ -88,6 +88,16 @@ class UpdateApprovalInput(_TenantRun):
     comment: str | None = None
 
 
+class ReadApprovalInput(_TenantRun):
+    approval_id: uuid.UUID
+
+
+class ApprovalSnapshot(BaseModel):
+    status: str
+    response: dict[str, Any] | None = None
+    comment: str | None = None
+
+
 class ExecuteActionInput(_TenantRun):
     agent_id: uuid.UUID | None
     tool: str

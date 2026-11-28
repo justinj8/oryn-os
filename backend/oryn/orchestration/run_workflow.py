@@ -4,19 +4,26 @@ It interprets a pinned workflow definition step by step. Temporal makes every li
 durable: if the worker dies mid-run, a new worker replays the history and continues from
 exactly where it stopped. That's why this file contains no I/O — only activities, timers,
 signals and pure functions (condition evaluation, escalation decisions).
+
+When an agent can't finish on its own, the run *asks* rather than dies: a held action, a
+question, a spent budget or a failed step each become a typed request for a person (see
+``approval_loop.py``), and the step's failure policy decides what a failure means.
 """
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
+from decimal import Decimal
 from typing import Any
 
 from temporalio import workflow
 from temporalio.exceptions import ActivityError, ApplicationError
+from temporalio.exceptions import CancelledError as TemporalCancelledError
 
 with workflow.unsafe.imports_passed_through():
     from oryn.agents.state import ActionOutcome, AgentStepInput, AgentStepOutput, ExecutedAction
     from oryn.core.tenancy import Role
-    from oryn.models import AgentRole, MemoryScope, OutcomeType, RunStatus
+    from oryn.models import AgentRole, MemoryScope, OutcomeType, RequestKind, RunStatus
     from oryn.orchestration.activities import OrynActivities
     from oryn.orchestration.approval_loop import ApprovalLoopCtx, run_approval_loop
     from oryn.orchestration.models import (
@@ -47,20 +54,40 @@ with workflow.unsafe.imports_passed_through():
         AgentStep,
         ApprovalStep,
         ConditionStep,
+        FailurePolicy,
         NotifyStep,
         ParallelStep,
         WaitStep,
     )
 
 MAX_HANDOFF_DEPTH = 3
+FAILURE_OPTIONS = ["retry", "skip", "stop"]
 
 
 class _Stop(Exception):
-    """Ends the run early with a given status (escalation, cancellation)."""
+    """Ends the run early with a given status (escalation, cancellation, a person said stop)."""
 
-    def __init__(self, status: RunStatus, summary: str) -> None:
+    def __init__(self, status: RunStatus, summary: str, error: str | None = None) -> None:
         super().__init__(summary)
-        self.status, self.summary = status, summary
+        self.status, self.summary, self.error = status, summary, error
+
+
+class _StepFailed(Exception):
+    """A step couldn't finish. Its failure policy decides whether that stops the run."""
+
+    def __init__(self, status: RunStatus, summary: str, error: str | None = None) -> None:
+        super().__init__(summary)
+        self.status, self.summary, self.error = status, summary, error
+
+
+def _activity_message(e: ActivityError) -> str:
+    cause = e.cause
+    return cause.message if isinstance(cause, ApplicationError) else str(cause or e)
+
+
+def _short(result: dict[str, Any], limit: int = 160) -> str:
+    text = ", ".join(f"{k}={v}" for k, v in result.items())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 @workflow.defn(name="OrynRunWorkflow")
@@ -80,6 +107,10 @@ class OrynRunWorkflow:
         # Roles that already finished their work because another agent handed off to them. When the
         # workflow later reaches an explicit step for that role, the handoff has satisfied it.
         self.handled_by_handoff: set[AgentRole] = set()
+        self.agent_steps = 0  # every agent invocation: steps, handoffs, retries, parallel branches
+        self.cost = Decimal(0)  # model spend so far, for the run-wide cost limit
+        self.run_budget_grants = 0  # times a person let the run spend past its limit
+        self.run_budget_allowed: Decimal | None = None  # the current run-wide cap
 
     # ------------------------------------------------------------------ signals & queries
     @workflow.signal
@@ -161,15 +192,84 @@ class OrynRunWorkflow:
             keys.append((MemoryScope.contact, f"contact:{phone}"))
         return keys
 
-    # ------------------------------------------------------------------ agent steps
-    async def _agent(self, role: AgentRole, goal: str, step_key: str, depth: int = 0) -> None:
+    def _done_notes(self, step_key: str) -> list[str]:
+        """What an attempt (and agents it handed off to) already changed, so a retry doesn't redo it."""
         assert self.inp
+        prefix = f"{self.inp.run_id}:{step_key}"
+        done = [
+            a
+            for a in self.executed
+            if a.idempotency_key.startswith(prefix + ":") or a.idempotency_key.startswith(prefix + ".")
+        ]
+        return [f"Already done by an earlier attempt (don't repeat it): {a.tool} → {_short(a.result)}" for a in done]
+
+    # ------------------------------------------------------------------ budgets
+    async def _check_run_budget(self, step_key: str) -> None:
+        """Before each agent call: past the run-wide cost limit, a person must allow more.
+
+        Allowing more grants one more limit's worth beyond what has been spent, however far a
+        single agent call overshot."""
+        assert self.inp
+        limit = self.inp.definition.policies.limits.max_cost_usd
+        if limit is None:
+            return
+        step = Decimal(str(limit))
+        if self.run_budget_allowed is None:
+            self.run_budget_allowed = step
+        while self.cost >= self.run_budget_allowed:
+            n, allowed = self.run_budget_grants, self.run_budget_allowed
+            raised = self.cost + step
+            # Parallel branches that hit the limit together share this one request (same key).
+            r = await run_approval_loop(
+                self._approval_ctx(),
+                step_id=step_key,
+                tool=None,
+                args={"spent_usd": round(float(self.cost), 6), "limit_usd": round(float(allowed), 6)},
+                idempotency_key=f"{self.inp.run_id}:run-budget:{n}",
+                description=f"This run has spent ${self.cost:.4f}, past its ${allowed:.2f} limit. "
+                f"Let it spend ${step:.2f} more (up to ${raised:.2f})?",
+                reasons=[f"run-wide cost limit of ${allowed:.2f} reached"],
+                min_role=Role.operator,
+                kind=RequestKind.budget,
+            )
+            if r.cancelled:
+                raise _Stop(RunStatus.cancelled, "Run cancelled while waiting for a budget decision.")
+            if not r.approved:
+                raise _Stop(RunStatus.escalated, f"Stopped: the run reached its ${allowed:.2f} cost limit.")
+            if self.run_budget_grants == n:  # a sibling branch may already have applied this grant
+                self.run_budget_grants = n + 1
+                self.run_budget_allowed = raised
+
+    async def _agent_call(self, inp: AgentStepInput) -> AgentStepOutput:
+        await self._check_run_budget(inp.step_key)
+        out: AgentStepOutput = await workflow.execute_activity_method(
+            OrynActivities.run_agent_step,
+            inp,
+            start_to_close_timeout=AGENT_START_TO_CLOSE,
+            heartbeat_timeout=HEARTBEAT,
+            retry_policy=AGENT_RETRY,
+        )
+        self.cost += out.cost_usd
+        return out
+
+    # ------------------------------------------------------------------ agent steps
+    async def _agent(
+        self, role: AgentRole, goal: str, step_key: str, depth: int = 0, notes: list[str] | None = None
+    ) -> None:
+        assert self.inp
+        limits = self.inp.definition.policies.limits
+        self.agent_steps += 1
+        if self.agent_steps > limits.max_agent_steps:
+            raise _Stop(
+                RunStatus.escalated,
+                f"Stopped: more than {limits.max_agent_steps} agent steps in one run (handoffs and retries count).",
+            )
         resume: ActionOutcome | None = None
+        extensions = 0
         while True:
             if self.cancel_requested:
                 raise _Stop(RunStatus.cancelled, "Run cancelled.")
-            out: AgentStepOutput = await workflow.execute_activity_method(
-                OrynActivities.run_agent_step,
+            out = await self._agent_call(
                 AgentStepInput(
                     tenant_id=self.inp.tenant_id,
                     run_id=self.inp.run_id,
@@ -182,10 +282,9 @@ class OrynRunWorkflow:
                     policies=self.inp.definition.policies.approval,
                     resume_with=resume,
                     time_offset_seconds=self.inp.time_offset_seconds,
-                ),
-                start_to_close_timeout=AGENT_START_TO_CLOSE,
-                heartbeat_timeout=HEARTBEAT,
-                retry_policy=AGENT_RETRY,
+                    budget_extensions=extensions,
+                    notes=notes or [],
+                )
             )
             self.blackboard.update(out.blackboard_updates)
             self.executed += out.executed_actions
@@ -193,6 +292,30 @@ class OrynRunWorkflow:
             if out.status == "pending_action":
                 p = out.pending_action
                 assert p is not None
+                if p.kind == "question":
+                    q = await run_approval_loop(
+                        self._approval_ctx(),
+                        step_id=step_key,
+                        tool=p.tool,
+                        args=p.args,
+                        idempotency_key=p.idempotency_key,
+                        description=p.question or "The agent has a question",
+                        reasons=p.requirement.reasons,
+                        min_role=p.requirement.min_role,
+                        agent_id=p.agent_id,
+                        kind=RequestKind.question,
+                        options=p.options,
+                    )
+                    if q.cancelled:
+                        raise _Stop(RunStatus.cancelled, "Run cancelled while waiting for an answer.")
+                    resume = ActionOutcome(
+                        kind="question",
+                        approved=q.approved,
+                        answer=(q.response or {}).get("answer"),
+                        comment=q.comment,
+                        tool_call_id=p.tool_call_id,
+                    )
+                    continue
                 decision = await run_approval_loop(
                     self._approval_ctx(),
                     step_id=step_key,
@@ -207,22 +330,62 @@ class OrynRunWorkflow:
                 if decision.cancelled:
                     raise _Stop(RunStatus.cancelled, "Run cancelled while waiting for approval.")
                 if decision.approved:
+                    applied = (decision.response or {}).get("edited_args") or p.args
+                    if applied != p.args:
+                        await self._span(
+                            "decision",
+                            f"approved with edits: {_describe(p.tool, applied)}",
+                            {"requested": p.args, "applied": applied},
+                        )
                     result = await workflow.execute_activity_method(
                         OrynActivities.execute_action,
                         ExecuteActionInput(
                             **self._base,
                             agent_id=p.agent_id,
                             tool=p.tool,
-                            args=p.args,
+                            args=applied,
                             idempotency_key=p.idempotency_key,
                         ),
                         start_to_close_timeout=ACTION_START_TO_CLOSE,
                         retry_policy=ACTION_RETRY,
                     )
                     self.executed.append(ExecutedAction(tool=p.tool, idempotency_key=p.idempotency_key, result=result))
-                    resume = ActionOutcome(approved=True, result=result, tool_call_id=p.tool_call_id)
+                    resume = ActionOutcome(
+                        approved=True,
+                        result=result,
+                        tool_call_id=p.tool_call_id,
+                        comment=decision.comment,
+                        original_args=p.args,
+                        applied_args=applied,
+                    )
                 else:
                     resume = ActionOutcome(approved=False, comment=decision.comment, tool_call_id=p.tool_call_id)
+                continue
+
+            if out.status == "over_budget":
+                b = out.budget
+                detail = b.describe() if b else "its limit"
+                r = await run_approval_loop(
+                    self._approval_ctx(),
+                    step_id=step_key,
+                    tool=None,
+                    args=b.model_dump(mode="json") if b else {},
+                    idempotency_key=f"{self.inp.run_id}:{step_key}:budget:{extensions}",
+                    description=f"The {role.value} agent reached its limit on '{step_key}' ({detail}). "
+                    "Let it keep going?",
+                    reasons=[out.summary],
+                    min_role=Role.operator,
+                    agent_id=out.agent_id,
+                    kind=RequestKind.budget,
+                )
+                if r.cancelled:
+                    raise _Stop(RunStatus.cancelled, "Run cancelled while waiting for a budget decision.")
+                if not r.approved:
+                    raise _Stop(
+                        RunStatus.escalated, f"Stopped: the {role.value} agent reached its limit on '{step_key}'."
+                    )
+                extensions += 1
+                resume = None
                 continue
 
             if out.status == "finished":
@@ -247,7 +410,7 @@ class OrynRunWorkflow:
                 assert h is not None
                 self.summaries.append(out.summary)
                 if depth + 1 > MAX_HANDOFF_DEPTH:
-                    raise _Stop(
+                    raise _StepFailed(
                         RunStatus.escalated,
                         f"Escalated: handoff depth exceeded {MAX_HANDOFF_DEPTH} ({role.value} → {h.role.value})",
                     )
@@ -255,7 +418,122 @@ class OrynRunWorkflow:
                 await self._agent(h.role, h.goal, f"{step_key}.h{depth + 1}", depth + 1)
                 return
 
-            raise _Stop(RunStatus.escalated if out.status == "escalated" else RunStatus.failed, out.summary)
+            raise _StepFailed(RunStatus.escalated if out.status == "escalated" else RunStatus.failed, out.summary)
+
+    # ------------------------------------------------------------------ failure policies
+    async def _with_failure_policy(
+        self,
+        step_id: str,
+        label: str,
+        policy: FailurePolicy,
+        attempt: Callable[[str, list[str]], Awaitable[None]],
+    ) -> str | None:
+        """Run ``attempt(step_key, notes)`` under the step's failure policy.
+
+        Returns None to carry on with the next step (it finished, or it was skipped), or a step id to
+        jump to. Raises ``_Stop`` when the run should end."""
+        assert self.inp
+        n, notes = 1, list[str]()
+        while True:
+            key = step_id if n == 1 else f"{step_id}#{n}"
+            try:
+                await attempt(key, notes)
+                return None
+            except _StepFailed as f:
+                failure = f
+            except ActivityError as e:
+                if isinstance(e.cause, TemporalCancelledError):
+                    raise asyncio.CancelledError() from e
+                msg = _activity_message(e)
+                failure = _StepFailed(RunStatus.failed, f"Failed at step '{step_id}': {msg}", error=msg)
+            await self._span(
+                "decision",
+                f"{step_id} failed (attempt {n}): {failure.summary}",
+                {"policy": policy.model_dump(mode="json"), "attempt": n},
+                status="error",
+            )
+            prior = [f"A previous attempt at this task ended with: {failure.summary}", *self._done_notes(key)]
+            if n <= policy.retries:
+                n, notes = n + 1, prior
+                continue
+            if policy.then == "stop":
+                raise _Stop(failure.status, failure.summary, failure.error)
+            if policy.then == "skip":
+                self.summaries.append(f"Skipped '{step_id}' after it failed: {failure.summary}")
+                return None
+            if policy.then == "goto":
+                self.summaries.append(f"'{step_id}' failed ({failure.summary}); continued at '{policy.goto}'.")
+                return policy.goto
+            r = await run_approval_loop(
+                self._approval_ctx(),
+                step_id=step_id,
+                tool=None,
+                args={"attempt": n, "summary": failure.summary},
+                idempotency_key=f"{self.inp.run_id}:{key}:failure",
+                description=f"{label} couldn't finish: {failure.summary}",
+                reasons=[failure.summary],
+                min_role=policy.ask_role,
+                kind=RequestKind.failure,
+                options=FAILURE_OPTIONS,
+            )
+            if r.cancelled:
+                raise _Stop(RunStatus.cancelled, "Run cancelled while waiting for a decision.")
+            choice = (r.response or {}).get("choice") if r.approved else "stop"
+            if choice == "retry":
+                n, notes = n + 1, prior + ([f"Note from the team: {r.comment}"] if r.comment else [])
+                continue
+            if choice == "skip":
+                self.summaries.append(f"Skipped '{step_id}' after it failed (decided by a person): {failure.summary}")
+                return None
+            ending = " No one decided in time, so the run stopped." if r.timed_out else " A person chose to stop."
+            raise _Stop(failure.status, failure.summary + ending, failure.error)
+
+    def _agent_attempt(self, step: AgentStep) -> Callable[[str, list[str]], Awaitable[None]]:
+        async def attempt(key: str, notes: list[str]) -> None:
+            await self._agent(step.role, step.goal, key, notes=notes)
+
+        return attempt
+
+    def _notify_attempt(self, step: NotifyStep) -> Callable[[str, list[str]], Awaitable[None]]:
+        async def attempt(key: str, notes: list[str]) -> None:
+            assert self.inp
+            await self._quick(
+                OrynActivities.send_notification,
+                NotifyInput(**self._base, step=step, trigger=self.inp.trigger, blackboard=self.blackboard),
+            )
+
+        return attempt
+
+    async def _parallel(self, step: ParallelStep) -> None:
+        """Run the branches together. If one stops the run, cancel the others (their pending requests
+        are marked cancelled), so nothing keeps acting after the run has ended."""
+        assert self.inp
+        d = self.inp.definition
+        tasks: list[asyncio.Task] = []
+        stopped: list[BaseException] = []
+
+        async def branch(i: int, b: AgentStep) -> None:
+            try:
+                await self._with_failure_policy(
+                    f"{step.id}.{b.id}",
+                    f"The {b.role.value} agent on '{step.id}.{b.id}'",
+                    d.failure_policy(b, step),
+                    self._agent_attempt(b),
+                )
+            except asyncio.CancelledError:
+                raise
+            except BaseException as e:
+                if not stopped:
+                    stopped.append(e)
+                    for j, t in enumerate(tasks):
+                        if j != i and not t.done():
+                            t.cancel()
+                raise
+
+        tasks.extend(asyncio.create_task(branch(i, b)) for i, b in enumerate(step.branches))
+        await asyncio.gather(*tasks, return_exceptions=True)
+        if stopped:
+            raise stopped[0]
 
     # ------------------------------------------------------------------ main
     @workflow.run
@@ -283,8 +561,14 @@ class OrynRunWorkflow:
                     # A handoff only satisfies the *next* step for that role; any real step in between
                     # (a wait, a notification, another agent) means a later step is new work.
                     self.handled_by_handoff.clear()
+                jump: str | None = None
                 if isinstance(step, AgentStep):
-                    await self._agent(step.role, step.goal, step.id)
+                    jump = await self._with_failure_policy(
+                        step.id,
+                        f"The {step.role.value} agent on '{step.id}'",
+                        d.failure_policy(step),
+                        self._agent_attempt(step),
+                    )
                 elif isinstance(step, ConditionStep):
                     taken = evaluate(step.if_, {"trigger": inp.trigger, "blackboard": self.blackboard})
                     nxt = step.then if taken else step.else_
@@ -302,6 +586,7 @@ class OrynRunWorkflow:
                         description=step.description,
                         reasons=["workflow requires approval"],
                         min_role=step.min_role,
+                        kind=RequestKind.gate,
                     )
                     if r.cancelled:
                         raise _Stop(RunStatus.cancelled, "Run cancelled while waiting for approval.")
@@ -315,21 +600,25 @@ class OrynRunWorkflow:
                     await self._span("wait", f"wait {step.seconds}s", {"seconds": step.seconds})
                     await workflow.sleep(timedelta(seconds=max(1.0, step.seconds / inp.time_scale)))
                 elif isinstance(step, NotifyStep):
-                    await self._quick(
-                        OrynActivities.send_notification,
-                        NotifyInput(**self._base, step=step, trigger=inp.trigger, blackboard=self.blackboard),
+                    jump = await self._with_failure_policy(
+                        step.id,
+                        f"The {step.channel} notification '{step.id}'",
+                        d.failure_policy(step),
+                        self._notify_attempt(step),
                     )
                 elif isinstance(step, ParallelStep):
-                    await asyncio.gather(*(self._agent(b.role, b.goal, f"{step.id}.{b.id}") for b in step.branches))
+                    await self._parallel(step)
                 self.steps_done.append(step.id)
-                current = d.next_of(step.id)
+                current = jump or d.next_of(step.id)
         except _Stop as stop:
-            status = stop.status
+            status, error = stop.status, stop.error
             self.summaries.append(stop.summary)
+        except _StepFailed as f:  # a failure outside any policy (defensive; steps run under one)
+            status, error = f.status, f.error
+            self.summaries.append(f.summary)
         except ActivityError as e:
             status = RunStatus.failed
-            cause = e.cause
-            error = cause.message if isinstance(cause, ApplicationError) else str(cause or e)
+            error = _activity_message(e)
             self.summaries.append(f"Failed at step '{self.current_step}': {error}")
         if status in (RunStatus.failed, RunStatus.cancelled) and self.executed:
             await self._quick(OrynActivities.compensate, CompensateInput(**self._base, actions=self.executed))
@@ -350,4 +639,4 @@ def _describe(tool: str, args: dict[str, Any]) -> str:
     return f"{tool} ({', '.join(f'{k}={v}' for k, v in list(args.items())[:3])})"
 
 
-__all__ = ["MAX_HANDOFF_DEPTH", "OrynRunWorkflow", "Role"]
+__all__ = ["FAILURE_OPTIONS", "MAX_HANDOFF_DEPTH", "OrynRunWorkflow", "Role"]

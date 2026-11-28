@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer, model_validator
 
 from oryn.core.tenancy import Role
 from oryn.models import AgentRole
@@ -13,16 +13,55 @@ from oryn.workflows.conditions import ConditionSyntaxError, parse
 END = "end"
 
 
+class FailurePolicy(BaseModel):
+    """What happens when a step fails or its agent escalates.
+
+    ``retries`` fresh attempts run first (each told what the earlier attempt already did). Then:
+    ``stop`` ends the run (today's behaviour), ``ask`` puts the failure in front of a person who
+    chooses retry (with an optional note to the agent), skip or stop, ``skip`` carries on with the
+    next step, and ``goto`` jumps to a fallback step.
+    """
+
+    then: Literal["stop", "ask", "skip", "goto"] = "stop"
+    retries: int = Field(0, ge=0, le=3)
+    goto: str | None = None
+    ask_role: Role = Role.operator
+
+    @model_validator(mode="after")
+    def _goto_target(self) -> "FailurePolicy":
+        if self.then == "goto" and not self.goto:
+            raise ValueError("on_failure 'goto' needs a target step")
+        if self.then != "goto" and self.goto:
+            raise ValueError("on_failure has a goto target but doesn't jump; set then: goto")
+        return self
+
+
+class RunLimits(BaseModel):
+    """Run-wide guards, on top of each agent's own per-step caps."""
+
+    max_cost_usd: float | None = Field(None, gt=0)  # past this a person must allow more
+    max_agent_steps: int = Field(25, ge=1, le=200)  # handoffs and retries included
+
+
 class _Step(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
     id: str = Field(pattern=r"^[a-z0-9_\-]{1,40}$")
     next: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_default_failure_policy(self, handler: SerializerFunctionWrapHandler):
+        # Stored definitions only mention a failure policy where one was set.
+        data = handler(self)
+        if isinstance(data, dict) and data.get("on_failure") is None:
+            data.pop("on_failure", None)
+        return data
 
 
 class AgentStep(_Step):
     type: Literal["agent"] = "agent"
     role: AgentRole
     goal: str
+    on_failure: FailurePolicy | None = None
 
 
 class ConditionStep(_Step):
@@ -48,11 +87,13 @@ class NotifyStep(_Step):
     channel: Literal["email", "sms"]
     template: str
     to: str | None = None
+    on_failure: FailurePolicy | None = None
 
 
 class ParallelStep(_Step):
     type: Literal["parallel"] = "parallel"
     branches: list[AgentStep] = Field(min_length=2, max_length=5)
+    on_failure: FailurePolicy | None = None  # for branches without their own
 
 
 Step = Annotated[
@@ -68,6 +109,19 @@ class Trigger(BaseModel):
 class PolicySet(BaseModel):
     approval: WorkflowPolicies = WorkflowPolicies()
     escalation: EscalationPolicy = EscalationPolicy()
+    on_failure: FailurePolicy = FailurePolicy()  # for steps without their own
+    limits: RunLimits = RunLimits()
+
+    @model_serializer(mode="wrap")
+    def _omit_untouched_defaults(self, handler: SerializerFunctionWrapHandler):
+        # Keep stored definitions as they were before these policies existed, unless one was set.
+        data = handler(self)
+        if isinstance(data, dict):
+            if self.on_failure == FailurePolicy():
+                data.pop("on_failure", None)
+            if self.limits == RunLimits():
+                data.pop("limits", None)
+        return data
 
 
 class WorkflowDefinition(BaseModel):
@@ -96,11 +150,22 @@ class WorkflowDefinition(BaseModel):
     def first(self) -> str:
         return self.steps[0].id if self.steps else END
 
+    def failure_policy(
+        self, step: "AgentStep | NotifyStep | ParallelStep", parent: "ParallelStep | None" = None
+    ) -> "FailurePolicy":
+        """A step's own policy, else its parallel parent's, else the workflow's default."""
+        return step.on_failure or (parent.on_failure if parent else None) or self.policies.on_failure
+
 
 def _targets(d: WorkflowDefinition, s: Step) -> list[str]:
     if isinstance(s, ConditionStep):
         return [s.then, s.else_]
-    return [d.next_of(s.id)]
+    out = [d.next_of(s.id)]
+    if isinstance(s, AgentStep | NotifyStep | ParallelStep):
+        policy = d.failure_policy(s)
+        if policy.then == "goto" and policy.goto:
+            out.append(policy.goto)
+    return out
 
 
 def validate_definition(d: WorkflowDefinition) -> list[str]:
@@ -114,7 +179,15 @@ def validate_definition(d: WorkflowDefinition) -> list[str]:
         seen.add(s.id)
     if errors:
         return errors
+    if d.policies.on_failure.then == "goto":
+        errors.append("the workflow-wide on_failure can't jump to a step; set goto on the steps that need it")
     for s in d.steps:
+        if isinstance(s, ParallelStep):
+            for b in s.branches:
+                if d.failure_policy(b, s).then == "goto":
+                    errors.append(
+                        f"step '{s.id}': parallel branch '{b.id}' can't jump on failure; use skip, ask or stop"
+                    )
         if isinstance(s, ConditionStep):
             try:
                 parse(s.if_)

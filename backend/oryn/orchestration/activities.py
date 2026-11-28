@@ -44,6 +44,7 @@ from oryn.observability.bus import EventBus, LiveEvent, get_event_bus
 from oryn.observability.clock import OffsetClock
 from oryn.observability.spans import DbSpanSink, close_interrupted
 from oryn.orchestration.models import (
+    ApprovalSnapshot,
     ChannelMessageInput,
     CompensateInput,
     ExecuteActionInput,
@@ -52,6 +53,7 @@ from oryn.orchestration.models import (
     MarkRunInput,
     NotifyInput,
     OutcomeInput,
+    ReadApprovalInput,
     RequestApprovalInput,
     SpanEventInput,
     UpdateApprovalInput,
@@ -183,6 +185,8 @@ class OrynActivities:
                 tenant_id=inp.tenant_id,
                 run_id=inp.run_id,
                 step_id=inp.step_id,
+                kind=inp.kind,
+                options=inp.options,
                 action_tool=inp.tool,
                 action_args=inp.args,
                 description=inp.description,
@@ -201,15 +205,33 @@ class OrynActivities:
         await self._sink(inp.tenant_id, inp.run_id, inp.time_offset_seconds).event(
             SpanKind.approval,
             f"approval requested: {inp.description}",
-            {"approval_id": str(approval_id), "min_role": inp.min_role.value, "reasons": inp.reasons},
+            {
+                "approval_id": str(approval_id),
+                "kind": inp.kind.value,
+                "min_role": inp.min_role.value,
+                "reasons": inp.reasons,
+            },
         )
         await self._publish(
             "approval.requested",
             inp.tenant_id,
             inp.run_id,
-            {"approval_id": str(approval_id), "description": inp.description, "min_role": inp.min_role.value},
+            {
+                "approval_id": str(approval_id),
+                "kind": inp.kind.value,
+                "description": inp.description,
+                "min_role": inp.min_role.value,
+            },
         )
         return approval_id
+
+    @activity.defn(name="read_approval")
+    async def read_approval(self, inp: ReadApprovalInput) -> ApprovalSnapshot:
+        async with tenant_session(inp.tenant_id) as s:
+            a = await s.get(Approval, inp.approval_id)
+            if a is None:
+                return ApprovalSnapshot(status="missing")
+            return ApprovalSnapshot(status=a.status.value, response=a.response, comment=a.comment)
 
     @activity.defn(name="update_approval_status")
     async def update_approval_status(self, inp: UpdateApprovalInput) -> str:
