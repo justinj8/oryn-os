@@ -103,7 +103,7 @@ async def test_preview_uses_recent_events_and_their_runs(client, tenant) -> None
     assert body["sampled"] == 4
     ends = {p["steps"][-1]: p["count"] for p in body["paths"]}
     assert ends == {"scheduler": 2, "notify_email": 2}
-    assert any("no run for this event" in n for p in body["paths"] for n in p["notes"])
+    assert sum(p["guessed"] for p in body["paths"]) == 1
 
 
 async def test_preview_rejects_invalid_definitions(client, tenant) -> None:

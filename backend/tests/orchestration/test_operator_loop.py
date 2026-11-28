@@ -111,7 +111,8 @@ async def test_failed_step_asks_and_a_retry_with_a_note_succeeds(temporal_env, t
         )
         a = await pending_request(h)
         assert a.kind == "failure" and a.options == FAILURE_OPTIONS
-        assert "no contact record" in a.description and a.step_id == "work"
+        assert a.description == "The sales agent couldn't do work" and a.step_id == "work"
+        assert a.risk_reasons == ["No contact record"]
         await decide(h, a, response={"choice": "retry"}, comment="Create the contact from the lead first.")
         res = await h.result()
     assert res.status == RunStatus.completed

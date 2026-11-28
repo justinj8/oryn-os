@@ -86,7 +86,17 @@ def test_walk_notes_assumptions() -> None:
     steps, notes = walk(defn, {"budget_usd": 20000}, {})
     assert steps == ["check_budget", "approval"] and any("approved" in n for n in notes)
     steps, notes = walk(d(LEAD_FLOW), {}, {})
-    assert any("no run" in n for n in notes)
+    assert any("no finished run" in n for n in notes)
+
+
+def test_preview_counts_guessed_branches_instead_of_flagging_the_whole_path() -> None:
+    samples = [
+        Sample(trigger={}, blackboard={"qualified": False}),
+        Sample(trigger={}, blackboard={"qualified": False}),
+        Sample(trigger={}, blackboard={}),  # still running: its branch is a guess
+    ]
+    (path,) = preview_paths(d(LEAD_FLOW), samples).paths
+    assert (path.count, path.guessed, path.notes) == (3, 1, [])
 
 
 def test_preview_groups_samples_and_counts_filter_skips() -> None:

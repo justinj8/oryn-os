@@ -400,5 +400,6 @@ def _describe(tool: str, args: dict[str, Any]) -> str:
     if tool == "billing.issue_refund":
         return f"Refund ${float(args.get('amount_usd', 0)):,.2f}"
     if tool == "crm.apply_discount":
-        return f"Apply a {args.get('discount_pct')}% discount"
+        pct = args.get("discount_pct")
+        return f"Apply a {float(pct):g}% discount" if isinstance(pct, int | float) else f"Apply a {pct}% discount"
     return tool

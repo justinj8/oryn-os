@@ -37,15 +37,15 @@ test("the path preview shows each path with its share of recent events", async (
     sampled: 10,
     skipped_by_filter: 2,
     paths: [
-      { steps: ["sales", "scheduler"], count: 6, examples: [], notes: [] },
-      { steps: ["sales", "notify_email"], count: 2, examples: [], notes: ["'gate' was decided without the agents' facts (no run for this event yet)."] },
+      { steps: ["sales", "scheduler"], count: 6, guessed: 0, examples: [], notes: [] },
+      { steps: ["sales", "notify_email"], count: 2, guessed: 1, examples: [], notes: [] },
     ],
   }));
   renderWithApp(<PathPreview definition={definition} />);
   expect(await screen.findByText("(75%)")).toBeInTheDocument();
   expect(screen.getByText("(25%)")).toBeInTheDocument();
   expect(screen.getByText(/2 of them don't pass the trigger filter/)).toBeInTheDocument();
-  expect(screen.getByText(/no run for this event yet/)).toBeInTheDocument();
+  expect(screen.getByText(/1 of these haven't finished a run yet, so its branch is a guess/)).toBeInTheDocument();
 });
 
 test("history diffs an older version and restores it as a new one", async () => {

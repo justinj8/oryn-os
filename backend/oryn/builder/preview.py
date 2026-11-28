@@ -13,6 +13,8 @@ from pydantic import BaseModel
 from oryn.workflows.conditions import evaluate
 from oryn.workflows.dsl import END, ApprovalStep, ConditionStep, WorkflowDefinition
 
+NO_FACTS = "was decided without the agents' facts (no finished run for this event yet)."
+
 
 class Sample(BaseModel):
     trigger: dict[str, Any]
@@ -24,6 +26,8 @@ class Sample(BaseModel):
 class PathGroup(BaseModel):
     steps: list[str]
     count: int
+    # Of ``count``, events whose branch was decided without the agents' facts (no finished run yet).
+    guessed: int = 0
     examples: list[uuid.UUID] = []  # event ids, newest first
     notes: list[str] = []
 
@@ -47,7 +51,7 @@ def walk(d: WorkflowDefinition, trigger: dict[str, Any], blackboard: dict[str, A
         steps.append(step.id)
         if isinstance(step, ConditionStep):
             if "blackboard." in step.if_ and not blackboard:
-                notes.append(f"'{step.id}' was decided without the agents' facts (no run for this event yet).")
+                notes.append(f"'{step.id}' {NO_FACTS}")
             taken = evaluate(step.if_, {"trigger": trigger, "blackboard": blackboard})
             current = step.then if taken else step.else_
             continue
@@ -71,9 +75,11 @@ def preview_paths(d: WorkflowDefinition, samples: list[Sample]) -> PreviewResult
         steps, notes = walk(d, sample.trigger, sample.blackboard)
         g = groups.setdefault(tuple(steps), PathGroup(steps=steps, count=0))
         g.count += 1
+        if any(n.endswith(NO_FACTS) for n in notes):
+            g.guessed += 1  # counted, not noted: a note would make the whole path look uncertain
         if sample.event_id and len(g.examples) < 5:
             g.examples.append(sample.event_id)
-        g.notes += [n for n in notes if n not in g.notes]
+        g.notes += [n for n in notes if n not in g.notes and not n.endswith(NO_FACTS)]
     paths = sorted(groups.values(), key=lambda g: -g.count)
     message = None
     if skipped == len(samples):

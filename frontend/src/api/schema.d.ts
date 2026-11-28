@@ -1749,6 +1749,11 @@ export interface components {
             /** Count */
             count: number;
             /**
+             * Guessed
+             * @default 0
+             */
+            guessed: number;
+            /**
              * Examples
              * @default []
              */

@@ -86,12 +86,15 @@ export function layoutWorkflow(def: Definition): { nodes: GNode[]; edges: GEdge[
 }
 
 const NODE_W = 210;
-const NODE_H = 58;
+const NODE_H_PLAIN = 58;
+const NODE_H_BADGE = 76;
 const GAP_X = 28;
 const GAP_Y = 46;
 
 export function WorkflowGraph({ definition }: { definition: Definition }) {
   const { nodes, edges } = layoutWorkflow(definition);
+  // Steps with failure handling get a third line; keep every node the same height so rows line up.
+  const NODE_H = nodes.some((n) => n.badge) ? NODE_H_BADGE : NODE_H_PLAIN;
   const perLayer = new Map<number, number>();
   nodes.forEach((n) => perLayer.set(n.layer, Math.max(perLayer.get(n.layer) ?? 0, n.x + 1)));
   const widest = Math.max(1, ...perLayer.values());
@@ -154,7 +157,7 @@ export function WorkflowGraph({ definition }: { definition: Definition }) {
                 {n.detail.length > 30 ? n.detail.slice(0, 29) + "…" : n.detail}
               </text>
               {n.badge && (
-                <text x={NODE_W - 8} y={NODE_H + 14} textAnchor="end" className="fill-[var(--hold)] text-[11px] font-medium">
+                <text x={14} y={62} className="fill-[var(--hold)] text-[11.5px] font-medium">
                   {n.badge}
                 </text>
               )}

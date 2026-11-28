@@ -6780,6 +6780,11 @@
             "type": "integer",
             "title": "Count"
           },
+          "guessed": {
+            "type": "integer",
+            "title": "Guessed",
+            "default": 0
+          },
           "examples": {
             "items": {
               "type": "string",

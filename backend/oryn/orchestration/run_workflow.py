@@ -470,8 +470,8 @@ class OrynRunWorkflow:
                 tool=None,
                 args={"attempt": n, "summary": failure.summary},
                 idempotency_key=f"{self.inp.run_id}:{key}:failure",
-                description=f"{label} couldn't finish: {failure.summary}",
-                reasons=[failure.summary],
+                description=label,
+                reasons=[_reason(failure.summary)] + ([f"This was attempt {n}."] if n > 1 else []),
                 min_role=policy.ask_role,
                 kind=RequestKind.failure,
                 options=FAILURE_OPTIONS,
@@ -516,7 +516,7 @@ class OrynRunWorkflow:
             try:
                 await self._with_failure_policy(
                     f"{step.id}.{b.id}",
-                    f"The {b.role.value} agent on '{step.id}.{b.id}'",
+                    _couldnt(b),
                     d.failure_policy(b, step),
                     self._agent_attempt(b),
                 )
@@ -565,7 +565,7 @@ class OrynRunWorkflow:
                 if isinstance(step, AgentStep):
                     jump = await self._with_failure_policy(
                         step.id,
-                        f"The {step.role.value} agent on '{step.id}'",
+                        _couldnt(step),
                         d.failure_policy(step),
                         self._agent_attempt(step),
                     )
@@ -602,7 +602,8 @@ class OrynRunWorkflow:
                 elif isinstance(step, NotifyStep):
                     jump = await self._with_failure_policy(
                         step.id,
-                        f"The {step.channel} notification '{step.id}'",
+                        f"The {'email' if step.channel == 'email' else 'text'} '{step.template.replace('_', ' ')}' "
+                        "couldn't be sent",
                         d.failure_policy(step),
                         self._notify_attempt(step),
                     )
@@ -631,9 +632,31 @@ class OrynRunWorkflow:
         return RunResult(status=status, summary=summary, outcomes=self.outcomes)
 
 
+def _couldnt(step: AgentStep) -> str:
+    """'The support agent couldn't resolve the customer's issue' — what a person is asked about."""
+    goal = step.goal.strip().rstrip(".")
+    return (
+        f"The {step.role.value} agent couldn't {goal[:1].lower() + goal[1:]}"
+        if goal
+        else (f"The {step.role.value} agent couldn't finish '{step.id}'")
+    )
+
+
+def _reason(summary: str) -> str:
+    text = summary.removeprefix("Escalated: ").strip()
+    return text[:1].upper() + text[1:] if text else "No reason given."
+
+
+def _pct(v: Any) -> str:
+    try:
+        return f"{float(v):g}"
+    except (TypeError, ValueError):
+        return str(v)
+
+
 def _describe(tool: str, args: dict[str, Any]) -> str:
     if tool == "crm.apply_discount":
-        return f"Apply a {args.get('discount_pct')}% discount"
+        return f"Apply a {_pct(args.get('discount_pct'))}% discount"
     if tool == "billing.issue_refund":
         return f"Refund ${float(args.get('amount_usd', 0)):,.2f}"
     return f"{tool} ({', '.join(f'{k}={v}' for k, v in list(args.items())[:3])})"

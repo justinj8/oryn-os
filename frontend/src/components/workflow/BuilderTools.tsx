@@ -95,6 +95,12 @@ export function PathPreview({ definition }: { definition: Definition }) {
                   <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-sunk">
                     <div className="h-full rounded-full bg-accent" style={{ width: `${pct}%` }} />
                   </div>
+                  {p.guessed > 0 && (
+                    <p className="mt-1 text-[12px] text-ink-3">
+                      {p.guessed === p.count ? (p.count === 1 ? "This event hasn't" : "None of these have") : `${p.guessed} of these haven't`} finished a run yet, so
+                      {p.guessed === 1 ? " its" : " their"} branch is a guess.
+                    </p>
+                  )}
                   {p.notes.map((n) => (
                     <p key={n} className="mt-1 text-[12px] text-ink-3">
                       {n}
