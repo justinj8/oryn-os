@@ -7,7 +7,7 @@ from pydantic import BaseModel
 
 from oryn.agents.state import ExecutedAction
 from oryn.core.tenancy import Role
-from oryn.models import ApprovalStatus, OutcomeType, RunStatus
+from oryn.models import ApprovalStatus, OutcomeType, RequestKind, RunStatus
 from oryn.workflows.dsl import NotifyStep, WorkflowDefinition
 
 
@@ -45,6 +45,8 @@ class ApprovalDecisionSignal(BaseModel):
     approved: bool
     decided_by: uuid.UUID | None = None
     comment: str | None = None
+    # Beyond yes/no, per request kind: {"answer": str} | {"choice": str} | {"edited_args": dict}
+    response: dict[str, Any] | None = None
 
 
 class MarkRunInput(_TenantRun):
@@ -65,6 +67,8 @@ class ChannelMessageInput(_TenantRun):
 
 class RequestApprovalInput(_TenantRun):
     step_id: str
+    kind: RequestKind = RequestKind.action
+    options: list[str] = []
     tool: str | None
     args: dict[str, Any] = {}
     idempotency_key: str

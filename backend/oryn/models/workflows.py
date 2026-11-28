@@ -19,7 +19,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from oryn.core.tenancy import Role
 from oryn.models.base import Base, TenantScoped, str_enum
-from oryn.models.enums import ApprovalStatus, OutcomeType, RunStatus, SpanKind
+from oryn.models.enums import ApprovalStatus, OutcomeType, RequestKind, RunStatus, SpanKind
 
 
 class Workflow(Base, TenantScoped):
@@ -97,6 +97,13 @@ class Approval(Base, TenantScoped):
     __table_args__ = (UniqueConstraint("tenant_id", "idempotency_key"),)
     run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), index=True)
     step_id: Mapped[str] = mapped_column(String(100))
+    kind: Mapped[RequestKind] = mapped_column(
+        str_enum(RequestKind), default=RequestKind.action, server_default="action"
+    )
+    # Choices offered to the person: retry/skip/stop for failures, suggested answers for questions.
+    options: Mapped[list[Any]] = mapped_column(default=list, server_default="[]")
+    # What the person decided beyond yes/no: an answer, a choice, or edited action arguments.
+    response: Mapped[dict[str, Any] | None]
     action_tool: Mapped[str | None] = mapped_column(String(64))
     action_args: Mapped[dict[str, Any]] = mapped_column(default=dict)
     description: Mapped[str] = mapped_column(Text, default="")

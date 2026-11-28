@@ -50,6 +50,16 @@ class SpanKind(StrEnum):
     wait = "wait"
 
 
+class RequestKind(StrEnum):
+    """What a human is being asked for. All kinds share the durable wait and escalation ladder."""
+
+    action = "action"  # approve a held tool call, optionally with edited arguments
+    gate = "gate"  # a workflow approval step
+    question = "question"  # an agent needs information only a person has
+    failure = "failure"  # a step failed: retry, skip or stop
+    budget = "budget"  # an agent or the run hit a spending cap: allow more or stop
+
+
 class ApprovalStatus(StrEnum):
     pending = "pending"
     approved = "approved"

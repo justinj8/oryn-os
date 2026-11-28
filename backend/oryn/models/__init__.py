@@ -7,6 +7,7 @@ from oryn.models.enums import (
     ConnectorKind,
     MemoryScope,
     OutcomeType,
+    RequestKind,
     RunStatus,
     SpanKind,
 )
@@ -54,6 +55,7 @@ __all__ = [
     "MemoryScope",
     "Outcome",
     "OutcomeType",
+    "RequestKind",
     "Run",
     "RunStatus",
     "SbActionLog",
