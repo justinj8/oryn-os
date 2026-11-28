@@ -16,7 +16,7 @@ them using per-step `FailurePolicy` and run-wide `RunLimits`. Builder tools are 
 
 ## Global Constraints
 
-- Every new DSL or policy field defaults to today's behaviour; the existing 257 tests keep passing unchanged.
+- Every new DSL or policy field defaults to today's behaviour; the existing 257 tests keep passing, except the few that pin behaviour this plan deliberately replaces (budget caps pause instead of escalating, the control tool list, the ticket example's text), which are updated.
 - Workflow code stays replay-safe: no I/O in `run_workflow.py`, `approval_loop.py` or `policies/`.
 - Every human request times out to a safe default through `next_escalation`.
 - Edited action args: only existing keys, never `id`/`*_id`, schema-valid, and the policy for the edited args needs a role ≤ the decider's.

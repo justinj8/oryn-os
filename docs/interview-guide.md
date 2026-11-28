@@ -23,13 +23,13 @@ Use the golden path: a lead that asks for a 15% discount.
 |---|---|---|
 | 1 | Webhook or simulator posts `lead.created` | `backend/oryn/api/routes/webhooks.py` |
 | 2 | Event stored idempotently; matching workflows found; `runs` rows committed; `OrynRunWorkflow` started with a deterministic id | `backend/oryn/services/ingest.py:45` |
-| 3 | Workflow interprets the pinned definition and schedules the Sales step | `backend/oryn/orchestration/run_workflow.py:67` |
+| 3 | Workflow interprets the pinned definition and schedules the Sales step | `backend/oryn/orchestration/run_workflow.py:540` |
 | 4 | Activity opens one tenant-scoped transaction, loads the agent thread, runs LangGraph | `backend/oryn/orchestration/activities.py`, `backend/oryn/agents/runner.py:63` |
-| 5 | Sales proposes `crm.apply_discount`; the loop evaluates the approval policy and stops with a `PendingAction` | `backend/oryn/agents/graph.py:185` |
-| 6 | Workflow records the approval and waits durably, escalating on timeout | `backend/oryn/orchestration/approval_loop.py:61` |
-| 7 | Admin approves; the API flips the row with a compare-and-set, then signals | `backend/oryn/services/approvals.py:48` |
+| 5 | Sales proposes `crm.apply_discount`; the loop evaluates the approval policy and stops with a `PendingAction` | `backend/oryn/agents/graph.py:308` |
+| 6 | Workflow records the approval and waits durably, escalating on timeout | `backend/oryn/orchestration/approval_loop.py:66` |
+| 7 | Admin approves; the API flips the row with a compare-and-set, then signals | `backend/oryn/services/approvals.py:150` |
 | 8 | `execute_action` applies the discount with the original idempotency key; Sales resumes and hands off | `backend/oryn/orchestration/run_workflow.py` |
-| 9 | Scheduler books, emails, reports `meeting_booked`; the explicit scheduler step is skipped because the handoff satisfied it | `backend/oryn/orchestration/run_workflow.py:276` |
+| 9 | Scheduler books, emails, reports `meeting_booked`; the explicit scheduler step is skipped because the handoff satisfied it | `backend/oryn/orchestration/run_workflow.py:554` |
 | 10 | Every model call, tool call and decision is a span, streamed over Redis and SSE | `backend/oryn/observability/spans.py` |
 
 ## The decision functions
@@ -76,7 +76,7 @@ doubling the wait each time, and auto-rejects once the ladder runs out.
 
 **Likely question.** *What if a manager approves at the same moment it auto-rejects?* The API's
 compare-and-set means exactly one decision wins. If the human's lands first, `update_approval_status`
-returns "approved" and the workflow honors it (`backend/oryn/orchestration/approval_loop.py:118`).
+returns "approved" and the workflow honors it (`backend/oryn/orchestration/approval_loop.py:146`).
 
 ### 3. `classify_error`: retry or give up
 `backend/oryn/connectors/errors.py:35`, tests in `backend/tests/connectors/test_errors.py`.
@@ -93,11 +93,11 @@ returns "approved" and the workflow honors it (`backend/oryn/orchestration/appro
 
 **Where it's used.** In the agent loop, transient errors fail the whole step, so Temporal retries it from
 a clean transaction, and permanent errors go back to the model as a tool result so it can choose another
-path (`backend/oryn/agents/graph.py:206`). In activities, it maps to Temporal's `ApplicationError` with
+path (`backend/oryn/agents/graph.py:342`). In activities, it maps to Temporal's `ApplicationError` with
 `non_retryable` or a longer `next_retry_delay`.
 
 ### 4. Approval interception in the agent loop
-`backend/oryn/agents/graph.py:166` (`_business_tool`).
+`backend/oryn/agents/graph.py:300` (`_business_tool`).
 
 **The key design decision in the project:** a side-effecting tool that needs approval is *never executed
 inside the agent loop*. The loop returns a `PendingAction`, the activity ends, and the **workflow** waits.
@@ -108,7 +108,7 @@ replayable. After approval, the action runs in its own idempotent activity, and 
 its saved thread with the outcome appended as the tool result (`backend/oryn/agents/runner.py:63`).
 
 ### 5. `run_approval_loop`: one durable wait, three callers
-`backend/oryn/orchestration/approval_loop.py:61`. Used by the run workflow, the conversation workflow
+`backend/oryn/orchestration/approval_loop.py:66`. Used by the run workflow, the conversation workflow
 (which replies "checking with a manager" immediately and follows up later) and the MCP action workflow.
 
 ### 6. `tenant_session` and row-level security
@@ -196,7 +196,7 @@ conversation rolls to a fresh thread seeded with a short recap
 decision arriving a moment before the workflow registered the approval, or two parallel branches each
 waiting, meant a signal could be ignored and the run would wait until auto-reject. Fix: decisions are
 recorded by approval id whenever they arrive, and pending approvals are a list
-(`backend/oryn/orchestration/run_workflow.py:86`). Tests:
+(`backend/oryn/orchestration/run_workflow.py:117`). Tests:
 `test_decision_arriving_before_the_workflow_sees_the_approval_is_kept`,
 `test_parallel_branches_can_each_wait_for_approval`.
 

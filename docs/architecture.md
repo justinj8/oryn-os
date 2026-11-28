@@ -10,17 +10,17 @@ events.
 | Component | Responsibility | Where |
 |---|---|---|
 | API | Auth (JWT, API keys), tenant context, RBAC, event ingest, channel webhooks, approvals, metrics, SSE | `backend/oryn/api/` |
-| Run workflow | Interprets a pinned workflow definition: agent steps, conditions, approval gates, waits, notifications, parallel steps; handoffs; compensation | `backend/oryn/orchestration/run_workflow.py` |
+| Run workflow | Interprets a pinned workflow definition: agent steps, conditions, approval gates, waits, notifications, parallel steps; handoffs; per-step failure policies; run-wide limits; compensation | `backend/oryn/orchestration/run_workflow.py` |
 | Conversation workflow | One long-lived workflow per customer conversation; each message is a Temporal Update that returns the reply | `backend/oryn/orchestration/conversation_workflow.py` |
 | MCP action workflow | A side-effecting tool call from an external MCP client, held for approval | `backend/oryn/orchestration/mcp_action_workflow.py` |
 | Activities | Every side effect: agent steps, approvals, idempotent action execution, notifications, outcomes, compensation | `backend/oryn/orchestration/activities.py` |
-| Agent loop | LangGraph state machine (think → act) with approval interception, handoffs, memory, budget and iteration caps | `backend/oryn/agents/graph.py`, `backend/oryn/agents/runner.py` |
+| Agent loop | LangGraph state machine (think → act) with approval interception, questions for a person, repeat detection, handoffs, memory, and budget and iteration caps that pause rather than end | `backend/oryn/agents/graph.py`, `backend/oryn/agents/runner.py` |
 | LLM providers | Claude (Anthropic SDK) and the offline Replay provider, same interface | `backend/oryn/llm/` |
 | Tool registry | Typed tools with risk level, side-effect flag and money fields | `backend/oryn/tools/` |
-| Policies | Approval policy and escalation ladder (pure functions) | `backend/oryn/policies/` |
+| Policies | Approval policy, escalation ladder and approve-with-edits rules (pure functions) | `backend/oryn/policies/` |
 | Connectors | CRM, Calendar, Billing, Messaging, Database, Docs interfaces; sandbox, Twilio, SMTP implementations | `backend/oryn/connectors/` |
 | Workflow DSL | Validated JSON definition and a safe condition language | `backend/oryn/workflows/` |
-| Builder | Natural language → workflow definition | `backend/oryn/builder/` |
+| Builder | Natural language → workflow definition; check before saving, path preview over recent events, version diff | `backend/oryn/builder/` |
 | Observability | Span recorder, Redis event bus, SSE endpoint | `backend/oryn/observability/`, `backend/oryn/api/routes/events.py` |
 
 ## Data model
@@ -28,7 +28,7 @@ events.
 Global tables: `tenants`, `users`. Everything else carries `tenant_id` and an RLS policy:
 `memberships`, `api_keys`, `audit_log`, `connectors`, `agents`, `workflows`, `workflow_versions`
 (immutable; runs pin a version), `events` (unique per idempotency key), `runs`, `spans` (the execution
-trace), `approvals`, `agent_threads` (an agent step's conversation, so it can resume after approval),
+trace), `approvals` (typed human requests: action, gate, question, failure, budget), `agent_threads` (an agent step's conversation, so it can resume after approval),
 `memories` (pgvector), `outcomes` (business impact), `conversations`, and the sandbox world
 (`sb_contacts`, `sb_deals`, `sb_calendar_events`, `sb_messages`, `sb_invoices`, `sb_tickets`,
 `sb_documents`, `sb_action_log` for idempotency).
@@ -56,6 +56,31 @@ on a condition with a timeout. A human decision arrives as a signal, after the A
 the row from `pending`. Timeouts escalate up the role ladder, then auto-reject. Approved actions run in
 `execute_action` with the step's idempotency key; the agent then resumes with the outcome.
 
+### When an agent can't finish: the operator loop
+Every moment that needs a person is a typed request in the same queue (see
+[ADR 0005](adr/0005-ask-dont-die.md)), decided through `services/approvals.py`, which accepts only the
+fields that fit the kind:
+
+| Kind | Raised by | A person can | If nobody answers |
+|---|---|---|---|
+| `action` | a side-effecting tool over policy | approve (optionally **with edits**), reject | rejected |
+| `gate` | an `approval` step | approve, reject | rejected; the run stops |
+| `question` | `control.ask_human` | answer (suggested answers offered), dismiss | the agent continues on its own judgment |
+| `failure` | a step whose `on_failure` is `ask` | retry with a note, skip, stop | stopped |
+| `budget` | a per-step cap, or `policies.limits.max_cost_usd` | allow more, stop | stopped |
+
+Edits keep the same record (identifiers are locked, nothing can be added), must pass the tool's schema,
+and are re-checked against the approval policy for the editor's role. Retried steps run in a fresh thread
+(`step#2`) whose first message lists what earlier attempts already did.
+
+### Building a workflow
+The builder compiles a description (offline grammar, or Claude), then `POST /api/workflows/check` reports
+blocking errors and findings that are valid but probably unintended: a step nothing leads to, a role
+with no enabled agent, an approval nobody in the workspace can give, a second workflow on the same
+trigger, a cost limit below what recent runs cost. `POST /api/workflows/preview` walks the definition over
+recent real events and the facts their runs recorded, without starting anything. Versions are immutable;
+`/diff` compares any two and `/rollback` makes an old one current again as a new version.
+
 ### Conversation turn
 The chat API or a Twilio webhook calls `send_message`, which starts the conversation workflow if needed
 (`USE_EXISTING` conflict policy) and sends a Temporal **Update**. The update handler runs one agent turn
@@ -71,8 +96,11 @@ follow-up is delivered over the channel when the decision comes in.
 | Permanent connector error | Shown to the model as a tool result; repeated failures escalate to a human |
 | Approved action fails permanently | Run fails, executed actions are compensated (bookings cancelled) |
 | Worker crash | Temporal replays the workflow on another worker; side effects are idempotent; `scripts/chaos.sh` demonstrates it |
-| Agent loops or overspends | 8-iteration cap, per-agent token and dollar budget, handoff depth limit of 3; the run escalates |
-| Nobody answers an approval | Escalates operator → admin → owner with doubling timeouts, then auto-rejects |
+| Agent repeats itself | The 3rd identical call isn't executed and the agent is told to change course; the 5th ends the step as stuck, and the step's failure policy decides |
+| Agent overspends | 8-iteration cap and per-agent token and dollar budget pause the step; a person allows more (same thread continues) or stops it. `policies.limits` caps the run's spend and agent steps; handoff depth is limited to 3 |
+| A step fails or escalates | Its `on_failure` policy: automatic retries (fresh thread, told what was already done), then stop, skip, jump to a fallback step, or ask a person to retry (with a note), skip or stop |
+| A parallel branch stops the run | The other branches are cancelled and their pending requests marked cancelled |
+| Nobody answers a request | Escalates operator → admin → owner with doubling timeouts, then takes the safe default: reject the action, continue without an answer, or stop |
 
 ## Security
 

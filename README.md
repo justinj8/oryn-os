@@ -27,7 +27,7 @@ there touches real data.
 </tr>
 <tr>
 <td><img src="docs/screenshots/runs.jpg" alt="Runs: list pane with filters and a run inspector showing its trace"><br><b>Runs.</b> A list pane with search and status filters next to an inspector: the route between agents, duration, cost, tokens and outcome, and the full span trace. <kbd>J</kbd>/<kbd>K</kbd> move through runs.</td>
-<td><img src="docs/screenshots/approvals.jpg" alt="Approvals: the request list and a decision panel explaining why a person must decide"><br><b>Approvals.</b> Every request says why a person has to decide (the policy it crossed). <kbd>A</kbd> approves, <kbd>R</kbd> rejects, and the next request opens.</td>
+<td><img src="docs/screenshots/approvals.jpg" alt="Approvals: the request list and a decision panel explaining why a person must decide"><br><b>Approvals.</b> Everything that needs a person, in one queue: risky actions (approve as asked or with edits), questions from agents, failed steps (retry with a note, skip or stop) and spent budgets. Each says why. <kbd>A</kbd> and <kbd>R</kbd> decide, and the next request opens.</td>
 </tr>
 <tr>
 <td><img src="docs/screenshots/command-menu.jpg" alt="Command menu searching runs for a customer"><br><b>Command menu.</b> <kbd>⌘</kbd><kbd>K</kbd> searches the workspace and does things: go anywhere, fire a simulated event, start a workflow, switch business or theme.</td>
@@ -81,7 +81,7 @@ the demo stays responsive meanwhile). The stack uses about 1 GB of RAM.
 
 Password for every demo account: `oryn-demo` (local demo only).
 
-**Five minutes to see what it does:** [docs/demo.md](docs/demo.md). The short version:
+**Six minutes to see what it does:** [docs/demo.md](docs/demo.md). The short version:
 
 1. *Simulators → "New lead asking for a 15% discount"*. Watch it appear on the Overview board.
 2. Sign in as the admin in another window, approve the discount under *Approvals*.
@@ -95,10 +95,11 @@ Password for every demo account: `oryn-demo` (local demo only).
 | **Multi-agent collaboration** | Agents hand work to each other (`control.handoff`), share facts on a run blackboard, and remember customers across runs (pgvector memory). |
 | **Durable orchestration** | Every run is a [Temporal](https://temporal.io) workflow interpreting a versioned workflow definition. Crashes, deploys and days-long approval waits don't lose work. |
 | **Agent reasoning loop** | Each agent step is a [LangGraph](https://langchain-ai.github.io/langgraph/) state machine (think → act → think) running inside a single Temporal activity. |
-| **Human approval controls** | A pure policy function decides which actions need a person and how senior; approvals wait durably, escalate up a role ladder, and auto-reject safely. |
+| **Human approval controls** | A pure policy function decides which actions need a person and how senior; approvals wait durably, escalate up a role ladder, and auto-reject safely. A reviewer can approve **with edits** (e.g. 10% instead of 15%), re-checked against the policy for their role. |
+| **Agents ask instead of dying** | When an agent can't finish, it asks a person and carries on: `control.ask_human` questions, per-step **failure policies** (`on_failure`: retry, then ask a person to retry with a note, skip or stop, or jump to a fallback step), budget caps that pause for "allow more", **repeat detection** for agents stuck calling the same tool, and run-wide spend and step limits. Every kind is the same durable, escalating, audited request. See [ADR 0005](docs/adr/0005-ask-dont-die.md). |
 | **Retries and recovery** | One error classifier decides retry vs. give up; side effects are idempotent; failed runs compensate (cancel bookings). |
 | **Voice, SMS, email, chat, API agents** | Twilio SMS and voice webhooks (TwiML), inbound email, a website chat API and a public `/v1` agent API, all backed by one conversation workflow using Temporal Updates. |
-| **Natural-language workflow builder** | "When a new lead arrives, have the sales agent qualify it…" compiles to a validated workflow graph (deterministic grammar offline, Claude when configured). |
+| **Natural-language workflow builder** | "When a new lead arrives, have the sales agent qualify it… If it fails, try again once, then ask a manager. Spend at most $1 per run." compiles to a validated workflow graph (deterministic grammar offline, Claude when configured). Before saving, a **check** flags what's valid but probably wrong (a role with no agent, an approval nobody can give, a duplicate trigger); a **path preview** runs the draft's conditions over recent real events; saved versions have a **diff** and **restore**. |
 | **Integrations** | CRM, calendar, billing, messaging, internal database and knowledge base behind typed interfaces: stateful sandbox implementations, plus real Twilio and SMTP. |
 | **MCP** | An MCP server exposes a tenant's tools to any MCP client, with the same approval controls. |
 | **Tenant isolation** | Postgres row-level security on every tenant table; the runtime database role cannot bypass it, cannot change its own tenant setting, and the agents' SQL tool runs under a narrower read-only role. |
@@ -165,7 +166,7 @@ every message and a retry can never text a customer twice.
 
 ## Engineering
 
-- **Tests:** 257 backend tests (pytest against real Postgres and Redis; Temporal workflows on the SDK's time-skipping test server), 23 frontend tests (Vitest), and a Playwright end-to-end test of the golden path against the running stack.
+- **Tests:** 340 backend tests (pytest against real Postgres and Redis; Temporal workflows on the SDK's time-skipping test server), 32 frontend tests (Vitest), and a Playwright end-to-end test of the golden path against the running stack.
 - **Static checks:** ruff, mypy (clean), TypeScript strict, ESLint. CI runs all of it plus image builds ([.github/workflows/ci.yml](.github/workflows/ci.yml)).
 - **Chaos:** [scripts/chaos.sh](scripts/chaos.sh) kills the worker mid-step against the Docker stack and asserts the run completes with exactly one booking.
 - **Bugs found by running it for real**, each fixed with a regression test first (write-ups in [docs/interview-guide.md](docs/interview-guide.md#bugs-found-by-running-the-system)):
