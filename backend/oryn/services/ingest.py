@@ -33,10 +33,6 @@ class IngestResult:
     run_ids: list[uuid.UUID]
 
 
-def _matches(filter_: dict[str, Any], payload: dict[str, Any]) -> bool:
-    return all(str(payload.get(k)) == str(v) for k, v in filter_.items())
-
-
 def _title(name: str, payload: dict[str, Any]) -> str:
     who = payload.get("name") or payload.get("company") or payload.get("email") or payload.get("subject")
     return f"{name} for {who}" if who else name
@@ -122,7 +118,7 @@ async def ingest_event(
             )
             for wf, ver in rows:
                 definition = WorkflowDefinition.model_validate(ver.definition)
-                if not _matches(definition.trigger.filter, payload):
+                if not definition.trigger.accepts(payload):
                     continue
                 run = Run(
                     id=uuid.uuid4(),

@@ -105,6 +105,10 @@ class Trigger(BaseModel):
     event: str
     filter: dict[str, str | int | float | bool] = {}
 
+    def accepts(self, payload: dict) -> bool:
+        """Does an event payload pass this trigger's filter? (Compared as text, like the ingest.)"""
+        return all(str(payload.get(k)) == str(v) for k, v in self.filter.items())
+
 
 class PolicySet(BaseModel):
     approval: WorkflowPolicies = WorkflowPolicies()
@@ -166,6 +170,9 @@ def _targets(d: WorkflowDefinition, s: Step) -> list[str]:
         if policy.then == "goto" and policy.goto:
             out.append(policy.goto)
     return out
+
+
+step_targets = _targets  # public: the steps a step can lead to (next, branches, failure jump)
 
 
 def validate_definition(d: WorkflowDefinition) -> list[str]:

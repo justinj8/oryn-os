@@ -15,6 +15,9 @@ Supported phrases:
   approval   Get a manager's|admin's|owner's approval [before …]
   wait       Wait N minutes|hours|days|weeks
   notify     Send|email|text them a <template> (nurture email, appointment reminder, payment reminder, …)
+  failure    If the <role> agent|it fails|gets stuck|can't finish, ask a manager|try again [once|twice|N times]
+             [, then ask a manager]|skip it|stop · If anything fails, … (the workflow-wide default)
+  limit      Spend at most $N per run · Keep each run under $N
 """
 
 import re
@@ -93,6 +96,20 @@ R_NOTIFY = re.compile(
     r"(?P<what>.+?)$",
     re.I,
 )
+R_FAILURE = re.compile(
+    r"^if\s+(?:(?:the\s+)?(?P<role>" + "|".join(ROLES) + r")\s+agent|(?P<it>it|that|this step)|(?P<any>anything))\s+"
+    r"(?:fails|gets stuck|is stuck|can'?t finish|cannot finish|escalates|goes wrong)\s*,?\s*(?P<action>.+)$",
+    re.I,
+)
+R_RETRY = re.compile(r"^(?:try again|retry(?: it)?)(?:\s+(?P<count>once|twice|(?P<n>\d)\s+times))?$", re.I)
+R_ASK = re.compile(r"^ask\s+(?:a|an|the)\s+(?P<who>manager|admin|owner)(?:\s+what to do)?$", re.I)
+R_SKIP = re.compile(r"^(?:skip it|skip the step|skip that step|move on|carry on|continue)$", re.I)
+R_STOP = re.compile(r"^(?:stop|stop the run|end the run|give up)$", re.I)
+R_LIMIT = re.compile(
+    r"^(?:spend at most|don'?t spend more than|do not spend more than|keep (?:each|every|the) run under|"
+    r"cap (?:each|every) run at)\s+\$?(?P<n>\d+(?:\.\d+)?)(?:\s+(?:per|a|each)\s+run)?$",
+    re.I,
+)
 R_COND_QUAL = re.compile(r"^(?:the\s+)?(?:lead|it|they|customer|deal)\s+(?:is|are)\s+(?P<neg>not\s+)?qualified$", re.I)
 R_COND_VIP = re.compile(r"^(?:the\s+)?(?:customer|lead|they|it|contact)\s+(?:is|are)\s+(?:a\s+)?vip$", re.I)
 R_COND_NUM = re.compile(
@@ -119,6 +136,8 @@ class DraftResult(BaseModel):
 class _State:
     trigger: str | None = None
     approval: dict[str, float] = field(default_factory=dict)
+    on_failure: dict[str, Any] | None = None
+    limits: dict[str, float] = field(default_factory=dict)
     entries: list[Any] = field(default_factory=list)  # dict step | ("cond", cond_step, then_step, else_step)
     ids: set[str] = field(default_factory=set)
     clauses: list[ClauseMatch] = field(default_factory=list)
@@ -196,6 +215,68 @@ def _step(st: _State, text: str) -> dict | None:
     return None
 
 
+def _failure_action(action: str) -> dict[str, Any] | None:
+    """'try again twice, then ask a manager' → {"retries": 2, "then": "ask", ...}."""
+    policy: dict[str, Any] = {"then": "stop"}
+    for part in (p for p in re.split(r",?\s+(?:and\s+)?then\s+|,\s*", _clean(action)) if p):
+        part = _clean(part)
+        if m := R_RETRY.match(part):
+            count = m["count"].lower() if m["count"] else "once"
+            policy["retries"] = min(3, {"once": 1, "twice": 2}.get(count) or int(m["n"]))
+        elif m := R_ASK.match(part):
+            policy |= {"then": "ask", "ask_role": APPROVER[m["who"].lower()]}
+        elif R_SKIP.match(part):
+            policy["then"] = "skip"
+        elif R_STOP.match(part):
+            policy["then"] = "stop"
+        else:
+            return None
+    return policy
+
+
+def _agent_steps(st: _State) -> list[dict]:
+    out: list[dict] = []
+    for e in st.entries:
+        if isinstance(e, dict):
+            out.append(e)
+        else:
+            out += [b for b in (e[2], e[3]) if b]
+    return [s for s in out if s.get("type") == "agent"]
+
+
+def _failure(st: _State, text: str) -> bool:
+    """'If the support agent gets stuck, ask a manager.' Returns True if the sentence was handled."""
+    t = _clean(text)
+    m = R_FAILURE.match(t)
+    if not m:
+        return False
+    policy = _failure_action(m["action"])
+    if policy is None:
+        st.clauses.append(ClauseMatch(text=t, rule=None))
+        st.warnings.append(
+            f"Didn't understand what to do when it fails: '{_clean(m['action'])}' — try 'ask a manager', "
+            "'try again once', 'skip it' or 'stop'."
+        )
+        return True
+    if m["any"]:
+        st.on_failure = policy
+        st.clauses.append(ClauseMatch(text=t, rule="on_failure"))
+        return True
+    agents = _agent_steps(st)
+    if m["role"]:
+        role = ROLES[m["role"].lower()]
+        agents = [a for a in agents if a["role"] == role]
+    if not agents:
+        st.clauses.append(ClauseMatch(text=t, rule=None))
+        who = f"the {m['role'].lower()} agent" if m["role"] else "an agent"
+        st.warnings.append(f"'{t}' has no earlier step for {who} to apply to, so it was not added.")
+        return True
+    target = agents[-1]
+    target["on_failure"] = policy
+    st.clauses.append(ClauseMatch(text=t, rule="on_failure", step_id=target["id"]))
+    return True
+
+
 def _condition(st: _State, text: str) -> bool:
     m = R_IF.match(_clean(text))
     if not m:
@@ -246,7 +327,11 @@ def compile_offline(text: str) -> DraftResult:
                 body = _clean(m["rest"])
                 if not body:
                     continue
-        if body.lower().startswith("if ") and _condition(st, body):
+        if body.lower().startswith("if ") and (_failure(st, body) or _condition(st, body)):
+            continue
+        if m := R_LIMIT.match(body):
+            st.limits["max_cost_usd"] = float(m["n"])
+            st.clauses.append(ClauseMatch(text=body, rule="limit"))
             continue
         for clause in re.split(r",?\s+(?:and\s+)?then\s+", body, flags=re.I):
             if step := _step(st, clause):
@@ -287,7 +372,11 @@ def compile_offline(text: str) -> DraftResult:
             "name": f"{EVENT_NAMES.get(st.trigger, st.trigger)} workflow",
             "trigger": {"event": st.trigger},
             "steps": steps,
-            "policies": {"approval": st.approval},
+            "policies": {
+                "approval": st.approval,
+                **({"on_failure": st.on_failure} if st.on_failure else {}),
+                **({"limits": st.limits} if st.limits else {}),
+            },
         }
     )
     return DraftResult(

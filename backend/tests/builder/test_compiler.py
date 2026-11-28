@@ -100,3 +100,38 @@ def test_ui_examples_compile_cleanly() -> None:
     for ex in EXAMPLES:
         r = compile_offline(ex)
         assert r.definition is not None and r.errors == [] and r.warnings == [], ex
+
+
+def test_failure_phrases_attach_to_the_named_agent() -> None:
+    r = compile_offline(
+        "When a new lead arrives, have the sales agent qualify it, then have the scheduling agent book a call. "
+        "If the sales agent fails, skip it. If it gets stuck, try again twice, then ask an admin."
+    )
+    assert r.warnings == []
+    steps = {s.id: s for s in r.definition.steps}
+    assert steps["sales"].on_failure.then == "skip"
+    assert (steps["scheduler"].on_failure.retries, steps["scheduler"].on_failure.then) == (2, "ask")
+    assert steps["scheduler"].on_failure.ask_role == "admin"
+
+
+def test_workflow_wide_failure_phrase_and_limit() -> None:
+    r = compile_offline(
+        "When a new ticket comes in, have the support agent resolve it. If anything fails, ask a manager. "
+        "Keep each run under $0.50."
+    )
+    assert r.warnings == [] and r.definition.policies.on_failure.then == "ask"
+    assert r.definition.policies.limits.max_cost_usd == 0.5
+    assert [c.rule for c in r.clauses] == ["trigger", "agent", "on_failure", "limit"]
+
+
+def test_failure_phrase_without_a_matching_agent_is_a_warning() -> None:
+    r = compile_offline("When a new lead arrives, have the sales agent qualify it. If the support agent fails, stop.")
+    assert r.warnings == [
+        "'If the support agent fails, stop' has no earlier step for the support agent to apply to, so it was not added."
+    ]
+    assert r.definition.steps[0].on_failure is None
+
+
+def test_unknown_failure_action_is_a_warning() -> None:
+    r = compile_offline("When a new lead arrives, have the sales agent qualify it. If it fails, call my mom.")
+    assert "Didn't understand what to do when it fails: 'call my mom'" in r.warnings[0]

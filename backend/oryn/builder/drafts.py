@@ -13,7 +13,11 @@ SYSTEM = """You turn a business owner's description of an operational workflow i
 Steps run in order unless `next` (or a condition's then/else) says otherwise; use "end" to stop.
 Agent roles: sales, support, scheduler, reporting, ops. Notify channels: email, sms.
 Condition expressions use paths like blackboard.qualified or trigger.budget_usd with == != > >= < <= and/or.
-Only include steps the description asks for. Put approval thresholds in policies.approval."""
+Only include steps the description asks for. Put approval thresholds in policies.approval.
+When the description says what to do if a step fails or gets stuck, set that step's on_failure:
+{"then": "ask" | "skip" | "stop" | "goto", "retries": 0-3, "goto": "<step id>", "ask_role": "operator" | "admin" | "owner"}
+("a manager" is operator). "If anything fails, …" goes in policies.on_failure (never with goto).
+A spending cap per run ("spend at most $N per run") goes in policies.limits.max_cost_usd."""
 
 
 async def draft_workflow(text: str, provider: LLMProvider | None = None) -> DraftResult:
