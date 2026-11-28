@@ -11,6 +11,7 @@ import { Button, cx, Drawer, Empty, ErrorNote, Json, Segmented, Skeleton, Status
 import { useToast } from "@/components/ui/toast";
 import { useNow } from "@/hooks/useNow";
 import { ago, cost, duration, humanize, num, usd } from "@/lib/format";
+import { KIND_LABEL, kindOf, outcome, type RequestKind } from "@/lib/requests";
 
 export const TEMPORAL_UI = import.meta.env.VITE_TEMPORAL_UI ?? "http://localhost:8233";
 const LIVE = ["running", "waiting_approval"];
@@ -32,6 +33,14 @@ export function useRerun(runId: string) {
     onError: (e) => toast((e as Error).message, "error"),
   });
 }
+
+const PAUSED: Record<RequestKind, string> = {
+  action: "Paused until someone approves or rejects the pending action.",
+  gate: "Paused until someone approves this step of the workflow.",
+  question: "Paused: the agent asked a question only a person can answer.",
+  failure: "Paused: a step failed, and someone needs to choose retry, skip or stop.",
+  budget: "Paused: an agent reached its budget, and someone needs to allow more or stop.",
+};
 
 /** Everything about one run, shown beside the list: route, numbers, trace, approvals and shared facts. */
 export function RunInspector({ runId, onBack }: { runId: string; onBack?: () => void }) {
@@ -63,6 +72,7 @@ export function RunInspector({ runId, onBack }: { runId: string; onBack?: () => 
 
   const r = run.data;
   const live = !!r && LIVE.includes(r.status);
+  const waiting = r?.approvals.find((a) => a.status === "pending");
   const back = onBack && (
     <button onClick={onBack} className="-ml-1 flex items-center text-[13px] text-accent lg:hidden" aria-label="Back to runs">
       <ChevronLeft size={18} /> Runs
@@ -141,11 +151,14 @@ export function RunInspector({ runId, onBack }: { runId: string; onBack?: () => 
           )}
 
           {r.status === "waiting_approval" && (
-            <Link to="/approvals" className="mt-3 flex items-center gap-3 rounded-xl bg-hold/10 px-4 py-3 text-[13px] transition-colors hover:bg-hold/15">
+            <Link
+              to={waiting ? `/approvals/${waiting.id}` : "/approvals"}
+              className="mt-3 flex items-center gap-3 rounded-xl bg-hold/10 px-4 py-3 text-[13px] transition-colors hover:bg-hold/15"
+            >
               <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-hold text-white">
                 <Hand size={12} aria-hidden />
               </span>
-              <span className="flex-1">Paused until someone approves or rejects the pending action.</span>
+              <span className="flex-1">{PAUSED[waiting ? kindOf(waiting) : "action"]}</span>
               <span className="font-medium text-accent">Review</span>
             </Link>
           )}
@@ -217,7 +230,7 @@ export function RunInspector({ runId, onBack }: { runId: string; onBack?: () => 
                         <span className="text-[13px]">
                           <span className="block font-medium text-ink">{a.description}</span>
                           <span className="text-ink-3">
-                            {humanize(a.status)}
+                            {KIND_LABEL[kindOf(a)]} · {outcome(a) ?? humanize(a.status)}
                             {a.comment ? `: “${a.comment}”` : ""}. Needs an {a.min_role} or above.
                           </span>
                         </span>
