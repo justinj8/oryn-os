@@ -119,3 +119,24 @@ async def test_demo_manager_only_decides_backfill_approvals(temporal_env) -> Non
     async with owner_session() as s:
         assert (await s.get(Approval, ids["backfill"])).status != "pending"
         assert (await s.get(Approval, ids["simulator"])).status == "pending"
+
+
+def test_demo_manager_answers_every_kind() -> None:
+    import random
+
+    from oryn.models import Approval
+    from oryn.seed.demo_manager import demo_decision
+
+    rng = random.Random(3)
+
+    def req(kind, **kw):
+        return Approval(kind=kind, description=kw.pop("description", "d"), options=kw.pop("options", []), **kw)
+
+    q = [demo_decision(req("question", description="Which invoice should it go on?"), rng) for _ in range(30)]
+    assert all("INV-10" in d.extra["answer"] for d in q if d.approved) and any(not d.approved for d in q)
+    f = [demo_decision(req("failure", options=["retry", "skip", "stop"]), rng) for _ in range(30)]
+    assert {d.extra["choice"] for d in f} == {"retry", "skip", "stop"}
+    assert all(d.approved == (d.extra["choice"] != "stop") for d in f)
+    disc = req("action", action_tool="crm.apply_discount", action_args={"deal_id": "x", "discount_pct": 15})
+    edits = [demo_decision(disc, rng, approve_rate=1.0).extra.get("edited_args") for _ in range(30)]
+    assert {"deal_id": "x", "discount_pct": 10} in edits and None in edits

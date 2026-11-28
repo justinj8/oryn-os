@@ -39,7 +39,10 @@ def _events_for_day(
         at = day.replace(hour=rng.randint(8, 18), minute=rng.randint(0, 59), second=rng.randint(0, 59))
         kind, payload = gen.event(kinds)
         if kind == "ticket.created" and rng.random() < 0.2:
-            payload["body"] = f"Please refund ${rng.choice([120, 180, 260, 750])} on INV-{rng.randint(1001, 1006)}"
+            # Now and then the customer quotes an invoice that doesn't exist, so the support agent
+            # has to ask the team which one they meant.
+            number = rng.randint(1090, 1099) if rng.random() < 0.25 else rng.randint(1001, 1006)
+            payload["body"] = f"Please refund ${rng.choice([120, 180, 260, 750])} on INV-{number}"
         out.append((at, kind, payload))
     if scheduled and day.weekday() == 0:
         out.append((day.replace(hour=7, minute=30), "schedule.weekly", {}))

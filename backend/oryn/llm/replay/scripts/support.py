@@ -68,20 +68,36 @@ def next_move(st: ReplayState) -> ReplayMove:
 
 def _refund(st: ReplayState, text: str) -> ReplayMove:
     number, amount = _refund_details(text, st.trigger)
+    # Asking the team only makes sense on a ticket; in a live chat the customer can answer themselves.
+    can_ask = not st.ctx.step_key.startswith("conv")
+    asked = st.last("control.ask_human")
+    answer = (asked.result or {}) if asked else {}
+    if answer.get("answered"):
+        m = re.search(r"\bINV-\d+\b", str(answer.get("answer") or ""), re.IGNORECASE)
+        if m:
+            number = m.group(0).upper()
     if not number or not amount:
         return move(
             "control.finish",
             summary="Asked for refund details.",
             reply="I can help with that. Which invoice (e.g. INV-1001) and how much should be refunded?",
         )
-    if not st.done("db.query"):
+    lookup = st.last("db.query")
+    if lookup is None or (lookup.call.arguments.get("params") or {}).get("n") != number:
         return move(
             "db.query",
             sql="select id, amount_usd, refunded_usd from sb_invoices where number = :n",
             params={"n": number},
         )
-    rows = st.result("db.query").get("rows") or []
+    rows = (lookup.result or {}).get("rows") or []
     if not rows:
+        if can_ask and asked is None:
+            return move(
+                "control.ask_human",
+                question=f"A customer asked for a ${amount:,.2f} refund on {number}, but there's no such invoice. "
+                "Which invoice should it go on?",
+                why="I'll refund that invoice instead, or tell the customer we couldn't find theirs.",
+            )
         return move(
             "control.finish",
             summary=f"Invoice {number} not found.",

@@ -138,3 +138,46 @@ def test_intents() -> None:
     assert classify("my furnace is making a weird noise") is Intent.support_issue
     assert classify("xyzzy") is Intent.unknown
     assert classify("What is your refund policy?") is Intent.support_issue
+
+
+# ---------------------------------------------------------------- support asks a person
+
+
+async def _drive_support(trigger: dict, answer: str | None) -> list[tuple[str, dict]]:
+    """Run the support script on a ticket; invoices other than INV-1003 don't exist."""
+    p = ReplayProvider(seed=7)
+    specs = default_registry().all_specs()
+    msgs = [ChatMessage(role="user", content="Resolve the ticket.")]
+    ctx = ReplayContext(agent_role="support", step_key="resolve", trigger=trigger)
+    seen: list[tuple[str, dict]] = []
+    for _ in range(10):
+        call = (await p.complete(model="m", system="s", messages=msgs, tools=specs, context=ctx)).tool_calls[0]
+        seen.append((call.name, call.arguments))
+        if call.name in ("control.finish", "control.escalate_to_human"):
+            break
+        if call.name == "db.query":
+            found = call.arguments["params"]["n"] == "INV-1003"
+            result = {"rows": [[str(uuid.uuid4()), 400, 0]] if found else []}
+        elif call.name == "control.ask_human":
+            result = {"answered": True, "answer": answer} if answer else {"answered": False, "note": "no one"}
+        else:
+            result = {"invoice": {"refunded_usd": 120}}
+        msgs += [
+            ChatMessage(role="assistant", tool_calls=[call]),
+            ChatMessage(role="tool", tool_call_id=call.id, content=json.dumps(result)),
+        ]
+    return seen
+
+
+async def test_support_asks_the_team_about_an_unknown_invoice_and_uses_the_answer() -> None:
+    seen = await _drive_support({"body": "Please refund $120 on INV-1099"}, answer="It's INV-1003, sorry")
+    names = [n for n, _ in seen]
+    assert names == ["db.query", "control.ask_human", "db.query", "billing.issue_refund", "control.finish"]
+    assert "INV-1099" in seen[1][1]["question"]
+    assert seen[2][1]["params"] == {"n": "INV-1003"}
+
+
+async def test_support_tells_the_customer_when_nobody_knows_the_invoice() -> None:
+    seen = await _drive_support({"body": "Please refund $120 on INV-1099"}, answer=None)
+    assert [n for n, _ in seen] == ["db.query", "control.ask_human", "control.finish"]
+    assert "couldn't find" in seen[-1][1]["reply"]
