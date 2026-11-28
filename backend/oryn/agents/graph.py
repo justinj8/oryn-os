@@ -117,25 +117,37 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
         deps.heartbeat()
         if paused := over_budget(state):
             return paused
-        span = await deps.spans.start(
-            SpanKind.llm_call, scope.model, {"messages": len(state["messages"])}, scope.agent_span, scope.agent_id
+        res = None
+        context = ReplayContext(
+            agent_role=inp.agent_role.value,
+            step_key=inp.step_key,
+            trigger=inp.trigger,
+            blackboard={**inp.blackboard, **state["blackboard_updates"]},
         )
-        try:
-            res = await deps.llm.complete(
-                model=scope.model,
-                system=scope.system,
-                messages=state["messages"],
-                tools=specs,
-                context=ReplayContext(
-                    agent_role=inp.agent_role.value,
-                    step_key=inp.step_key,
-                    trigger=inp.trigger,
-                    blackboard={**inp.blackboard, **state["blackboard_updates"]},
-                ),
+        # The step's model first, then the agent's fallbacks: a provider outage, a missing key or a
+        # retired model moves the step to the next model instead of failing it.
+        for i, model in enumerate(scope.models):
+            span = await deps.spans.start(
+                SpanKind.llm_call, model, {"messages": len(state["messages"])}, scope.agent_span, scope.agent_id
             )
-        except Exception as e:
-            await deps.spans.end(span, {"error": str(e)}, status="error")
-            raise
+            try:
+                res = await deps.llm.complete(
+                    model=model, system=scope.system, messages=state["messages"], tools=specs, context=context
+                )
+                break
+            except Exception as e:
+                await deps.spans.end(span, {"error": str(e)}, status="error")
+                if i + 1 == len(scope.models):
+                    raise
+                note = await deps.spans.start(
+                    SpanKind.decision,
+                    f"model fallback: {model} → {scope.models[i + 1]}",
+                    {"error": str(e)},
+                    scope.agent_span,
+                    scope.agent_id,
+                )
+                await deps.spans.end(note, {"next": scope.models[i + 1]})
+        assert res is not None
         cost = cost_usd(res.model, res.usage)
         await deps.spans.end(
             span,
@@ -147,7 +159,9 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
         update: GraphState = {
             "messages": [
                 *state["messages"],
-                ChatMessage(role="assistant", content=res.text, tool_calls=res.tool_calls, raw=res.raw),
+                ChatMessage(
+                    role="assistant", content=res.text, tool_calls=res.tool_calls, raw=res.raw, model=res.model
+                ),
             ],
             "iterations": state["iterations"] + 1,
             "usage": state["usage"] + res.usage,

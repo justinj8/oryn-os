@@ -179,3 +179,12 @@ def test_stored_definitions_only_mention_policies_that_were_set() -> None:
     dumped = custom.model_dump(mode="json", by_alias=True)
     assert dumped["steps"][0]["on_failure"]["then"] == "ask" and dumped["policies"]["limits"]["max_cost_usd"] == 2.5
     assert WorkflowDefinition.model_validate(dumped) == custom  # round-trips through storage and Temporal
+
+
+def test_step_models_must_be_known() -> None:
+    assert validate_definition(_with([{"id": "a", **AGENT, "model": "grok-4.7"}])) == []
+    assert validate_definition(_with([{"id": "a", **AGENT, "model": "mystery-9"}])) == [
+        "step 'a' uses unknown model 'mystery-9'"
+    ]
+    dumped = _with([{"id": "a", **AGENT}]).model_dump(mode="json", by_alias=True)
+    assert "model" not in dumped["steps"][0]

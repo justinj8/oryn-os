@@ -4,6 +4,7 @@ import json
 import uuid
 from collections.abc import Callable
 
+import pytest
 from sqlalchemy import select
 
 from oryn.agents.graph import MAX_QUESTIONS_PER_STEP, REPEAT_STUCK_AT, REPEAT_WARN_AT
@@ -231,3 +232,53 @@ async def test_notes_are_part_of_the_first_message(world, session_for) -> None:
     await _run(session_for, t, _inp(t, run_id, notes=notes), llm)
     first = llm.seen[0][0].content
     assert "use the billing email" in first and "crm.create_deal (deal 42)" in first
+
+
+# ---------------------------------------------------------------- models
+
+
+class ModelOutage:
+    """Fails for one model, answers for any other; remembers which models it was asked for."""
+
+    def __init__(self, down: str) -> None:
+        self.down, self.asked = down, []
+
+    async def complete(self, **kw) -> LLMResult:
+        self.asked.append(kw["model"])
+        if kw["model"] == self.down:
+            raise ConnectionError(f"{self.down} is down")
+        call = ToolCall(id=f"c{len(kw['messages'])}", name="control.finish", arguments={"summary": "done"})
+        return LLMResult(
+            text="", tool_calls=[call], usage=Usage(), model=kw["model"], simulated=False, stop_reason="tool_use"
+        )
+
+
+async def _set_sales(**fields) -> None:
+    async with owner_session() as s:
+        agent = (await s.execute(select(Agent).where(Agent.role == AgentRole.sales))).scalar_one()
+        for k, v in fields.items():
+            setattr(agent, k, v)
+
+
+async def test_a_failing_model_falls_back_to_the_next_one(world, session_for) -> None:
+    t, run_id = world
+    await _set_sales(model="claude-opus-5-5", fallback_models=["gpt-6-luna", "grok-4.3"])
+    llm, sink = ModelOutage("claude-opus-5-5"), FakeSpanSink()
+    out = await _run(session_for, t, _inp(t, run_id), llm, sink=sink)
+    assert out.status == "finished" and llm.asked == ["claude-opus-5-5", "gpt-6-luna"]
+    assert any(s["name"] == "model fallback: claude-opus-5-5 → gpt-6-luna" for s in sink.spans.values())
+
+
+async def test_the_step_model_overrides_the_agents_and_keeps_its_fallbacks(world, session_for) -> None:
+    t, run_id = world
+    await _set_sales(model="claude-opus-5-5", fallback_models=["claude-opus-5-5", "gpt-6-luna"])
+    llm = ModelOutage("grok-4.7")
+    out = await _run(session_for, t, _inp(t, run_id, model="grok-4.7"), llm)
+    assert out.status == "finished" and llm.asked == ["grok-4.7", "claude-opus-5-5"]
+
+
+async def test_when_every_model_fails_the_step_fails(world, session_for) -> None:
+    t, run_id = world
+    await _set_sales(model="claude-opus-5-5", fallback_models=[])
+    with pytest.raises(ConnectionError):
+        await _run(session_for, t, _inp(t, run_id), ModelOutage("claude-opus-5-5"))

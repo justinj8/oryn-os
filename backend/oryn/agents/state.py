@@ -99,6 +99,7 @@ class AgentStepInput(BaseModel):
     budget_extensions: int = 0
     # Context for a fresh attempt: an operator's note, what an earlier attempt already did.
     notes: list[str] = []
+    model: str | None = None  # a workflow step's or scheduled task's model, over the agent's own
 
 
 Status = Literal["finished", "handoff", "pending_action", "escalated", "failed", "over_budget"]
@@ -145,7 +146,7 @@ class StepScope:
 
     inp: AgentStepInput
     agent_id: uuid.UUID
-    model: str
+    models: list[str]  # the step's model, then the agent's fallbacks, tried in order
     system: str
     max_tokens: int
     max_cost: Decimal

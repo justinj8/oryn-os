@@ -18,6 +18,7 @@ Supported phrases:
   failure    If the <role> agent|it fails|gets stuck|can't finish, ask a manager|try again [once|twice|N times]
              [, then ask a manager]|skip it|stop · If anything fails, … (the workflow-wide default)
   limit      Spend at most $N per run · Keep each run under $N
+  model      … have the sales agent qualify the lead using grok-4.7 (any catalog model id)
 """
 
 import re
@@ -26,6 +27,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from oryn.llm.catalog import resolve
 from oryn.workflows.dsl import WorkflowDefinition, validate_definition
 
 EVENT_NAMES = {
@@ -101,6 +103,7 @@ R_FAILURE = re.compile(
     r"(?:fails|gets stuck|is stuck|can'?t finish|cannot finish|escalates|goes wrong)\s*,?\s*(?P<action>.+)$",
     re.I,
 )
+R_USING = re.compile(r",?\s+(?:using|with|on)\s+(?P<model>(?:open/)?[a-z][\w.:-]*\d[\w.:-]*)$", re.I)
 R_RETRY = re.compile(r"^(?:try again|retry(?: it)?)(?:\s+(?P<count>once|twice|(?P<n>\d)\s+times))?$", re.I)
 R_ASK = re.compile(r"^ask\s+(?:a|an|the)\s+(?P<who>manager|admin|owner)(?:\s+what to do)?$", re.I)
 R_SKIP = re.compile(r"^(?:skip it|skip the step|skip that step|move on|carry on|continue)$", re.I)
@@ -182,9 +185,16 @@ def _step(st: _State, text: str) -> dict | None:
     if m := R_AGENT.match(t):
         role = ROLES[m["role"].lower()]
         goal = _clean(m["goal"])
+        model = None
+        if u := R_USING.search(goal):
+            model, goal = u["model"], _clean(goal[: u.start()])
+            if resolve(model) is None:
+                st.warnings.append(f"Unknown model '{model}' — the agent's own model will be used.")
+                model = None
         sid = st.uid(role)
         st.clauses.append(ClauseMatch(text=t, rule="agent", step_id=sid))
-        return {"id": sid, "type": "agent", "role": role, "goal": goal[:1].upper() + goal[1:]}
+        step = {"id": sid, "type": "agent", "role": role, "goal": goal[:1].upper() + goal[1:]}
+        return step | ({"model": model} if model else {})
     if m := R_DISCOUNT.match(t):
         st.approval["discount_pct_over"] = float(m["n"])
         st.clauses.append(ClauseMatch(text=t, rule="policy"))

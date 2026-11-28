@@ -103,3 +103,26 @@ def test_traffic_generator_deterministic() -> None:
     assert a == b
     ev_type, payload = TrafficGenerator(random.Random(5)).event(["lead.created"])
     assert ev_type == "lead.created" and payload["email"].endswith("@example.com") and payload["budget_usd"] > 0
+
+
+async def test_agent_models_are_validated_and_listed(client, tenant) -> None:
+    from oryn.models import Agent
+
+    admin = await make_member(tenant, Role.admin)
+    h = auth_headers(admin, tenant)
+    async with owner_session() as s:
+        aid = (await s.execute(select(Agent.id).limit(1))).scalar_one()
+    bad = await client.patch(f"/api/agents/{aid}", headers=h, json={"model": "mystery-9"})
+    assert bad.status_code == 422 and "unknown model" in bad.text
+    ok = await client.patch(
+        f"/api/agents/{aid}",
+        headers=h,
+        json={"model": "grok-4.7", "fallback_models": ["gpt-6-luna", "gpt-6-luna", "open/gpt-oss-20b"]},
+    )
+    assert ok.status_code == 200, ok.text
+    assert (ok.json()["model"], ok.json()["fallback_models"]) == ("grok-4.7", ["gpt-6-luna", "open/gpt-oss-20b"])
+    models = (await client.get("/api/models", headers=h)).json()
+    assert {m["provider"] for m in models} == {"anthropic", "openai", "xai", "open"}
+    assert all(m["status"] == "offline" for m in models)  # replay mode: no keys needed
+    grok = next(m for m in models if m["id"] == "grok-4.7")
+    assert grok["setting"] == "XAI_API_KEY" and grok["provider_label"] == "xAI (Grok)"

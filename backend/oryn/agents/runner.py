@@ -60,6 +60,10 @@ async def _load_agent(s: AsyncSession, inp: AgentStepInput) -> Agent | None:
     return (await s.execute(q)).scalar_one_or_none()
 
 
+def _models(primary: str, fallbacks: list[str]) -> list[str]:
+    return [primary, *(m for m in dict.fromkeys(fallbacks) if m != primary)]
+
+
 def resume_payload(r: ActionOutcome) -> dict:
     """The tool result the agent sees once a person has decided what it was waiting on."""
     if r.kind == "question":
@@ -132,7 +136,7 @@ async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
     scope = StepScope(
         inp=inp,
         agent_id=agent.id,
-        model=agent.model or deps.settings.default_model,
+        models=_models(inp.model or agent.model or deps.settings.default_model, agent.fallback_models or []),
         system=system_prompt(agent, tenant_name or "the business"),
         max_tokens=agent.max_tokens_per_run,
         max_cost=Decimal(agent.max_cost_usd_per_run),

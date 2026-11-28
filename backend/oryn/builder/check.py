@@ -12,7 +12,9 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from oryn.core.config import get_settings
 from oryn.core.tenancy import Role
+from oryn.llm.catalog import PROVIDER_SETTING, resolve
 from oryn.models import Agent, Event, Membership, Run, RunStatus, Workflow
 from oryn.workflows.dsl import (
     END,
@@ -170,6 +172,21 @@ async def check_definition(s: AsyncSession, d: WorkflowDefinition, workflow_id: 
         Finding(level="info", message=f"'{name}' also starts on {d.trigger.event}; both will run for every event.")
         for name in others
     ]
+
+    settings = get_settings()
+    if settings.llm_provider != "replay":
+        for step in _agent_steps(d):
+            info = resolve(step.model) if step.model else None
+            if info and not settings.provider_configured(info.provider):
+                fate = "fail" if settings.llm_unconfigured == "fail" else "run on the offline model"
+                out.append(
+                    Finding(
+                        level="warning",
+                        step_id=step.id,
+                        message=f"{info.label} needs {PROVIDER_SETTING[info.provider]}, which isn't set, so "
+                        f"step '{step.id}' will {fate} (unless the agent has a fallback model).",
+                    )
+                )
 
     limit = d.policies.limits.max_cost_usd
     if limit is not None:

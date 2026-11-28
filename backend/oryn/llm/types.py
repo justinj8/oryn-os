@@ -18,6 +18,7 @@ class ChatMessage(BaseModel):
     tool_call_id: str | None = None
     # Provider-native assistant content blocks (e.g. thinking blocks) that must be replayed unchanged.
     raw: list[dict[str, Any]] | None = None
+    model: str | None = None  # which model wrote an assistant turn (raw blocks only replay to that model)
 
 
 class Usage(BaseModel):

@@ -38,6 +38,7 @@ class SbCalendarEvent(Base, TenantScoped):
     starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(String(16), default="confirmed")
+    kind: Mapped[str] = mapped_column(String(16), default="booking", server_default="booking")  # booking | block
 
 
 class SbMessage(Base, TenantScoped):

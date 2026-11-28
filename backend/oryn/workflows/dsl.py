@@ -52,8 +52,10 @@ class _Step(BaseModel):
     def _omit_default_failure_policy(self, handler: SerializerFunctionWrapHandler):
         # Stored definitions only mention a failure policy where one was set.
         data = handler(self)
-        if isinstance(data, dict) and data.get("on_failure") is None:
-            data.pop("on_failure", None)
+        if isinstance(data, dict):
+            for optional in ("on_failure", "model"):
+                if data.get(optional) is None:
+                    data.pop(optional, None)
         return data
 
 
@@ -62,6 +64,7 @@ class AgentStep(_Step):
     role: AgentRole
     goal: str
     on_failure: FailurePolicy | None = None
+    model: str | None = None  # this step's model, over the agent's own (its fallbacks still apply)
 
 
 class ConditionStep(_Step):
@@ -186,6 +189,12 @@ def validate_definition(d: WorkflowDefinition) -> list[str]:
         seen.add(s.id)
     if errors:
         return errors
+    from oryn.llm.catalog import resolve
+
+    for s in d.steps:
+        for a in s.branches if isinstance(s, ParallelStep) else [s] if isinstance(s, AgentStep) else []:
+            if a.model and resolve(a.model) is None:
+                errors.append(f"step '{a.id}' uses unknown model '{a.model}'")
     if d.policies.on_failure.then == "goto":
         errors.append("the workflow-wide on_failure can't jump to a step; set goto on the steps that need it")
     for s in d.steps:

@@ -24,6 +24,8 @@ class Agent(Base, TenantScoped):
     role: Mapped[AgentRole] = mapped_column(str_enum(AgentRole), index=True)
     channels: Mapped[list[str]] = mapped_column(ARRAY(String(16)), default=list)
     model: Mapped[str] = mapped_column(String(64), default="claude-opus-5-5")
+    # Tried in order when the model fails (outage, missing key, retired model).
+    fallback_models: Mapped[list[str]] = mapped_column(ARRAY(String(64)), default=list, server_default="{}")
     system_prompt: Mapped[str] = mapped_column(Text, default="")
     allowed_tools: Mapped[list[str]] = mapped_column(ARRAY(String(64)), default=list)
     autonomy: Mapped[Autonomy] = mapped_column(str_enum(Autonomy), default=Autonomy.act_with_approval)

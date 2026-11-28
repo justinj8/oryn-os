@@ -254,7 +254,13 @@ class OrynRunWorkflow:
 
     # ------------------------------------------------------------------ agent steps
     async def _agent(
-        self, role: AgentRole, goal: str, step_key: str, depth: int = 0, notes: list[str] | None = None
+        self,
+        role: AgentRole,
+        goal: str,
+        step_key: str,
+        depth: int = 0,
+        notes: list[str] | None = None,
+        model: str | None = None,
     ) -> None:
         assert self.inp
         limits = self.inp.definition.policies.limits
@@ -284,6 +290,7 @@ class OrynRunWorkflow:
                     time_offset_seconds=self.inp.time_offset_seconds,
                     budget_extensions=extensions,
                     notes=notes or [],
+                    model=model,
                 )
             )
             self.blackboard.update(out.blackboard_updates)
@@ -490,7 +497,7 @@ class OrynRunWorkflow:
 
     def _agent_attempt(self, step: AgentStep) -> Callable[[str, list[str]], Awaitable[None]]:
         async def attempt(key: str, notes: list[str]) -> None:
-            await self._agent(step.role, step.goal, key, notes=notes)
+            await self._agent(step.role, step.goal, key, notes=notes, model=step.model)
 
         return attempt
 

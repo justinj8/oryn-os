@@ -135,3 +135,13 @@ def test_failure_phrase_without_a_matching_agent_is_a_warning() -> None:
 def test_unknown_failure_action_is_a_warning() -> None:
     r = compile_offline("When a new lead arrives, have the sales agent qualify it. If it fails, call my mom.")
     assert "Didn't understand what to do when it fails: 'call my mom'" in r.warnings[0]
+
+
+def test_a_step_can_name_its_model() -> None:
+    r = compile_offline("When a new lead arrives, have the sales agent qualify the lead using grok-4.7.")
+    assert r.warnings == [] and (r.definition.steps[0].model, r.definition.steps[0].goal) == (
+        "grok-4.7",
+        "Qualify the lead",
+    )
+    r = compile_offline("When a new lead arrives, have the sales agent qualify the lead using wizard-9.")
+    assert r.definition.steps[0].model is None and "Unknown model 'wizard-9'" in r.warnings[0]
