@@ -17,6 +17,8 @@ from oryn.core.audit import record_audit
 from oryn.core.db import tenant_session
 from oryn.core.tenancy import Role
 from oryn.models import Event, Run, Workflow, WorkflowVersion
+from oryn.orchestration.client import LazyClient, lazy_temporal_client
+from oryn.services.schedules import ensure_default_schedule, sync
 from oryn.workflows.dsl import WorkflowDefinition, validate_definition
 
 router = APIRouter(prefix="/api/workflows", tags=["workflows"])
@@ -232,7 +234,11 @@ async def get_workflow(workflow_id: uuid.UUID, ctx: TenantContext = Depends(requ
 
 
 @router.post("", response_model=WorkflowDetail, status_code=201)
-async def create_workflow(body: DefinitionIn, ctx: TenantContext = Depends(require_role(Role.admin))):
+async def create_workflow(
+    body: DefinitionIn,
+    ctx: TenantContext = Depends(require_role(Role.admin)),
+    temporal: LazyClient = Depends(lazy_temporal_client),
+):
     d = _validated(body)
     async with tenant_session(ctx.tenant_id) as s:
         wf = Workflow(tenant_id=ctx.tenant_id, name=d.name, trigger_event=d.trigger.event, enabled=True)
@@ -251,7 +257,11 @@ async def create_workflow(body: DefinitionIn, ctx: TenantContext = Depends(requi
         wf.current_version_id = v.id
         await record_audit(s, ctx, "workflow.created", "workflow", wf.id, after={"name": d.name})
         await s.flush()
-        return await _detail(s, wf.id)
+        sched = await ensure_default_schedule(s, ctx.tenant_id, wf)
+        detail = await _detail(s, wf.id)
+    if sched is not None:  # 'Every Monday …' now actually runs every Monday
+        await sync(await temporal(), sched)
+    return detail
 
 
 async def _version(s, workflow_id: uuid.UUID, version: int) -> WorkflowVersion:
@@ -303,13 +313,20 @@ async def _workflow(s, workflow_id: uuid.UUID) -> Workflow:
 
 @router.post("/{workflow_id}/versions", response_model=WorkflowDetail, status_code=201)
 async def new_version(
-    workflow_id: uuid.UUID, body: DefinitionIn, ctx: TenantContext = Depends(require_role(Role.admin))
+    workflow_id: uuid.UUID,
+    body: DefinitionIn,
+    ctx: TenantContext = Depends(require_role(Role.admin)),
+    temporal: LazyClient = Depends(lazy_temporal_client),
 ):
     d = _validated(body)
     async with tenant_session(ctx.tenant_id) as s:
         wf = await _workflow(s, workflow_id)
         await _add_version(s, ctx, wf, d, body.source_text, "workflow.versioned")
-        return await _detail(s, wf.id)
+        sched = await ensure_default_schedule(s, ctx.tenant_id, wf)
+        detail = await _detail(s, wf.id)
+    if sched is not None:
+        await sync(await temporal(), sched)
+    return detail
 
 
 @router.get("/{workflow_id}/versions/{version}", response_model=VersionDetail)

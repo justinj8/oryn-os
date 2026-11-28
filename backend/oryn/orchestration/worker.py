@@ -23,8 +23,9 @@ def backfill_queue(settings: Settings) -> str:
 
 def workflows() -> list:
     from oryn.orchestration.run_workflow import OrynRunWorkflow
+    from oryn.orchestration.schedule_workflow import OrynScheduleWorkflow
 
-    wfs: list = [OrynRunWorkflow]
+    wfs: list = [OrynRunWorkflow, OrynScheduleWorkflow]
     try:
         from oryn.orchestration.conversation_workflow import ConversationWorkflow
 
@@ -46,6 +47,12 @@ async def main() -> None:
     client = await get_temporal_client()
     acts = OrynActivities.default(settings)
     log.info("worker.start", task_queue=settings.temporal_task_queue, llm=settings.effective_llm_provider)
+    try:
+        from oryn.services.schedules import resync_all
+
+        log.info("schedules.resynced", count=await resync_all(client))
+    except Exception as e:  # never keep the worker from starting
+        log.warning("schedules.resync_failed", error=str(e))
     background = []
     try:
         from oryn.services.traffic import traffic_loop

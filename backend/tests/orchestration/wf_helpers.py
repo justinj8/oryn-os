@@ -14,6 +14,7 @@ from oryn.orchestration.conversation_workflow import ConversationWorkflow
 from oryn.orchestration.mcp_action_workflow import McpActionWorkflow
 from oryn.orchestration.models import RunInput, RunState
 from oryn.orchestration.run_workflow import OrynRunWorkflow
+from oryn.orchestration.schedule_workflow import OrynScheduleWorkflow
 from oryn.workflows.dsl import WorkflowDefinition
 
 
@@ -50,7 +51,7 @@ async def worker(client: Client, acts: OrynActivities, sticky: bool = True, queu
     async with Worker(
         client,
         task_queue=queue or tq(),
-        workflows=[OrynRunWorkflow, ConversationWorkflow, McpActionWorkflow],
+        workflows=[OrynRunWorkflow, ConversationWorkflow, McpActionWorkflow, OrynScheduleWorkflow],
         activities=acts.all(),
         **kw,
     ):

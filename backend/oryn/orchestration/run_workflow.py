@@ -604,8 +604,18 @@ class OrynRunWorkflow:
                         )
                         break
                 elif isinstance(step, WaitStep):
+                    sleep = timedelta(seconds=max(1.0, step.seconds / inp.time_scale))
                     await self._span("wait", f"wait {step.seconds}s", {"seconds": step.seconds})
-                    await workflow.sleep(timedelta(seconds=max(1.0, step.seconds / inp.time_scale)))
+                    await self._quick(
+                        OrynActivities.mark_run,
+                        MarkRunInput(
+                            **self._base,
+                            status=RunStatus.running,
+                            current_step=step.id,
+                            wake_at=workflow.now() + timedelta(seconds=inp.time_offset_seconds) + sleep,
+                        ),
+                    )
+                    await workflow.sleep(sleep)
                 elif isinstance(step, NotifyStep):
                     jump = await self._with_failure_policy(
                         step.id,

@@ -7,6 +7,7 @@ from oryn.api.routes import (
     agents,
     approvals,
     auth,
+    calendar,
     channels,
     chat,
     connectors,
@@ -14,6 +15,7 @@ from oryn.api.routes import (
     metrics,
     public_v1,
     runs,
+    schedules,
     search,
     simulate,
     system,
@@ -53,4 +55,6 @@ def create_app() -> FastAPI:
     app.include_router(search.router)
     app.include_router(activity.router)
     app.include_router(system.router)
+    app.include_router(schedules.router)
+    app.include_router(calendar.router)
     return app

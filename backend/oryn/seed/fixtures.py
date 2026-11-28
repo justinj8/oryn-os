@@ -22,11 +22,13 @@ from oryn.models import (
     SbContact,
     SbDocument,
     SbInvoice,
+    Schedule,
     Tenant,
     User,
     Workflow,
     WorkflowVersion,
 )
+from oryn.services.schedules import ensure_default_schedule
 
 DEMO_PASSWORD = "oryn-demo"  # local demo only; documented in the README
 
@@ -138,6 +140,33 @@ CONTACTS = [
 ]
 
 
+# Custom scheduled agent tasks (no workflow needed): (name, agent role, goal, cadence)
+SCHEDULED_TASKS = {
+    "northwind": [
+        (
+            "Morning invoice sweep",
+            "ops",
+            "Check for overdue invoices and text each customer a friendly payment reminder.",
+            {"kind": "daily", "times": ["08:30"], "weekdays": [0, 1, 2, 3, 4]},
+        ),
+        (
+            "Month-end numbers",
+            "reporting",
+            "Email the owner a summary of this month's bookings, refunds and revenue.",
+            {"kind": "monthly", "times": ["17:00"], "days_of_month": [-1]},
+        ),
+    ],
+    "brightsmile": [
+        (
+            "Tomorrow's reminders",
+            "scheduler",
+            "Text every patient booked for tomorrow a reminder with their appointment time.",
+            {"kind": "daily", "times": ["16:00"], "weekdays": [0, 1, 2, 3]},
+        ),
+    ],
+}
+
+
 @dataclass
 class SeedSummary:
     tenants: list[Tenant] = field(default_factory=list)
@@ -216,6 +245,30 @@ async def _seed_tenant(s, slug: str, name: str, settings: dict) -> tuple[Tenant,
         s.add(v)
         await s.flush()
         wf.current_version_id = v.id
+        await ensure_default_schedule(s, t.id, wf)  # 'Every Monday …' gets a task that runs it
+    for task_name, task_role, goal, cadence in SCHEDULED_TASKS.get(slug, []):
+        s.add(
+            Schedule(
+                tenant_id=t.id,
+                name=task_name,
+                target="agent_task",
+                agent_role=task_role,
+                goal=goal,
+                payload={},
+                cadence=cadence,
+                timezone=settings.get("timezone", "UTC"),
+                skip_occurrences=[],
+                run_count=0,
+                generation=1,
+                enabled=True,
+                overlap="skip",
+                catch_up=False,
+                jitter_seconds=0,
+                require_approval=False,
+                approval_role=Role.operator,
+                on_failure={"then": "ask", "retries": 0, "goto": None, "ask_role": Role.operator.value},
+            )
+        )
     return t, True
 
 

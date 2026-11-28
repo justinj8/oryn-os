@@ -42,8 +42,12 @@ async def _terminate_workflows(request):
     from oryn.models import Run
 
     env = request.getfixturevalue("temporal_env")
+    from oryn.models import Schedule
+    from oryn.services.schedules import scheduler_id
+
     async with owner_session() as s:
-        ids = (await s.execute(select(Run.temporal_workflow_id))).scalars().all()
+        ids = list((await s.execute(select(Run.temporal_workflow_id))).scalars().all())
+        ids += [scheduler_id(t, i) for t, i in (await s.execute(select(Schedule.tenant_id, Schedule.id))).all()]
     for wf_id in ids:
         with contextlib.suppress(Exception):
             await env.client.get_workflow_handle(wf_id).terminate("test teardown")

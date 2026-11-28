@@ -36,6 +36,7 @@ from oryn.models import (
     RunStatus,
     SbActionLog,
     SbMessage,
+    Schedule,
     Span,
     SpanKind,
     Tenant,
@@ -53,8 +54,12 @@ from oryn.orchestration.models import (
     MarkRunInput,
     NotifyInput,
     OutcomeInput,
+    PlanScheduleInput,
+    PreparedRun,
+    PrepareScheduledRunInput,
     ReadApprovalInput,
     RequestApprovalInput,
+    SchedulePlan,
     SpanEventInput,
     UpdateApprovalInput,
 )
@@ -118,6 +123,7 @@ class OrynActivities:
             terminal = (RunStatus.completed, RunStatus.failed, RunStatus.cancelled, RunStatus.escalated)
             if run and (inp.reopen or run.status not in terminal):
                 run.status = inp.status
+                run.wake_at = inp.wake_at  # every step start clears it; a wait step sets it
                 if inp.reopen:
                     run.ended_at = None
         await self._publish(
@@ -419,6 +425,38 @@ class OrynActivities:
                         await sink.event(
                             SpanKind.error, f"compensation failed for {a.tool}", {"error": str(e)}, status="error"
                         )
+
+    # ------------------------------------------------------------------ scheduled tasks
+    @activity.defn(name="plan_schedule")
+    async def plan_schedule(self, inp: PlanScheduleInput) -> SchedulePlan:
+        """When the task should fire next. Runs in an activity so time-zone math stays out of
+        workflow code; its result is recorded, so the scheduler workflow replays deterministically."""
+        from oryn.services.schedules import plan
+
+        async with tenant_session(inp.tenant_id) as s:
+            status, occurrence, fire_at = plan(await s.get(Schedule, inp.schedule_id), inp.generation, inp.now)
+        return SchedulePlan(status=status, occurrence=occurrence, fire_at=fire_at)
+
+    @activity.defn(name="prepare_scheduled_run")
+    async def prepare_scheduled_run(self, inp: PrepareScheduledRunInput) -> PreparedRun:
+        from oryn.services.schedules import prepare_run
+
+        async with tenant_session(inp.tenant_id) as s:
+            sched = await s.get(Schedule, inp.schedule_id)
+            if sched is None or sched.generation != inp.generation or not sched.enabled:
+                return PreparedRun(outcome="stale")
+            prepared = await prepare_run(s, sched, inp.occurrence, late=inp.late)
+        await self._publish(
+            "schedule.fired",
+            inp.tenant_id,
+            prepared.run_input.run_id if prepared.run_input else None,
+            {
+                "schedule_id": str(inp.schedule_id),
+                "outcome": prepared.outcome,
+                "occurrence": inp.occurrence.isoformat(),
+            },
+        )
+        return prepared
 
     @activity.defn(name="finalize_run")
     async def finalize_run(self, inp: FinalizeInput) -> None:

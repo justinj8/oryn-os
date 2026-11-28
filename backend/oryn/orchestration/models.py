@@ -1,6 +1,7 @@
 """Temporal payloads. Pydantic models, serialized by Temporal's pydantic data converter."""
 
 import uuid
+from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel
@@ -52,6 +53,7 @@ class ApprovalDecisionSignal(BaseModel):
 class MarkRunInput(_TenantRun):
     status: RunStatus
     current_step: str | None = None
+    wake_at: datetime | None = None  # while a wait step sleeps: when it wakes (shown on the calendar)
     reopen: bool = False  # conversations can be resumed after they ended
 
 
@@ -138,3 +140,38 @@ class SpanEventInput(_TenantRun):
     name: str
     data: dict[str, Any] = {}
     status: str = "ok"
+
+
+# ------------------------------------------------------------------ scheduled tasks
+class ScheduleInput(BaseModel):
+    tenant_id: uuid.UUID
+    schedule_id: uuid.UUID
+    generation: int
+    fired: int = 0  # carried across continue-as-new
+
+
+class PlanScheduleInput(BaseModel):
+    tenant_id: uuid.UUID
+    schedule_id: uuid.UUID
+    generation: int
+    now: datetime
+
+
+class SchedulePlan(BaseModel):
+    status: str  # active | stopped | finished
+    occurrence: datetime | None = None
+    fire_at: datetime | None = None
+
+
+class PrepareScheduledRunInput(BaseModel):
+    tenant_id: uuid.UUID
+    schedule_id: uuid.UUID
+    generation: int
+    occurrence: datetime
+    late: bool = False
+
+
+class PreparedRun(BaseModel):
+    outcome: str  # started | skipped | skipped_overlap | missed | finished | no_target | stale
+    workflow_id: str | None = None
+    run_input: RunInput | None = None

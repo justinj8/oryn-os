@@ -17,6 +17,9 @@ async def main() -> None:
     configure_logging()
     summary = await seed_base()
     log.info("seed.base", tenants=[t.slug for t in summary.tenants], created=summary.created)
+    from oryn.services.schedules import resync_all
+
+    log.info("seed.schedules", started=await resync_all(await get_temporal_client()))
     if args.no_backfill or not summary.created:
         log.info("seed.backfill_skipped", reason="flag" if args.no_backfill else "tenants already existed")
         return
