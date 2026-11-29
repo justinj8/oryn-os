@@ -5,12 +5,12 @@ import { setAuth } from "@/api/client";
 import { CommandPalette, rank } from "@/components/command/CommandPalette";
 import { mockApi, renderWithApp } from "@/test/render";
 
-function signIn(role = "admin") {
+function signIn(role = "admin", slug = "n") {
   localStorage.setItem("oryn.token", "tok");
   localStorage.setItem("oryn.tenant", "t1");
   localStorage.setItem(
     "oryn.session",
-    JSON.stringify({ user: { id: "u", email: "e", name: "N" }, memberships: [{ tenant_id: "t1", slug: "n", name: "Northwind", role }] }),
+    JSON.stringify({ user: { id: "u", email: "e", name: "N" }, memberships: [{ tenant_id: "t1", slug, name: "Northwind", role }] }),
   );
   setAuth({ token: "tok", tenantId: "t1" });
 }
@@ -69,4 +69,19 @@ test("search hits from the API appear above commands", async () => {
   await act(() => userEvent.type(screen.getByRole("combobox"), "dana"));
   const hit = await screen.findByRole("option", { name: /Dana Reyes/ });
   expect(hit).toHaveAttribute("aria-selected", "true");
+});
+
+test("a simulated lead fits the workspace it is fired in", async () => {
+  signIn("operator", "brightsmile");
+  const fetch = mockApi({ "/api/search": [], "/api/simulate/events": { event_id: "e1", created: true, run_ids: [] } });
+  renderPalette();
+  await act(() => userEvent.type(screen.getByRole("combobox"), "15% discount"));
+  await act(() => userEvent.keyboard("{Enter}"));
+  const sent = await vi.waitFor(() => {
+    const call = fetch.mock.calls.find(([url]) => String(url).startsWith("/api/simulate/events"));
+    if (!call) throw new Error("no simulated event was posted");
+    return JSON.parse(String(call[1]?.body));
+  });
+  expect(sent.type).toBe("lead.created");
+  expect(sent.payload.need).toBe("invisalign consult");
 });

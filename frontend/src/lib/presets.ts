@@ -1,5 +1,17 @@
 /** Scripted outside-world events. Used by the Simulators page and the command palette. */
-export type Preset = { id: string; label: string; hint: string; type: string; payload: () => Record<string, unknown> };
+export type Preset = { id: string; label: string; hint: string; type: string; payload: (slug: string | undefined) => Record<string, unknown> };
+
+type LeadNeeds = { large: string; small: string };
+
+/** What a simulated lead asks for, by workspace slug. Same verticals as the backend's traffic profiles
+ * (backend/oryn/services/traffic.py), so an HVAC workspace never gets a dental lead. */
+const LEAD_NEEDS: Record<string, LeadNeeds> = {
+  northwind: { large: "heat pump install", small: "AC tune-up" },
+  brightsmile: { large: "invisalign consult", small: "new patient cleaning" },
+};
+const GENERIC_NEEDS: LeadNeeds = { large: "ongoing service plan", small: "price quote" };
+
+const needsFor = (slug: string | undefined): LeadNeeds => (slug && LEAD_NEEDS[slug]) || GENERIC_NEEDS;
 
 export const PRESETS: Preset[] = [
   {
@@ -7,12 +19,12 @@ export const PRESETS: Preset[] = [
     label: "New lead asking for a 15% discount",
     hint: "Sales qualifies, asks a manager about the discount, then hands off to scheduling.",
     type: "lead.created",
-    payload: () => ({
+    payload: (slug) => ({
       name: "Dana Reyes",
       email: `dana.${Date.now()}@example.com`,
       phone: "+15550101",
       company: "Reyes Co",
-      need: "heat pump install",
+      need: needsFor(slug).large,
       budget_usd: 8200,
       requested_discount_pct: 15,
       source: "web",
@@ -23,7 +35,7 @@ export const PRESETS: Preset[] = [
     label: "New lead with a small budget",
     hint: "Not qualified yet, so it goes to the nurture email.",
     type: "lead.created",
-    payload: () => ({ name: "Sam Patel", email: `sam.${Date.now()}@example.com`, need: "AC tune-up", budget_usd: 600, source: "web" }),
+    payload: (slug) => ({ name: "Sam Patel", email: `sam.${Date.now()}@example.com`, need: needsFor(slug).small, budget_usd: 600, source: "web" }),
   },
   {
     id: "ticket-refund",
