@@ -148,6 +148,8 @@ def draft_offline(text: str, taken: set[str]) -> AgentDraftResult:
         notes.append(f"Autonomy set from '{why}'.")
 
     rules = [_sentence(s) for s in sentences[1:] if RULE.search(s)]
+    if rules:
+        notes.append(f"Added your {'rule' if len(rules) == 1 else f'{len(rules)} rules'} to its instructions.")
     instructions = "\n".join([template.instructions, *(f"- {r}" for r in rules)])
 
     cost = Decimal("0.50")

@@ -86,6 +86,7 @@ export function draftAgent(text: string, taken: string[]): S["AgentDraftResult"]
   else if (has(low, ["check with", "ask me", "ask first", "approval"]).length) autonomy = "act_with_approval";
   else if (has(low, ["on its own", "automatically", "without asking"]).length) autonomy = "autonomous";
   const rules = sentences.slice(1).filter((s) => /\b(never|always|don't|only|must|should)\b/i.test(s)).map((s) => `- ${s.trim().replace(/[.!?]+$/, "")}.`);
+  if (rules.length) notes.push(`Added your ${rules.length === 1 ? "rule" : `${rules.length} rules`} to its instructions.`);
   const budget = text.match(/\$\s?(\d+(?:\.\d{1,2})?)\s*(?:per|a|each)\s*(?:run|task|job)/i);
   if (budget) notes.push(`Spends at most $${budget[1]} per run, as you said.`);
   return {

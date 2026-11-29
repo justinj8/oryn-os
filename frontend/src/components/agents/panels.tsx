@@ -149,7 +149,11 @@ export function PracticePanel({ agent, example }: { agent: S["AgentOut"]; exampl
               {finished && run.data?.outcome_summary && (
                 <p className="mt-3 flex items-start gap-2 text-sm text-ink-2">
                   <Sparkles size={15} className="mt-0.5 shrink-0 text-ink-3" aria-hidden />
-                  {run.data.outcome_summary}
+                  <span>
+                    <span className="font-medium text-ink">How it would have ended: </span>
+                    {run.data.outcome_summary}
+                    <span className="block text-[12.5px] text-ink-3">Practice only: nothing above was sent, booked or changed.</span>
+                  </span>
                 </p>
               )}
             </div>

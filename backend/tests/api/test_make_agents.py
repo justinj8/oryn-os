@@ -70,6 +70,7 @@ async def test_a_draft_reads_the_job_tools_autonomy_budget_and_rules(client, ten
     assert d["autonomy"] == "act_with_approval" and Decimal(d["max_cost_usd_per_run"]) == Decimal("1.25")
     assert "- Never contact customers on weekends." in d["system_prompt"]
     assert any("Built on Collections" in n for n in body["notes"])
+    assert "Added your rule to its instructions." in body["notes"]
 
 
 def test_drafts_only_act_alone_when_asked_and_fall_back_to_support() -> None:

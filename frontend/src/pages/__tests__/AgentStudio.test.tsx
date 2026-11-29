@@ -172,6 +172,7 @@ test("an agent's page shows its scorecard, history and users, and a practice run
   await act(() => userEvent.click(screen.getByRole("button", { name: "Run a practice" })));
   expect(sent(spy, "POST", "/api/agents/a1/practice")[0]).toEqual({ goal: "Qualify Dana", details: {} });
   expect(await screen.findByText("Booked a consultation.", {}, { timeout: 4000 })).toBeInTheDocument();
+  expect(screen.getByText(/nothing above was sent, booked or changed/)).toBeInTheDocument();
   expect(await screen.findByText(/Would ask an operator to approve crm\.apply_discount/)).toBeInTheDocument();
   const booked = screen.getByText("calendar.book").closest("li")!;
   expect(within(booked).getByText("would do")).toBeInTheDocument();
