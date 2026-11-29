@@ -80,7 +80,9 @@ async def activity(
 
         # Runs that failed or were handed to a person.
         ended = func.coalesce(Run.ended_at, Run.started_at)
-        troubled = select(Run, ended).where(Run.status.in_([RunStatus.failed, RunStatus.escalated]))
+        troubled = select(Run, ended).where(
+            Run.status.in_([RunStatus.failed, RunStatus.escalated]), Run.kind != "practice"
+        )
         if before:
             troubled = troubled.where(ended < before)
         for r, at in await s.execute(troubled.order_by(ended.desc()).limit(limit)):

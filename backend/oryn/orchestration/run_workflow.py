@@ -291,6 +291,7 @@ class OrynRunWorkflow:
                     budget_extensions=extensions,
                     notes=notes or [],
                     model=model,
+                    practice=self.inp.practice,
                 )
             )
             self.blackboard.update(out.blackboard_updates)
@@ -372,6 +373,8 @@ class OrynRunWorkflow:
             if out.status == "over_budget":
                 b = out.budget
                 detail = b.describe() if b else "its limit"
+                if self.inp.practice:  # nobody is asked in practice: the run just ends here
+                    raise _Stop(RunStatus.escalated, f"Practice ended: the {role} agent reached its limit ({detail}).")
                 r = await run_approval_loop(
                     self._approval_ctx(),
                     step_id=step_key,
@@ -396,7 +399,7 @@ class OrynRunWorkflow:
                 if depth > 0:
                     self.handled_by_handoff.add(role)
                 self.summaries.append(out.summary)
-                if out.outcome:
+                if out.outcome and not self.inp.practice:
                     self.outcomes.append(out.outcome)
                     await self._quick(
                         OrynActivities.record_outcome,

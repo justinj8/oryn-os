@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from langgraph.graph import END, START, StateGraph
 
+from oryn.agents.practice import simulated_result, would_ask
 from oryn.agents.state import (
     BudgetUsage,
     ExecutedAction,
@@ -197,6 +198,8 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
             if name == "control.update_blackboard":
                 bb.update(args.get("facts") or {})
                 messages.append(_tool_msg(call, {"ok": True}))
+            elif name == "control.remember" and inp.practice:
+                messages.append(_tool_msg(call, {"ok": True, "practice": True, "note": "Practice run: not saved."}))
             elif name == "control.remember":
                 await deps.memory.remember(
                     deps.session,
@@ -301,6 +304,20 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
                 "class": "non_retryable",
             }
         options = [str(o) for o in (call.arguments.get("options") or [])][:5]
+        if inp.practice:
+            span = await deps.spans.start(
+                SpanKind.decision,
+                f"practice: would ask a person: {question}"[:200],
+                call.arguments,
+                scope.agent_span,
+                scope.agent_id,
+            )
+            await deps.spans.end(span, {"options": options})
+            return {
+                "answered": False,
+                "practice": True,
+                "note": "Practice run: no one answers questions here. Continue with your best judgment.",
+            }
         span = await deps.spans.start(
             SpanKind.decision, f"asks a person: {question}", call.arguments, scope.agent_span, scope.agent_id
         )
@@ -317,6 +334,21 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
             agent_id=scope.agent_id,
         )
 
+    async def _practice_tool(call: ToolCall, spec, key: str) -> dict[str, Any]:
+        """Practice: record who would have been asked, and answer as if the action had worked."""
+        req = evaluate_approval(ProposedAction.from_spec(spec, call.arguments), agent.autonomy, inp.policies)
+        if req.required:
+            assert req.min_role is not None
+            note = would_ask(req.min_role.value, call.name, list(req.reasons))
+            span = await deps.spans.start(
+                SpanKind.decision, note[:200], call.arguments, scope.agent_span, scope.agent_id
+            )
+            await deps.spans.end(span, {"min_role": req.min_role.value, "reasons": list(req.reasons)})
+        span = await deps.spans.start(SpanKind.tool_call, call.name, call.arguments, scope.agent_span, scope.agent_id)
+        result = simulated_result(call.name, call.arguments, key)
+        await deps.spans.end(span, result)
+        return result
+
     async def _business_tool(call: ToolCall, index: int):
         spec = deps.registry.get(call.name).spec
         key = f"{inp.run_id}:{inp.step_key}:{call.id}"
@@ -324,6 +356,8 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
             deps.registry.validate_args(call.name, call.arguments)
         except ToolArgsError as e:
             return {"error": str(e), "class": "non_retryable"}, None
+        if spec.side_effect and inp.practice:
+            return await _practice_tool(call, spec, key), None
         if spec.side_effect:
             req = evaluate_approval(ProposedAction.from_spec(spec, call.arguments), agent.autonomy, inp.policies)
             if req.required:

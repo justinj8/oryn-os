@@ -6,6 +6,7 @@ from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, select
+from temporalio.client import Client
 
 from oryn.agents.drafting import AgentDraftResult, draft_agent
 from oryn.agents.templates import TEMPLATES
@@ -15,7 +16,20 @@ from oryn.core.config import get_settings
 from oryn.core.db import tenant_session
 from oryn.core.tenancy import Role
 from oryn.llm.catalog import CATALOG, PROVIDER_LABEL, PROVIDER_SETTING, UnknownModel, require
-from oryn.models import Agent, AgentKey, AgentRole, AgentVersion, Autonomy, Memory, MemoryScope, User, agent_key_from
+from oryn.models import (
+    Agent,
+    AgentKey,
+    AgentRole,
+    AgentVersion,
+    Autonomy,
+    Memory,
+    MemoryScope,
+    Run,
+    RunStatus,
+    User,
+    agent_key_from,
+)
+from oryn.orchestration.client import get_task_queue, temporal_client
 from oryn.services import agents as svc
 from oryn.tools.registry import default_registry
 
@@ -191,6 +205,15 @@ class TemplateOut(BaseModel):
 
 class DraftIn(BaseModel):
     text: str = Field(min_length=3, max_length=2000)
+
+
+class PracticeIn(BaseModel):
+    goal: str = Field(min_length=3, max_length=1000)
+    details: dict = Field(default_factory=dict)  # what came in, as the trigger would carry it
+
+
+class PracticeOut(BaseModel):
+    run_id: uuid.UUID
 
 
 class VersionOut(BaseModel):
@@ -451,3 +474,56 @@ async def delete_memory(memory_id: uuid.UUID, ctx: TenantContext = Depends(requi
             raise HTTPException(status.HTTP_404_NOT_FOUND, "memory not found")
         await record_audit(s, ctx, "memory.deleted", "memory", memory_id, before={"content": gone[0]})
     return Response(status_code=204)
+
+
+@router.post("/agents/{agent_id}/practice", response_model=PracticeOut, status_code=202)
+async def practice(
+    agent_id: uuid.UUID,
+    body: PracticeIn,
+    ctx: TenantContext = Depends(require_role(Role.operator)),
+    client: Client = Depends(temporal_client),
+) -> PracticeOut:
+    """Run the agent once on a goal. It reads real data; anything it would change is only simulated."""
+    from datetime import UTC, datetime
+
+    from oryn.orchestration.models import RunInput
+    from oryn.orchestration.run_workflow import OrynRunWorkflow
+    from oryn.workflows.dsl import AgentStep, Trigger, WorkflowDefinition
+
+    run_id = uuid.uuid4()
+    async with tenant_session(ctx.tenant_id) as s:
+        a = await _agent(s, agent_id)
+        if not a.enabled:
+            raise HTTPException(status.HTTP_409_CONFLICT, f"{a.name} is turned off; turn it on to try it")
+        definition = WorkflowDefinition(
+            name=f"Practice: {a.name}",
+            trigger=Trigger(event="practice"),
+            steps=[AgentStep(id="practice", role=a.key, goal=body.goal)],
+        )
+        s.add(
+            Run(
+                id=run_id,
+                tenant_id=ctx.tenant_id,
+                kind=svc.PRACTICE,
+                title=f"Practice: {a.name}",
+                temporal_workflow_id=f"{ctx.tenant_id}:practice:{run_id}",
+                status=RunStatus.running,
+                started_by_user_id=ctx.user_id,
+                started_at=datetime.now(UTC),
+            )
+        )
+        await record_audit(s, ctx, "agent.practiced", "agent", a.id, after={"goal": body.goal[:200]})
+    await client.start_workflow(
+        OrynRunWorkflow.run,
+        RunInput(
+            tenant_id=ctx.tenant_id,
+            run_id=run_id,
+            definition=definition,
+            trigger=body.details,
+            started_by_user_id=ctx.user_id,
+            practice=True,
+        ),
+        id=f"{ctx.tenant_id}:practice:{run_id}",
+        task_queue=get_task_queue(),
+    )
+    return PracticeOut(run_id=run_id)

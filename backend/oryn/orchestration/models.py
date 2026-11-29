@@ -21,6 +21,8 @@ class _TenantRun(BaseModel):
 class RunInput(_TenantRun):
     workflow_version_id: uuid.UUID | None = None
     definition: WorkflowDefinition
+    # A practice run: side effects are simulated, nobody is asked, nothing counts as an outcome.
+    practice: bool = False
     trigger: dict[str, Any] = {}
     trigger_event_id: uuid.UUID | None = None
     started_by_user_id: uuid.UUID | None = None
