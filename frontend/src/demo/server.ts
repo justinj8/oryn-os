@@ -64,6 +64,16 @@ const snap = raw as unknown as Snapshot;
 const offset = Date.now() - new Date(snap.capturedAt).getTime();
 const data: Snapshot = shifted(snap, offset, Math.round(offset / 86_400_000));
 
+// Bookings move by whole days, not by the exact offset, so a 10:00 meeting stays at 10:00 on the
+// calendar instead of drifting into the night with the hour the demo happens to be opened.
+type Booking = { id: string; title: string; starts_at: string; ends_at: string; status: string };
+const wholeDays = Math.round(offset / 86_400_000) * 86_400_000;
+const bookings: Booking[] = sandboxItems<Booking>(snap.get["/api/sandbox/calendar"]).map((b) => ({
+  ...b,
+  starts_at: new Date(new Date(b.starts_at).getTime() + wholeDays).toISOString(),
+  ends_at: new Date(new Date(b.ends_at).getTime() + wholeDays).toISOString(),
+}));
+
 // ---- the in-memory world --------------------------------------------------------------------------
 
 type Entry = { summary: Run; detail: Detail; spans: Span[] };
@@ -440,7 +450,7 @@ export async function demoRequest(method: string, path: string, query: Query = {
   try {
     if (method === "GET" && path === "/api/models") return DEMO_MODELS;
     if (method === "GET" && path === "/api/calendar")
-      return calendar(query, { workflows, approvals, bookings: sandboxItems(data.get["/api/sandbox/calendar"]) });
+      return calendar(query, { workflows, approvals, bookings });
     if (method === "GET" && path.startsWith("/api/schedules")) {
       const got = scheduleGet(path, workflows);
       if (got !== undefined) return got;
