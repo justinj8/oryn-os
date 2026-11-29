@@ -28,6 +28,7 @@ from oryn.models import (
     Workflow,
     WorkflowVersion,
 )
+from oryn.services.agents import record_version
 from oryn.services.schedules import ensure_default_schedule
 
 DEMO_PASSWORD = "oryn-demo"  # local demo only; documented in the README
@@ -202,8 +203,9 @@ async def _seed_tenant(s, slug: str, name: str, settings: dict) -> tuple[Tenant,
         s.add(Membership(tenant_id=t.id, user_id=u.id, role=role))
     for kind in ConnectorKind:
         s.add(Connector(tenant_id=t.id, kind=kind, provider="sandbox", name=f"{name} {kind.value}", settings={}))
+    seeded: list[Agent] = []
     for agent_name, agent_role, tools, channels, prompt in AGENTS[slug]:
-        s.add(
+        seeded.append(
             Agent(
                 tenant_id=t.id,
                 name=agent_name,
@@ -217,6 +219,10 @@ async def _seed_tenant(s, slug: str, name: str, settings: dict) -> tuple[Tenant,
                 model="claude-opus-5-5",
             )
         )
+    s.add_all(seeded)
+    await s.flush()
+    for agent in seeded:
+        await record_version(s, agent, None, "Set up with the workspace")
     for title, body in DOCS[slug]:
         s.add(SbDocument(tenant_id=t.id, title=title, body=body))
     today = datetime.now(UTC).date()

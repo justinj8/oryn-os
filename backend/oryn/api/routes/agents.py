@@ -7,13 +7,16 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, select
 
+from oryn.agents.drafting import AgentDraftResult, draft_agent
+from oryn.agents.templates import TEMPLATES
 from oryn.api.deps import TenantContext, require_role
 from oryn.core.audit import record_audit
 from oryn.core.config import get_settings
 from oryn.core.db import tenant_session
 from oryn.core.tenancy import Role
 from oryn.llm.catalog import CATALOG, PROVIDER_LABEL, PROVIDER_SETTING, UnknownModel, require
-from oryn.models import Agent, AgentRole, Autonomy, Memory
+from oryn.models import Agent, AgentKey, AgentRole, AgentVersion, Autonomy, Memory, MemoryScope, User, agent_key_from
+from oryn.services import agents as svc
 from oryn.tools.registry import default_registry
 
 router = APIRouter(prefix="/api", tags=["agents"])
@@ -47,7 +50,9 @@ def _check_models(v: list[str] | None) -> list[str] | None:
 class AgentOut(BaseModel):
     id: uuid.UUID
     name: str
-    role: AgentRole
+    key: str  # what workflows, schedules and hand-offs call it
+    role: AgentRole  # what it's built on
+    description: str = ""
     channels: list[str]
     model: str
     fallback_models: list[str] = []
@@ -64,7 +69,9 @@ class AgentOut(BaseModel):
         return cls(
             id=a.id,
             name=a.name,
+            key=a.key,
             role=a.role,
+            description=a.description or "",
             channels=a.channels or [],
             model=a.model,
             fallback_models=list(a.fallback_models or []),
@@ -80,7 +87,10 @@ class AgentOut(BaseModel):
 
 class AgentIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
-    role: AgentRole
+    key: AgentKey | None = None  # made from the name when left out
+    role: AgentRole  # what it's built on
+    description: str = Field("", max_length=300)
+    note: str = Field("", max_length=200)  # for the history: "From the Collections template", …
     channels: list[str] = []
     model: str | None = None
     fallback_models: list[str] = []
@@ -107,7 +117,9 @@ class AgentIn(BaseModel):
 
 
 class AgentPatch(BaseModel):
-    name: str | None = None
+    name: str | None = Field(None, min_length=1, max_length=200)
+    description: str | None = Field(None, max_length=300)
+    note: str = Field("", max_length=200)
     system_prompt: str | None = None
     allowed_tools: list[str] | None = None
     autonomy: Autonomy | None = None
@@ -166,10 +178,59 @@ class MemoryOut(BaseModel):
     created_at: datetime
 
 
+class TemplateOut(BaseModel):
+    id: str
+    name: str
+    role: AgentRole
+    description: str
+    allowed_tools: list[str]
+    autonomy: Autonomy
+    instructions: str
+    example_goal: str
+
+
+class DraftIn(BaseModel):
+    text: str = Field(min_length=3, max_length=2000)
+
+
+class VersionOut(BaseModel):
+    version: int
+    created_at: datetime
+    created_by: str | None
+    note: str
+    changes: list[str]
+    config: dict
+
+
 @router.get("/agents", response_model=list[AgentOut])
 async def list_agents(ctx: TenantContext = Depends(require_role(Role.viewer))) -> list[AgentOut]:
     async with tenant_session(ctx.tenant_id) as s:
         return [AgentOut.of(a) for a in (await s.execute(select(Agent).order_by(Agent.name))).scalars()]
+
+
+@router.get("/agents/templates", response_model=list[TemplateOut])
+async def agent_templates(ctx: TenantContext = Depends(require_role(Role.viewer))) -> list[TemplateOut]:
+    return [
+        TemplateOut(
+            id=t.id,
+            name=t.name,
+            role=t.role,
+            description=t.description,
+            allowed_tools=list(t.allowed_tools),
+            autonomy=t.autonomy,
+            instructions=t.instructions,
+            example_goal=t.example_goal,
+        )
+        for t in TEMPLATES
+    ]
+
+
+@router.post("/agents/draft", response_model=AgentDraftResult)
+async def draft(body: DraftIn, ctx: TenantContext = Depends(require_role(Role.admin))) -> AgentDraftResult:
+    """A starting point from plain words. Nothing is saved: a person reviews it first."""
+    async with tenant_session(ctx.tenant_id) as s:
+        taken = set((await s.execute(select(Agent.key))).scalars())
+    return await draft_agent(body.text, taken)
 
 
 @router.get("/agents/{agent_id}", response_model=AgentOut)
@@ -184,16 +245,23 @@ async def get_agent(agent_id: uuid.UUID, ctx: TenantContext = Depends(require_ro
 @router.post("/agents", response_model=AgentOut, status_code=201)
 async def create_agent(body: AgentIn, ctx: TenantContext = Depends(require_role(Role.admin))) -> AgentOut:
     async with tenant_session(ctx.tenant_id) as s:
+        taken = set((await s.execute(select(Agent.key))).scalars())
+        key = body.key or agent_key_from(body.name, taken)
+        if key in taken:
+            raise HTTPException(status.HTTP_409_CONFLICT, f"there's already an agent called '{key}'")
         a = Agent(
             tenant_id=ctx.tenant_id,
-            **body.model_dump(exclude={"model"}),
-            model=body.model or "claude-opus-5-5",
+            **body.model_dump(exclude={"model", "key", "note"}),
+            key=key,
+            model=body.model or get_settings().default_model,
             enabled=True,
         )
         s.add(a)
         await s.flush()
         await s.refresh(a)
-        await record_audit(s, ctx, "agent.created", "agent", a.id, after={"name": a.name, "role": a.role.value})
+        await svc.record_version(s, a, ctx.user_id, body.note or "Created")
+        after = {"name": a.name, "key": a.key, "role": a.role.value}
+        await record_audit(s, ctx, "agent.created", "agent", a.id, after=after)
         return AgentOut.of(a)
 
 
@@ -201,7 +269,7 @@ async def create_agent(body: AgentIn, ctx: TenantContext = Depends(require_role(
 async def update_agent(
     agent_id: uuid.UUID, body: AgentPatch, ctx: TenantContext = Depends(require_role(Role.admin))
 ) -> AgentOut:
-    changes = body.model_dump(exclude_none=True)
+    changes = body.model_dump(exclude_none=True, exclude={"note"})
     async with tenant_session(ctx.tenant_id) as s:
         a = await s.get(Agent, agent_id)
         if a is None:
@@ -212,6 +280,106 @@ async def update_agent(
         await record_audit(s, ctx, "agent.updated", "agent", a.id, before, {k: str(v) for k, v in changes.items()})
         await s.flush()
         await s.refresh(a)
+        await svc.record_version(s, a, ctx.user_id, body.note)
+        return AgentOut.of(a)
+
+
+@router.delete("/agents/{agent_id}", status_code=204)
+async def delete_agent(agent_id: uuid.UUID, ctx: TenantContext = Depends(require_role(Role.admin))) -> Response:
+    async with tenant_session(ctx.tenant_id) as s:
+        a = await _agent(s, agent_id)
+        if used := await svc.usage(s, a.key):
+            names = ", ".join(u.name for u in used[:3]) + (" and more" if len(used) > 3 else "")
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                {
+                    "message": f"{a.name} is still used by {names}. Change those first, or turn it off instead.",
+                    "used_by": [u.model_dump(mode="json") for u in used],
+                },
+            )
+        await s.execute(delete(Memory).where(Memory.scope == MemoryScope.agent, Memory.subject_key == f"agent:{a.key}"))
+        await s.delete(a)
+        await record_audit(s, ctx, "agent.deleted", "agent", agent_id, before={"name": a.name, "key": a.key})
+    return Response(status_code=204)
+
+
+async def _agent(s, agent_id: uuid.UUID) -> Agent:
+    a = await s.get(Agent, agent_id)
+    if a is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "agent not found")
+    return a
+
+
+@router.get("/agents/{agent_id}/usage", response_model=list[svc.Usage])
+async def agent_usage(agent_id: uuid.UUID, ctx: TenantContext = Depends(require_role(Role.viewer))) -> list[svc.Usage]:
+    async with tenant_session(ctx.tenant_id) as s:
+        return await svc.usage(s, (await _agent(s, agent_id)).key)
+
+
+@router.get("/agents/{agent_id}/stats", response_model=svc.AgentStats)
+async def agent_stats(
+    agent_id: uuid.UUID, days: int = 30, ctx: TenantContext = Depends(require_role(Role.viewer))
+) -> svc.AgentStats:
+    async with tenant_session(ctx.tenant_id) as s:
+        return await svc.stats(s, await _agent(s, agent_id), max(1, min(days, 365)))
+
+
+@router.get("/agents/{agent_id}/versions", response_model=list[VersionOut])
+async def agent_versions(
+    agent_id: uuid.UUID, ctx: TenantContext = Depends(require_role(Role.viewer))
+) -> list[VersionOut]:
+    async with tenant_session(ctx.tenant_id) as s:
+        await _agent(s, agent_id)
+        rows = (
+            (
+                await s.execute(
+                    select(AgentVersion, User.name)
+                    .outerjoin(User, User.id == AgentVersion.created_by)
+                    .where(AgentVersion.agent_id == agent_id)
+                    .order_by(AgentVersion.version)
+                )
+            )
+            .tuples()
+            .all()
+        )
+    out, before = [], None
+    for v, who in rows:
+        out.append(
+            VersionOut(
+                version=v.version,
+                created_at=v.created_at,
+                created_by=who,
+                note=v.note,
+                changes=svc.describe_changes(before, v.config),
+                config=v.config,
+            )
+        )
+        before = v.config
+    return out[::-1]
+
+
+@router.post("/agents/{agent_id}/versions/{version}/restore", response_model=AgentOut)
+async def restore_version(
+    agent_id: uuid.UUID, version: int, ctx: TenantContext = Depends(require_role(Role.admin))
+) -> AgentOut:
+    async with tenant_session(ctx.tenant_id) as s:
+        a = await _agent(s, agent_id)
+        v = (
+            await s.execute(select(AgentVersion).where(AgentVersion.agent_id == a.id, AgentVersion.version == version))
+        ).scalar_one_or_none()
+        if v is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "version not found")
+        try:
+            restored = AgentPatch.model_validate(v.config)
+        except ValueError as e:  # a tool or model it used no longer exists
+            raise HTTPException(status.HTTP_409_CONFLICT, f"version {version} can't be restored: {e}") from e
+        for k, val in restored.model_dump(exclude_none=True, exclude={"note"}).items():
+            setattr(a, k, val)
+        await s.flush()
+        await s.refresh(a)
+        if await svc.record_version(s, a, ctx.user_id, f"Restored version {version}") is None:
+            raise HTTPException(status.HTTP_409_CONFLICT, f"it's already the same as version {version}")
+        await record_audit(s, ctx, "agent.restored", "agent", a.id, after={"version": version})
         return AgentOut.of(a)
 
 
