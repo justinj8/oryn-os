@@ -56,15 +56,45 @@ class AgentDeps:
 async def _load_agent(s: AsyncSession, inp: AgentStepInput) -> Agent | None:
     if inp.agent_id:
         return await s.get(Agent, inp.agent_id)
-    q = select(Agent).where(Agent.role == inp.agent_role, Agent.enabled.is_(True)).order_by(Agent.name).limit(1)
+    q = select(Agent).where(Agent.key == inp.agent_role, Agent.enabled.is_(True))
     return (await s.execute(q)).scalar_one_or_none()
+
+
+async def _teammates(s: AsyncSession, agent: Agent) -> list[Agent]:
+    q = select(Agent).where(Agent.enabled.is_(True), Agent.id != agent.id).order_by(Agent.name)
+    return list((await s.execute(q)).scalars())
+
+
+def _models(primary: str, fallbacks: list[str]) -> list[str]:
+    return [primary, *(m for m in dict.fromkeys(fallbacks) if m != primary)]
+
+
+def resume_payload(r: ActionOutcome) -> dict:
+    """The tool result the agent sees once a person has decided what it was waiting on."""
+    if r.kind == "question":
+        if r.approved and r.answer:
+            return {"answered": True, "answer": r.answer}
+        return {
+            "answered": False,
+            "note": "No one answered"
+            + (f" ({r.comment})" if r.comment else "")
+            + ". Continue with your best judgment, or escalate if you can't proceed safely.",
+        }
+    if not r.approved:
+        return {"approved": False, "declined": True, "comment": r.comment or "declined by a human reviewer"}
+    payload: dict = {"approved": True, **(r.result or {})}
+    if r.applied_args is not None and r.applied_args != r.original_args:
+        payload |= {"edited_by_human": True, "requested_args": r.original_args, "applied_args": r.applied_args}
+    if r.comment:
+        payload["comment"] = r.comment
+    return payload
 
 
 async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
     s = deps.session
     agent = await _load_agent(s, inp)
     if agent is None:
-        return AgentStepOutput(status="failed", summary=f"no enabled {inp.agent_role.value} agent is configured")
+        return AgentStepOutput(status="failed", summary=f"no enabled {inp.agent_role} agent is configured")
 
     thread = (
         await s.execute(
@@ -73,9 +103,11 @@ async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
     ).scalar_one_or_none()
     if thread is None:
         tenant = await s.get(Tenant, inp.tenant_id)
-        subjects = [*inp.subject_keys, (MemoryScope.agent, f"agent:{agent.role.value}")]
+        subjects = [*inp.subject_keys, (MemoryScope.agent, f"agent:{agent.key}")]
         memories = await deps.memory.recall(s, subjects, inp.goal + " " + (inp.inbound_message or ""))
-        messages = [ChatMessage(role="user", content=task_message(inp.goal, inp.trigger, inp.blackboard, memories))]
+        messages = [
+            ChatMessage(role="user", content=task_message(inp.goal, inp.trigger, inp.blackboard, memories, inp.notes))
+        ]
         thread = AgentThread(
             tenant_id=inp.tenant_id,
             run_id=inp.run_id,
@@ -93,12 +125,9 @@ async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
         tenant_name = ""
     if inp.resume_with:
         r = inp.resume_with
-        payload = (
-            {"approved": True, **(r.result or {})}
-            if r.approved
-            else {"approved": False, "declined": True, "comment": r.comment or "declined by a human reviewer"}
+        messages.append(
+            ChatMessage(role="tool", tool_call_id=r.tool_call_id, content=json.dumps(resume_payload(r), default=str))
         )
-        messages.append(ChatMessage(role="tool", tool_call_id=r.tool_call_id, content=json.dumps(payload, default=str)))
     if inp.inbound_message:
         messages.append(ChatMessage(role="user", content=inp.inbound_message))
 
@@ -109,11 +138,13 @@ async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
         None,
         agent.id,
     )
+    team = await _teammates(s, agent)
     scope = StepScope(
         inp=inp,
         agent_id=agent.id,
-        model=agent.model or deps.settings.default_model,
-        system=system_prompt(agent, tenant_name or "the business"),
+        models=_models(inp.model or agent.model or deps.settings.default_model, agent.fallback_models or []),
+        system=system_prompt(agent, tenant_name or "the business", team),
+        teammates={t.key: t.name for t in team},
         max_tokens=agent.max_tokens_per_run,
         max_cost=Decimal(agent.max_cost_usd_per_run),
         agent_span=agent_span,
@@ -121,6 +152,7 @@ async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
         base_iterations=thread.iterations if inp.inbound_message else 0,
         base_tokens=(thread.input_tokens + thread.output_tokens) if inp.inbound_message else 0,
         base_cost=Decimal(thread.cost_usd) if inp.inbound_message else Decimal(0),
+        budget_multiplier=1 + max(0, inp.budget_extensions),
     )
     graph = build_agent_graph(deps, agent, scope)
     prior_usage = Usage(input_tokens=thread.input_tokens, output_tokens=thread.output_tokens)
@@ -158,6 +190,7 @@ async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
         cost_usd=step_cost,
         iterations=final["iterations"],
         agent_id=agent.id,
+        budget=final.get("budget"),
     )
     await deps.spans.end(
         agent_span,

@@ -12,6 +12,9 @@ export class ApiError extends Error {
 }
 
 function describe(detail: unknown): string | null {
+  if (detail && typeof detail === "object" && "message" in detail && typeof (detail as { message: unknown }).message === "string") {
+    return (detail as { message: string }).message;
+  }
   if (detail && typeof detail === "object" && "errors" in detail && Array.isArray((detail as { errors: unknown[] }).errors)) {
     return (detail as { errors: string[] }).errors.join("; ");
   }

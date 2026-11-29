@@ -25,6 +25,7 @@ def test_specs_for_glob() -> None:
         "control.remember",
         "control.escalate_to_human",
         "control.update_blackboard",
+        "control.ask_human",
     }
 
 

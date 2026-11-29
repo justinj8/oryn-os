@@ -9,17 +9,24 @@ from pydantic import BaseModel
 
 from oryn.core.tenancy import Role
 from oryn.llm.types import ChatMessage, ToolCall, Usage
-from oryn.models import AgentRole, MemoryScope, OutcomeType
+from oryn.models import AgentKey, MemoryScope, OutcomeType
 from oryn.policies.approval import WorkflowPolicies
+
+PendingKind = Literal["action", "question"]
 
 
 class ActionOutcome(BaseModel):
-    """What happened to an action that was held for approval."""
+    """What a person decided about something the agent was waiting on (an action or a question)."""
 
     approved: bool
     tool_call_id: str
+    kind: PendingKind = "action"
     result: dict[str, Any] | None = None
     comment: str | None = None
+    answer: str | None = None  # questions: what the person said
+    # Approve-with-edits: what the agent asked for, and what actually ran.
+    original_args: dict[str, Any] | None = None
+    applied_args: dict[str, Any] | None = None
 
 
 class Requirement(BaseModel):
@@ -28,16 +35,40 @@ class Requirement(BaseModel):
 
 
 class PendingAction(BaseModel):
+    """Something the step is waiting on a person for: a held tool call, or a question."""
+
     tool: str
     args: dict[str, Any]
     idempotency_key: str
     requirement: Requirement
     tool_call_id: str
     agent_id: uuid.UUID | None = None
+    kind: PendingKind = "action"
+    question: str | None = None
+    options: list[str] = []
+
+
+class BudgetUsage(BaseModel):
+    """Why a step paused for budget, and how far it got."""
+
+    reason: Literal["iterations", "tokens", "cost"]
+    iterations: int
+    tokens: int
+    cost_usd: Decimal
+    max_iterations: int
+    max_tokens: int
+    max_cost_usd: Decimal
+
+    def describe(self) -> str:
+        if self.reason == "iterations":
+            return f"{self.iterations} of {self.max_iterations} reasoning steps"
+        if self.reason == "tokens":
+            return f"{self.tokens:,} of {self.max_tokens:,} tokens"
+        return f"${self.cost_usd:.4f} of ${self.max_cost_usd:.2f}"
 
 
 class Handoff(BaseModel):
-    role: AgentRole
+    role: AgentKey  # the key of the agent taking over
     goal: str
     context: dict[str, Any] = {}
 
@@ -52,7 +83,7 @@ class AgentStepInput(BaseModel):
     tenant_id: uuid.UUID
     run_id: uuid.UUID
     step_key: str
-    agent_role: AgentRole
+    agent_role: AgentKey  # the key of the agent doing this step
     agent_id: uuid.UUID | None = None
     goal: str
     blackboard: dict[str, Any] = {}
@@ -64,9 +95,16 @@ class AgentStepInput(BaseModel):
     conversation_id: uuid.UUID | None = None
     channel: str | None = None
     time_offset_seconds: float = 0
+    # How many times a person allowed this step to go past its caps (each one adds the caps again).
+    budget_extensions: int = 0
+    # Context for a fresh attempt: an operator's note, what an earlier attempt already did.
+    notes: list[str] = []
+    model: str | None = None  # a workflow step's or scheduled task's model, over the agent's own
+    # A practice run: reads are real, anything with a side effect is simulated, nobody is asked.
+    practice: bool = False
 
 
-Status = Literal["finished", "handoff", "pending_action", "escalated", "failed"]
+Status = Literal["finished", "handoff", "pending_action", "escalated", "failed", "over_budget"]
 
 
 class AgentStepOutput(BaseModel):
@@ -83,6 +121,7 @@ class AgentStepOutput(BaseModel):
     cost_usd: Decimal = Decimal(0)
     iterations: int = 0
     agent_id: uuid.UUID | None = None
+    budget: BudgetUsage | None = None
 
 
 class GraphState(TypedDict, total=False):
@@ -100,6 +139,7 @@ class GraphState(TypedDict, total=False):
     pending: PendingAction | None
     outcome: OutcomeType | None
     outcome_value: float | None
+    budget: BudgetUsage | None
 
 
 @dataclass
@@ -108,7 +148,7 @@ class StepScope:
 
     inp: AgentStepInput
     agent_id: uuid.UUID
-    model: str
+    models: list[str]  # the step's model, then the agent's fallbacks, tried in order
     system: str
     max_tokens: int
     max_cost: Decimal
@@ -118,3 +158,6 @@ class StepScope:
     base_iterations: int = 0
     base_tokens: int = 0
     base_cost: Decimal = Decimal(0)
+    budget_multiplier: int = 1  # 1 + the budget extensions a person granted
+    # Who it can hand off to (key -> name), or None to not check.
+    teammates: dict[str, str] | None = None

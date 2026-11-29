@@ -45,7 +45,7 @@ class AnthropicProvider:
         self.effort = effort
 
     @staticmethod
-    def _to_wire_messages(messages: list[ChatMessage]) -> list[dict[str, Any]]:
+    def _to_wire_messages(messages: list[ChatMessage], model: str | None = None) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         for m in messages:
             if m.role == "user":
@@ -56,7 +56,9 @@ class AnthropicProvider:
                 else:
                     out.append({"role": "user", "content": m.content})
             elif m.role == "assistant":
-                if m.raw is not None:
+                # Native blocks (thinking) replay only to the model that wrote them; after a fallback
+                # between models the turn is rebuilt from its text and tool calls.
+                if m.raw is not None and (m.model is None or model is None or m.model == model):
                     content: list[dict[str, Any]] = m.raw
                 else:
                     content = [{"type": "text", "text": m.content}] if m.content else []
@@ -95,7 +97,7 @@ class AnthropicProvider:
             "model": model,
             "max_tokens": max_tokens,
             "system": system,
-            "messages": self._to_wire_messages(messages),
+            "messages": self._to_wire_messages(messages, model),
             "output_config": output_config,
             "betas": [FALLBACK_BETA],
             "fallbacks": "default",

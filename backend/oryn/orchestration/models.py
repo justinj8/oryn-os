@@ -1,13 +1,14 @@
 """Temporal payloads. Pydantic models, serialized by Temporal's pydantic data converter."""
 
 import uuid
+from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel
 
 from oryn.agents.state import ExecutedAction
 from oryn.core.tenancy import Role
-from oryn.models import ApprovalStatus, OutcomeType, RunStatus
+from oryn.models import ApprovalStatus, OutcomeType, RequestKind, RunStatus
 from oryn.workflows.dsl import NotifyStep, WorkflowDefinition
 
 
@@ -20,6 +21,8 @@ class _TenantRun(BaseModel):
 class RunInput(_TenantRun):
     workflow_version_id: uuid.UUID | None = None
     definition: WorkflowDefinition
+    # A practice run: side effects are simulated, nobody is asked, nothing counts as an outcome.
+    practice: bool = False
     trigger: dict[str, Any] = {}
     trigger_event_id: uuid.UUID | None = None
     started_by_user_id: uuid.UUID | None = None
@@ -45,11 +48,14 @@ class ApprovalDecisionSignal(BaseModel):
     approved: bool
     decided_by: uuid.UUID | None = None
     comment: str | None = None
+    # Beyond yes/no, per request kind: {"answer": str} | {"choice": str} | {"edited_args": dict}
+    response: dict[str, Any] | None = None
 
 
 class MarkRunInput(_TenantRun):
     status: RunStatus
     current_step: str | None = None
+    wake_at: datetime | None = None  # while a wait step sleeps: when it wakes (shown on the calendar)
     reopen: bool = False  # conversations can be resumed after they ended
 
 
@@ -65,6 +71,8 @@ class ChannelMessageInput(_TenantRun):
 
 class RequestApprovalInput(_TenantRun):
     step_id: str
+    kind: RequestKind = RequestKind.action
+    options: list[str] = []
     tool: str | None
     args: dict[str, Any] = {}
     idempotency_key: str
@@ -81,6 +89,16 @@ class UpdateApprovalInput(_TenantRun):
     min_role: Role | None = None
     escalation_level: int | None = None
     expires_in_s: int | None = None
+    comment: str | None = None
+
+
+class ReadApprovalInput(_TenantRun):
+    approval_id: uuid.UUID
+
+
+class ApprovalSnapshot(BaseModel):
+    status: str
+    response: dict[str, Any] | None = None
     comment: str | None = None
 
 
@@ -124,3 +142,38 @@ class SpanEventInput(_TenantRun):
     name: str
     data: dict[str, Any] = {}
     status: str = "ok"
+
+
+# ------------------------------------------------------------------ scheduled tasks
+class ScheduleInput(BaseModel):
+    tenant_id: uuid.UUID
+    schedule_id: uuid.UUID
+    generation: int
+    fired: int = 0  # carried across continue-as-new
+
+
+class PlanScheduleInput(BaseModel):
+    tenant_id: uuid.UUID
+    schedule_id: uuid.UUID
+    generation: int
+    now: datetime
+
+
+class SchedulePlan(BaseModel):
+    status: str  # active | stopped | finished
+    occurrence: datetime | None = None
+    fire_at: datetime | None = None
+
+
+class PrepareScheduledRunInput(BaseModel):
+    tenant_id: uuid.UUID
+    schedule_id: uuid.UUID
+    generation: int
+    occurrence: datetime
+    late: bool = False
+
+
+class PreparedRun(BaseModel):
+    outcome: str  # started | skipped | skipped_overlap | missed | finished | no_target | stale
+    workflow_id: str | None = None
+    run_input: RunInput | None = None

@@ -13,16 +13,19 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import Any
 
 from temporalio import workflow
 
 with workflow.unsafe.imports_passed_through():
     from oryn.core.tenancy import Role
-    from oryn.models import ApprovalStatus, RunStatus
+    from oryn.models import ApprovalStatus, RequestKind, RunStatus
     from oryn.orchestration.activities import OrynActivities
     from oryn.orchestration.models import (
         ApprovalDecisionSignal,
+        ApprovalSnapshot,
         MarkRunInput,
+        ReadApprovalInput,
         RequestApprovalInput,
         SpanEventInput,
         UpdateApprovalInput,
@@ -50,6 +53,8 @@ class ApprovalResult:
     cancelled: bool
     comment: str | None
     approval_id: uuid.UUID
+    response: dict[str, Any] | None = None  # the answer, choice or edited arguments, if any
+    timed_out: bool = False
 
 
 async def _quick(fn, arg) -> object:
@@ -69,8 +74,18 @@ async def run_approval_loop(
     reasons: list[str],
     min_role: Role,
     agent_id: uuid.UUID | None = None,
+    kind: RequestKind = RequestKind.action,
+    options: list[str] | None = None,
 ) -> ApprovalResult:
     base = dict(tenant_id=ctx.tenant_id, run_id=ctx.run_id, time_offset_seconds=ctx.time_offset_seconds)
+
+    async def decided_meanwhile(status: str) -> ApprovalResult:
+        """A person decided just before a timer fired: their decision (and response) stands."""
+        snap: ApprovalSnapshot = await _quick(  # type: ignore[assignment]
+            OrynActivities.read_approval, ReadApprovalInput(**base, approval_id=approval_id)
+        )
+        return ApprovalResult(status == ApprovalStatus.approved.value, False, snap.comment, approval_id, snap.response)
+
     timeout = ctx.escalation.timeout_seconds
     approval_id = await workflow.execute_activity_method(
         OrynActivities.request_approval,
@@ -85,6 +100,8 @@ async def run_approval_loop(
             min_role=min_role,
             expires_in_s=timeout,
             agent_id=agent_id,
+            kind=kind,
+            options=options or [],
         ),
         start_to_close_timeout=QUICK_START_TO_CLOSE,
         retry_policy=QUICK_RETRY,
@@ -99,6 +116,16 @@ async def run_approval_loop(
                     lambda: ctx.decision(approval_id) is not None or ctx.cancelled(),
                     timeout=timedelta(seconds=max(1.0, timeout / ctx.time_scale)),
                 )
+            except asyncio.CancelledError:
+                # The task waiting here was cancelled (a parallel sibling stopped the run, or the
+                # conversation closed). Nobody is waiting for this request any more: say so.
+                await _quick(
+                    OrynActivities.update_approval_status,
+                    UpdateApprovalInput(
+                        **base, approval_id=approval_id, status=ApprovalStatus.cancelled, comment="no longer needed"
+                    ),
+                )
+                raise
             except TimeoutError:
                 d = next_escalation(role, level, ctx.escalation)
                 if d.action == "escalate":
@@ -116,8 +143,7 @@ async def run_approval_loop(
                         ),
                     )
                     if current in (ApprovalStatus.approved.value, ApprovalStatus.rejected.value):
-                        # A person decided just before the timer fired; their decision stands.
-                        return ApprovalResult(current == ApprovalStatus.approved.value, False, None, approval_id)
+                        return await decided_meanwhile(current)
                     await _quick(
                         OrynActivities.record_span_event,
                         SpanEventInput(
@@ -135,8 +161,8 @@ async def run_approval_loop(
                     ),
                 )
                 if final == ApprovalStatus.approved.value:  # a human approved in the same instant; honour it
-                    return ApprovalResult(True, False, None, approval_id)
-                return ApprovalResult(False, False, d.reason, approval_id)
+                    return await decided_meanwhile(final)
+                return ApprovalResult(False, False, d.reason, approval_id, timed_out=True)
             if ctx.cancelled():
                 await _quick(
                     OrynActivities.update_approval_status,
@@ -147,7 +173,7 @@ async def run_approval_loop(
                 return ApprovalResult(False, True, "run cancelled", approval_id)
             sig = ctx.decision(approval_id)
             assert sig is not None
-            return ApprovalResult(sig.approved, False, sig.comment, approval_id)
+            return ApprovalResult(sig.approved, False, sig.comment, approval_id, sig.response)
     finally:
         ctx.remove_pending(approval_id)
         if not ctx.cancelled():

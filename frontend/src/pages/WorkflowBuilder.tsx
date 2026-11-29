@@ -5,7 +5,11 @@ import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import { Button, cx, ErrorNote, Json, PageHeader, Section, Tag } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
+import { Findings, HealthCheck, PathPreview, VersionHistory } from "@/components/workflow/BuilderTools";
 import { WorkflowGraph, type Definition } from "@/components/workflow/WorkflowGraph";
+
+type Tab = "graph" | "json" | "preview" | "history";
+const TAB_LABEL: Record<Tab, string> = { graph: "Graph", json: "JSON", preview: "Preview", history: "History" };
 
 export default function WorkflowBuilder() {
   const { workflowId } = useParams();
@@ -14,14 +18,16 @@ export default function WorkflowBuilder() {
   const nav = useNavigate();
   const qc = useQueryClient();
   const [text, setText] = useState("");
-  const [tab, setTab] = useState<"graph" | "json">("graph");
+  const [tab, setTab] = useState<Tab>("graph");
   const existing = useQuery({
     queryKey: ["workflow", workflowId],
     queryFn: () => api.get<S["WorkflowDetail"]>(`/api/workflows/${workflowId}`),
     enabled: !!workflowId,
   });
   const examples = useQuery({ queryKey: ["workflow-examples"], queryFn: () => api.get<string[]>("/api/workflows/examples") });
-  const draft = useMutation({ mutationFn: (t: string) => api.post<S["DraftResult"]>("/api/workflows/draft", { text: t }) });
+  const draft = useMutation({
+    mutationFn: (t: string) => api.post<S["DraftOut"]>("/api/workflows/draft", { text: t, workflow_id: workflowId ?? null }),
+  });
   const save = useMutation({
     mutationFn: (d: Definition) =>
       workflowId
@@ -77,6 +83,10 @@ export default function WorkflowBuilder() {
           </div>
           {!can("admin") && <p className="mt-2 text-sm text-ink-3">Only admins can change workflows.</p>}
           <ErrorNote error={draft.error} />
+          {result && result.errors.length === 0 && <Findings findings={result.findings} />}
+          {!result && existing.data?.definition && (
+            <HealthCheck workflowId={existing.data.id} definition={existing.data.definition as unknown as Definition} />
+          )}
           {result && (
             <div className="mt-4 space-y-2 text-sm">
               {result.errors.map((e) => (
@@ -115,17 +125,35 @@ export default function WorkflowBuilder() {
         <Section
           title={result ? "Draft" : "Current version"}
           aside={
-            <div className="inline-flex rounded-md border border-line p-0.5 text-sm">
-              {(["graph", "json"] as const).map((t) => (
-                <button key={t} onClick={() => setTab(t)} className={cx("rounded px-2 py-0.5", tab === t ? "bg-ink text-paper" : "text-ink-2")}>
-                  {t === "graph" ? "Graph" : "JSON"}
+            <div className="inline-flex rounded-md border border-line p-0.5 text-sm" role="tablist" aria-label="View">
+              {(["graph", "json", "preview", ...(existing.data ? (["history"] as const) : [])] as Tab[]).map((t) => (
+                <button
+                  key={t}
+                  role="tab"
+                  aria-selected={tab === t}
+                  onClick={() => setTab(t)}
+                  className={cx("rounded px-2 py-0.5", tab === t ? "bg-ink text-paper" : "text-ink-2")}
+                >
+                  {TAB_LABEL[t]}
                 </button>
               ))}
             </div>
           }
         >
-          {shown ? tab === "graph" ? <WorkflowGraph definition={shown} /> : <Json value={shown} /> : <p className="text-sm text-ink-3">Build a workflow to see it here.</p>}
-          {existing.data && existing.data.versions.length > 1 && (
+          {tab === "history" && existing.data ? (
+            <VersionHistory workflow={existing.data} />
+          ) : shown ? (
+            tab === "graph" ? (
+              <WorkflowGraph definition={shown} />
+            ) : tab === "json" ? (
+              <Json value={shown} />
+            ) : (
+              <PathPreview definition={shown} />
+            )
+          ) : (
+            <p className="text-sm text-ink-3">Build a workflow to see it here.</p>
+          )}
+          {existing.data && existing.data.versions.length > 1 && tab !== "history" && (
             <p className="mt-3 text-sm text-ink-3">
               Earlier versions: {existing.data.versions.slice(1).map((v) => `v${v.version}`).join(", ")}. Runs already in progress keep the version they started with.
             </p>

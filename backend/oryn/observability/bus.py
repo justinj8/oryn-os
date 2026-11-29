@@ -21,6 +21,7 @@ EventType = Literal[
     "approval.decided",
     "message.sent",
     "event.received",
+    "schedule.fired",
 ]
 
 

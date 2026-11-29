@@ -1,9 +1,28 @@
 import { cx } from "@/components/ui";
 
-type Step = { id: string; type: string; next?: string | null; then?: string; else?: string; [k: string]: unknown };
-export type Definition = { name: string; trigger: { event: string; filter?: Record<string, unknown> }; steps: Step[] };
-export type GNode = { id: string; type: string; label: string; detail: string; layer: number; x: number };
-export type GEdge = { from: string; to: string; label?: string };
+type FailurePolicy = { then?: "stop" | "ask" | "skip" | "goto"; retries?: number; goto?: string | null };
+type Step = { id: string; type: string; next?: string | null; then?: string; else?: string; on_failure?: FailurePolicy | null; [k: string]: unknown };
+export type Definition = {
+  name: string;
+  trigger: { event: string; filter?: Record<string, unknown> };
+  steps: Step[];
+  policies?: { on_failure?: FailurePolicy; [k: string]: unknown };
+};
+export type GNode = { id: string; type: string; label: string; detail: string; layer: number; x: number; badge?: string };
+export type GEdge = { from: string; to: string; label?: string; failure?: boolean };
+
+const FAILS = new Set(["agent", "notify", "parallel"]);
+
+/** A short note on what happens if the step fails, when it's anything other than stopping the run. */
+export function failureBadge(s: Step, fallback?: FailurePolicy): string | undefined {
+  if (!FAILS.has(s.type)) return undefined;
+  const p = s.on_failure ?? fallback;
+  if (!p) return undefined;
+  const then = { ask: "ask a person", skip: "skip it", goto: `go to ${p.goto}`, stop: "" }[p.then ?? "stop"];
+  const retry = p.retries ? `retry${p.retries > 1 ? ` ×${p.retries}` : ""}` : "";
+  const text = retry && then ? `${retry}, then ${then}` : retry || then;
+  return text ? `If it fails: ${text}` : undefined;
+}
 
 function nextOf(steps: Step[], i: number): string {
   return steps[i].next ?? steps[i + 1]?.id ?? "end";
@@ -12,7 +31,7 @@ function nextOf(steps: Step[], i: number): string {
 function describe(s: Step): [string, string] {
   switch (s.type) {
     case "agent":
-      return [`${String(s.role).replace(/^\w/, (c) => c.toUpperCase())} agent`, String(s.goal ?? "")];
+      return [`${String(s.role).replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase())} agent`, String(s.goal ?? "")];
     case "condition":
       return ["Condition", String(s.if ?? "")];
     case "approval":
@@ -34,11 +53,14 @@ function describe(s: Step): [string, string] {
 export function layoutWorkflow(def: Definition): { nodes: GNode[]; edges: GEdge[] } {
   const steps = def.steps ?? [];
   const edges: GEdge[] = [];
+  const fallback = def.policies?.on_failure;
   steps.forEach((s, i) => {
     if (s.type === "condition") {
       edges.push({ from: s.id, to: s.then ?? "end", label: "yes" }, { from: s.id, to: s.else ?? "end", label: "no" });
     } else {
       edges.push({ from: s.id, to: nextOf(steps, i) });
+      const p = s.on_failure ?? (FAILS.has(s.type) ? fallback : undefined);
+      if (p?.then === "goto" && p.goto) edges.push({ from: s.id, to: p.goto, label: "if it fails", failure: true });
     }
   });
   const layer = new Map<string, number>();
@@ -58,18 +80,21 @@ export function layoutWorkflow(def: Definition): { nodes: GNode[]; edges: GEdge[
       const l = layer.get(id)!;
       const x = slots.get(l) ?? 0;
       slots.set(l, x + 1);
-      return { id, type: s?.type ?? "end", label, detail, layer: l, x };
+      return { id, type: s?.type ?? "end", label, detail, layer: l, x, badge: s ? failureBadge(s, fallback) : undefined };
     });
   return { nodes, edges };
 }
 
 const NODE_W = 210;
-const NODE_H = 58;
+const NODE_H_PLAIN = 58;
+const NODE_H_BADGE = 76;
 const GAP_X = 28;
 const GAP_Y = 46;
 
 export function WorkflowGraph({ definition }: { definition: Definition }) {
   const { nodes, edges } = layoutWorkflow(definition);
+  // Steps with failure handling get a third line; keep every node the same height so rows line up.
+  const NODE_H = nodes.some((n) => n.badge) ? NODE_H_BADGE : NODE_H_PLAIN;
   const perLayer = new Map<number, number>();
   nodes.forEach((n) => perLayer.set(n.layer, Math.max(perLayer.get(n.layer) ?? 0, n.x + 1)));
   const widest = Math.max(1, ...perLayer.values());
@@ -102,7 +127,13 @@ export function WorkflowGraph({ definition }: { definition: Definition }) {
           const mid = (y1 + y2) / 2;
           return (
             <g key={i}>
-              <path d={`M${x1},${y1} C${x1},${mid} ${x2},${mid} ${x2},${y2 - 4}`} fill="none" stroke="var(--ink-3)" strokeWidth={1.5} />
+              <path
+                d={`M${x1},${y1} C${x1},${mid} ${x2},${mid} ${x2},${y2 - 4}`}
+                fill="none"
+                stroke={e.failure ? "var(--fail)" : "var(--ink-3)"}
+                strokeWidth={1.5}
+                strokeDasharray={e.failure ? "4 3" : undefined}
+              />
               <path d={`M${x2 - 4},${y2 - 8} L${x2},${y2 - 2} L${x2 + 4},${y2 - 8}`} fill="none" stroke="var(--ink-3)" strokeWidth={1.5} />
               {e.label && (
                 <text x={(x1 + x2) / 2 + 6} y={mid - 2} className="fill-[var(--ink-2)] text-[12px] font-medium">
@@ -125,6 +156,11 @@ export function WorkflowGraph({ definition }: { definition: Definition }) {
               <text x={14} y={42} className="fill-[var(--ink-3)] text-[12px]">
                 {n.detail.length > 30 ? n.detail.slice(0, 29) + "…" : n.detail}
               </text>
+              {n.badge && (
+                <text x={14} y={62} className="fill-[var(--hold)] text-[11.5px] font-medium">
+                  {n.badge}
+                </text>
+              )}
             </g>
           );
         })}

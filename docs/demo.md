@@ -1,4 +1,4 @@
-# Five-minute demo
+# Eight-minute demo
 
 Start the stack with `make up` and open http://localhost:5173. The Overview fills with two weeks of
 history over the first few minutes; you can start the demo straight away.
@@ -40,12 +40,45 @@ It fires a lead, approves it, kills the worker while the Scheduler is mid-bookin
 and waits. The run completes with exactly one booking. In the trace, the crashed attempt's spans are
 marked *interrupted*, followed by a retry.
 
-## 5. Build a workflow from a sentence (45 seconds)
-*Workflows → New workflow*, pick an example (or type your own), *Build workflow*. Each clause is tagged
-with how it was understood; anything not understood is a visible warning, never silently dropped. The
-graph shows the branches. Save it; runs in progress keep the version they started with.
+## 5. When an agent gets stuck (60 seconds)
+1. As the owner, send **Support ticket: refund on an invoice we can't find** from *Simulators*.
+2. As the admin, open *Approvals*. This one is a **question**: the support agent can't find INV-1097 and
+   asks which invoice the customer meant. Answer "It's INV-1003". The agent looks that invoice up and
+   asks for approval of the refund, which is the next request in the queue.
+3. Back on the discount from step 2, try *Edit* instead of *Approve*: set 10% and *Approve with changes*.
+   The deal gets 10%; identifiers are locked, and an edit that would need a more senior role is refused.
+4. The *History* tab shows **step failed** requests from the backfill: the support step escalated, and
+   the workflow's "if the support agent gets stuck, ask a manager" turned it into a choice of retry (with
+   a note for the agent), skip or stop.
 
-## 6. Tenant isolation (15 seconds)
+## 6. The calendar and scheduled tasks (60 seconds)
+Open *Calendar*. The week shows what the agents will do (the *Morning invoice sweep* every weekday at
+8:30, the weekly KPI report on Monday, *Month-end numbers* on the last day), the meetings they booked,
+and any request deadlines. Click a run: skip just that one, or run it now. Click an empty slot: block
+the time (agents won't book into it) or schedule a task there. Under *Schedules*, try *New scheduled
+task* → *Monthly* → "1, 15, last": the preview names the next five runs. *More options* has the rest
+(window, max runs, overlap, catch-up, random delay, ask first). On *Agents*, pick any model (Claude,
+OpenAI, Grok or an open-weight model) and its fallbacks.
+
+## 7. Make an agent and try it (60 seconds)
+*Agents → New agent*. Type "An agent called Dunning that chases overdue invoices by email and text.
+Check with me before sending anything. Never contact customers on weekends." and *Draft it*: it's built
+on Collections, keeps your rule, asks before sending, and lists what it assumed. *Create agent*, then
+*Try it* with "Chase every invoice more than 14 days overdue": the steps show what it read, what it
+*would* send and who it would have asked, and nothing was sent. Change how much it may do alone and save;
+*History* shows the change and can restore the original. In a workflow, "have the dunning agent …" now
+names it.
+
+## 8. Build a workflow from a sentence (45 seconds)
+*Workflows → New workflow*, pick an example (or type your own), *Build workflow*. Each clause is tagged
+with how it was understood; anything not understood is a visible warning, never silently dropped. Try
+"If it fails, try again once, then ask a manager. Spend at most $1 per run." The graph shows the branches
+and what happens when a step fails. Before you save, the check lists anything worth a look (another
+workflow on the same trigger, an agent that doesn't exist). *Preview* shows which path recent real events would
+take, and on a saved workflow *History* shows what changed between versions and restores any of them.
+Runs in progress keep the version they started with.
+
+## 9. Tenant isolation (15 seconds)
 Sign in as `owner@brightsmile.test`: a dental practice with its own agents, workflows and history, and no
 way to see Northwind's. Isolation is enforced by Postgres row-level security, not by filters in code.
 

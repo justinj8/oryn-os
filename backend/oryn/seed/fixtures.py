@@ -22,11 +22,14 @@ from oryn.models import (
     SbContact,
     SbDocument,
     SbInvoice,
+    Schedule,
     Tenant,
     User,
     Workflow,
     WorkflowVersion,
 )
+from oryn.services.agents import record_version
+from oryn.services.schedules import ensure_default_schedule
 
 DEMO_PASSWORD = "oryn-demo"  # local demo only; documented in the README
 
@@ -89,6 +92,14 @@ AGENTS = {
     ],
 }
 
+DESCRIPTIONS = {
+    AgentRole.sales: "Qualifies new leads and turns them into deals.",
+    AgentRole.scheduler: "Books, moves and confirms appointments.",
+    AgentRole.support: "Answers customer questions from the knowledge base.",
+    AgentRole.ops: "Chases overdue invoices and keeps billing tidy.",
+    AgentRole.reporting: "Sends summaries of how the business is doing.",
+}
+
 WORKFLOW_TEXT = {
     "northwind": EXAMPLES[:4],
     "brightsmile": [
@@ -138,6 +149,33 @@ CONTACTS = [
 ]
 
 
+# Custom scheduled agent tasks (no workflow needed): (name, agent role, goal, cadence)
+SCHEDULED_TASKS = {
+    "northwind": [
+        (
+            "Morning invoice sweep",
+            "ops",
+            "Check for overdue invoices and text each customer a friendly payment reminder.",
+            {"kind": "daily", "times": ["08:30"], "weekdays": [0, 1, 2, 3, 4]},
+        ),
+        (
+            "Month-end numbers",
+            "reporting",
+            "Email the owner a summary of this month's bookings, refunds and revenue.",
+            {"kind": "monthly", "times": ["17:00"], "days_of_month": [-1]},
+        ),
+    ],
+    "brightsmile": [
+        (
+            "Tomorrow's reminders",
+            "scheduler",
+            "Text every patient booked for tomorrow a reminder with their appointment time.",
+            {"kind": "daily", "times": ["16:00"], "weekdays": [0, 1, 2, 3]},
+        ),
+    ],
+}
+
+
 @dataclass
 class SeedSummary:
     tenants: list[Tenant] = field(default_factory=list)
@@ -165,12 +203,15 @@ async def _seed_tenant(s, slug: str, name: str, settings: dict) -> tuple[Tenant,
         s.add(Membership(tenant_id=t.id, user_id=u.id, role=role))
     for kind in ConnectorKind:
         s.add(Connector(tenant_id=t.id, kind=kind, provider="sandbox", name=f"{name} {kind.value}", settings={}))
+    seeded: list[Agent] = []
     for agent_name, agent_role, tools, channels, prompt in AGENTS[slug]:
-        s.add(
+        seeded.append(
             Agent(
                 tenant_id=t.id,
                 name=agent_name,
+                key=agent_role.value,
                 role=agent_role,
+                description=DESCRIPTIONS[agent_role],
                 allowed_tools=tools,
                 channels=channels,
                 system_prompt=prompt,
@@ -178,6 +219,10 @@ async def _seed_tenant(s, slug: str, name: str, settings: dict) -> tuple[Tenant,
                 model="claude-opus-5-5",
             )
         )
+    s.add_all(seeded)
+    await s.flush()
+    for agent in seeded:
+        await record_version(s, agent, None, "Set up with the workspace")
     for title, body in DOCS[slug]:
         s.add(SbDocument(tenant_id=t.id, title=title, body=body))
     today = datetime.now(UTC).date()
@@ -216,6 +261,30 @@ async def _seed_tenant(s, slug: str, name: str, settings: dict) -> tuple[Tenant,
         s.add(v)
         await s.flush()
         wf.current_version_id = v.id
+        await ensure_default_schedule(s, t.id, wf)  # 'Every Monday …' gets a task that runs it
+    for task_name, task_role, goal, cadence in SCHEDULED_TASKS.get(slug, []):
+        s.add(
+            Schedule(
+                tenant_id=t.id,
+                name=task_name,
+                target="agent_task",
+                agent_role=task_role,
+                goal=goal,
+                payload={},
+                cadence=cadence,
+                timezone=settings.get("timezone", "UTC"),
+                skip_occurrences=[],
+                run_count=0,
+                generation=1,
+                enabled=True,
+                overlap="skip",
+                catch_up=False,
+                jitter_seconds=0,
+                require_approval=False,
+                approval_role=Role.operator,
+                on_failure={"then": "ask", "retries": 0, "goto": None, "ask_role": Role.operator.value},
+            )
+        )
     return t, True
 
 

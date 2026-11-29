@@ -33,6 +33,13 @@ export const PRESETS: Preset[] = [
     payload: () => ({ name: "Ann Lee", email: "ann.lee@example.com", subject: "Refund", body: "Please refund $750 on INV-1001" }),
   },
   {
+    id: "ticket-unknown-invoice",
+    label: "Support ticket: refund on an invoice we can't find",
+    hint: "Support can't find INV-1097, so it asks the team which invoice they meant, then carries on.",
+    type: "ticket.created",
+    payload: () => ({ name: "Marcus Johnson", email: "marcus.j@example.com", subject: "Refund", body: "Please refund $180 on INV-1097" }),
+  },
+  {
     id: "invoices-overdue",
     label: "Overdue invoices",
     hint: "The ops agent texts payment reminders.",

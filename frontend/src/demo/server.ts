@@ -7,6 +7,8 @@
  * agent steps a recorded run took, stops for approval, and finishes once someone decides.
  */
 import type { S } from "@/api/client";
+import { agentRequest, DemoAgentError, withKeys, type DemoWorkflow } from "./agents";
+import { allSchedules, calendar, DEMO_MODELS, DemoScheduleError, preview, scheduleGet, scheduleWrite } from "./scheduling";
 import raw from "./snapshot.json";
 
 type Run = S["RunOut"];
@@ -33,6 +35,13 @@ export class DemoError extends Error {
   }
 }
 
+// The sandbox endpoints are paginated ({ items, total }); older recordings stored a bare list.
+function sandboxItems<T = never>(value: unknown): T[] {
+  if (Array.isArray(value)) return value as T[];
+  if (value && typeof value === "object" && Array.isArray((value as { items?: unknown }).items)) return (value as { items: T[] }).items;
+  return [];
+}
+
 // ---- time shift: make the recording look like it happened just now --------------------------------
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
@@ -56,6 +65,16 @@ const snap = raw as unknown as Snapshot;
 const offset = Date.now() - new Date(snap.capturedAt).getTime();
 const data: Snapshot = shifted(snap, offset, Math.round(offset / 86_400_000));
 
+// Bookings move by whole days, not by the exact offset, so a 10:00 meeting stays at 10:00 on the
+// calendar instead of drifting into the night with the hour the demo happens to be opened.
+type Booking = { id: string; title: string; starts_at: string; ends_at: string; status: string };
+const wholeDays = Math.round(offset / 86_400_000) * 86_400_000;
+const bookings: Booking[] = sandboxItems<Booking>(snap.get["/api/sandbox/calendar"]).map((b) => ({
+  ...b,
+  starts_at: new Date(new Date(b.starts_at).getTime() + wholeDays).toISOString(),
+  ends_at: new Date(new Date(b.ends_at).getTime() + wholeDays).toISOString(),
+}));
+
 // ---- the in-memory world --------------------------------------------------------------------------
 
 type Entry = { summary: Run; detail: Detail; spans: Span[] };
@@ -63,6 +82,7 @@ const runs = new Map<string, Entry>(Object.entries(data.runs));
 let approvals: Approval[] = (data.get["/api/approvals"] as Approval[]) ?? [];
 const lists: Record<string, unknown[]> = {};
 for (const k of ["/api/agents", "/api/workflows", "/api/connectors", "/api/members", "/api/api-keys", "/api/memories"]) lists[k] = [...((data.get[k] as unknown[]) ?? [])];
+lists["/api/agents"] = withKeys(lists["/api/agents"] as S["AgentOut"][], new Date(Date.now() - 20 * 86_400_000).toISOString());
 let traffic = { enabled: false, rate_per_min: 4 };
 
 const ROLES = ["viewer", "operator", "admin", "owner"] as const;
@@ -364,6 +384,41 @@ const ACCOUNTS: Record<string, Role> = {
   "viewer@northwind.test": "viewer",
 };
 
+type Definitionish = { trigger?: { event?: string }; steps?: { id: string; type: string; role?: string; branches?: { id: string; role?: string }[] }[] };
+
+/** The same per-kind rules as the real API (services/approvals.py), so the demo behaves the same. */
+function demoDecision(a: Approval, b: Record<string, unknown>): { approved: boolean; response: Record<string, unknown> | null } {
+  const kind = a.kind ?? (a.action_tool ? "action" : "gate");
+  if (kind === "question") {
+    const answer = String(b.answer ?? "").trim();
+    if (b.approved && !answer) throw new DemoError(422, "an answer is required (or dismiss the question)");
+    return { approved: !!b.approved, response: b.approved ? { answer } : null };
+  }
+  if (kind === "failure") {
+    if (!(a.options ?? []).includes(String(b.choice))) throw new DemoError(422, `choose one of: ${(a.options ?? []).join(", ")}`);
+    return { approved: b.choice !== "stop", response: { choice: b.choice } };
+  }
+  if (kind === "action" && b.edited_args) {
+    if (!b.approved) throw new DemoError(422, "edits only apply when approving; reject without edited_args");
+    return { approved: true, response: { edited_args: b.edited_args } };
+  }
+  return { approved: !!b.approved, response: null };
+}
+
+function demoCheck(d: Definitionish | undefined, workflowId?: string) {
+  if (!d?.trigger?.event || !Array.isArray(d.steps)) return { errors: ["trigger: Field required"], findings: [] };
+  const agents = (lists["/api/agents"] as S["AgentOut"][]).filter((x) => x.enabled).map((x) => x.key);
+  const findings: S["Finding"][] = [];
+  for (const step of d.steps.flatMap((x) => (x.type === "parallel" ? (x.branches ?? []) : x.type === "agent" ? [x] : []))) {
+    if (step.role && !agents.includes(step.role))
+      findings.push({ level: "warning", step_id: step.id, message: `There's no enabled ${step.role} agent, so step '${step.id}' will fail.` });
+  }
+  for (const w of lists["/api/workflows"] as S["WorkflowOut"][])
+    if (w.trigger_event === d.trigger.event && w.enabled && w.id !== workflowId)
+      findings.push({ level: "info", step_id: null, message: `'${w.name}' also starts on ${d.trigger.event}; both will run for every event.` });
+  return { errors: [], findings };
+}
+
 function need(role: Role) {
   if (!session || rank(session.role) < rank(role)) throw new DemoError(403, `this needs the ${role} role or higher`);
 }
@@ -390,6 +445,39 @@ export async function demoRequest(method: string, path: string, query: Query = {
     } catch {
       session = { email: "owner@northwind.test", role: "owner", userId: data.user.id };
     }
+  }
+
+  // Scheduled tasks, the calendar and models (not in the recording; kept in memory, see scheduling.ts)
+  const workflows = lists["/api/workflows"] as S["WorkflowOut"][];
+  try {
+    if (method === "GET" && path === "/api/models") return DEMO_MODELS;
+    if (method === "GET" && path === "/api/calendar")
+      return calendar(query, { workflows, approvals, bookings });
+    if (method === "GET" && path.startsWith("/api/schedules")) {
+      const got = scheduleGet(path, workflows);
+      if (got !== undefined) return got;
+    }
+    if (method === "POST" && path === "/api/schedules/preview") return preview(b);
+    if (path.startsWith("/api/agents")) {
+      const done = agentRequest(method, path, b, {
+        agents: () => lists["/api/agents"] as S["AgentOut"][],
+        setAgents: (a) => (lists["/api/agents"] = a),
+        workflows: workflows.map((w) => ({ ...w, definition: (data.get[`/api/workflows/${w.id}`] as DemoWorkflow | undefined)?.definition })),
+        schedules: allSchedules(workflows),
+        runs: [...runs.values()],
+        user: session.role === "owner" ? data.user.name : `${session.role.charAt(0).toUpperCase()}${session.role.slice(1)} (demo)`,
+        need,
+      });
+      if (done !== undefined) return done;
+    }
+    if (path.startsWith("/api/schedules") || path.startsWith("/api/calendar/blocks")) {
+      if (method !== "GET") need(path === "/api/schedules" || method === "PATCH" || (method === "DELETE" && path.startsWith("/api/schedules")) ? "admin" : "operator");
+      const done = scheduleWrite(method, path, b, workflows);
+      if (done !== undefined || method === "DELETE") return done;
+    }
+  } catch (e) {
+    if (e instanceof DemoScheduleError || e instanceof DemoAgentError) throw new DemoError(e.status, e.message);
+    throw e;
   }
 
   if (method === "GET") {
@@ -442,13 +530,14 @@ export async function demoRequest(method: string, path: string, query: Query = {
       if (!a) throw new DemoError(404, "approval not found");
       if (rank(session.role) < rank(a.min_role)) throw new DemoError(403, `this approval requires role ${a.min_role} or higher`);
       if (a.status !== "pending") throw new DemoError(409, `already ${a.status}`);
-      Object.assign(a, { status: b.approved ? "approved" : "rejected", decided_at: now(), decided_by: session.userId, comment: (b.comment as string) ?? null });
+      const { approved, response } = demoDecision(a, b);
+      Object.assign(a, { status: approved ? "approved" : "rejected", decided_at: now(), decided_by: session.userId, comment: (b.comment as string) ?? null, response });
       emit("approval.decided", a.run_id);
       const e = runs.get(a.run_id);
       const resume = resumeAfter.get(a.id);
       resumeAfter.delete(a.id);
-      if (resume) resume(!!b.approved);
-      else if (e && e.detail.status === "waiting_approval") continueRecorded(e, !!b.approved);
+      if (resume) resume(approved);
+      else if (e && e.detail.status === "waiting_approval") continueRecorded(e, approved);
       if (e) sync(e);
       return a;
     }
@@ -481,6 +570,14 @@ export async function demoRequest(method: string, path: string, query: Query = {
       }
       return { status: "cancel_requested" };
     }
+    if (path === "/api/workflows/check") return demoCheck(b.definition as Definitionish, b.workflow_id as string | undefined);
+    if (path === "/api/workflows/preview")
+      return {
+        sampled: 0,
+        skipped_by_filter: 0,
+        paths: [],
+        message: "Previews read your workspace's recent events, which the hosted demo doesn't keep. Run Oryn OS locally to try it.",
+      };
     if (path === "/api/workflows/draft") {
       const hit = data.drafts[String(b.text ?? "")];
       if (hit) return hit;

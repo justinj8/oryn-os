@@ -10,17 +10,19 @@ events.
 | Component | Responsibility | Where |
 |---|---|---|
 | API | Auth (JWT, API keys), tenant context, RBAC, event ingest, channel webhooks, approvals, metrics, SSE | `backend/oryn/api/` |
-| Run workflow | Interprets a pinned workflow definition: agent steps, conditions, approval gates, waits, notifications, parallel steps; handoffs; compensation | `backend/oryn/orchestration/run_workflow.py` |
+| Run workflow | Interprets a pinned workflow definition: agent steps, conditions, approval gates, waits, notifications, parallel steps; handoffs; per-step failure policies; run-wide limits; compensation | `backend/oryn/orchestration/run_workflow.py` |
 | Conversation workflow | One long-lived workflow per customer conversation; each message is a Temporal Update that returns the reply | `backend/oryn/orchestration/conversation_workflow.py` |
+| Schedule workflow | One per scheduled task: plans the next run in an activity, sleeps, starts the run as an abandoned child; stops when its generation is stale | `backend/oryn/orchestration/schedule_workflow.py`, `backend/oryn/services/schedules.py` |
 | MCP action workflow | A side-effecting tool call from an external MCP client, held for approval | `backend/oryn/orchestration/mcp_action_workflow.py` |
 | Activities | Every side effect: agent steps, approvals, idempotent action execution, notifications, outcomes, compensation | `backend/oryn/orchestration/activities.py` |
-| Agent loop | LangGraph state machine (think → act) with approval interception, handoffs, memory, budget and iteration caps | `backend/oryn/agents/graph.py`, `backend/oryn/agents/runner.py` |
-| LLM providers | Claude (Anthropic SDK) and the offline Replay provider, same interface | `backend/oryn/llm/` |
+| Agent loop | LangGraph state machine (think → act) with approval interception, questions for a person, repeat detection, handoffs, memory, and budget and iteration caps that pause rather than end | `backend/oryn/agents/graph.py`, `backend/oryn/agents/runner.py` |
+| LLM providers | A model catalog; Claude (Anthropic SDK), OpenAI / xAI / open-weight models (one OpenAI-compatible adapter) and the offline Replay provider behind one interface, routed per model | `backend/oryn/llm/` |
+| Scheduling | A pure cadence engine (interval, daily, weekly, monthly, once, cron; time zones and DST) shared by the scheduler and the calendar | `backend/oryn/scheduling/cadence.py` |
 | Tool registry | Typed tools with risk level, side-effect flag and money fields | `backend/oryn/tools/` |
-| Policies | Approval policy and escalation ladder (pure functions) | `backend/oryn/policies/` |
+| Policies | Approval policy, escalation ladder and approve-with-edits rules (pure functions) | `backend/oryn/policies/` |
 | Connectors | CRM, Calendar, Billing, Messaging, Database, Docs interfaces; sandbox, Twilio, SMTP implementations | `backend/oryn/connectors/` |
 | Workflow DSL | Validated JSON definition and a safe condition language | `backend/oryn/workflows/` |
-| Builder | Natural language → workflow definition | `backend/oryn/builder/` |
+| Builder | Natural language → workflow definition; check before saving, path preview over recent events, version diff | `backend/oryn/builder/` |
 | Observability | Span recorder, Redis event bus, SSE endpoint | `backend/oryn/observability/`, `backend/oryn/api/routes/events.py` |
 
 ## Data model
@@ -28,7 +30,7 @@ events.
 Global tables: `tenants`, `users`. Everything else carries `tenant_id` and an RLS policy:
 `memberships`, `api_keys`, `audit_log`, `connectors`, `agents`, `workflows`, `workflow_versions`
 (immutable; runs pin a version), `events` (unique per idempotency key), `runs`, `spans` (the execution
-trace), `approvals`, `agent_threads` (an agent step's conversation, so it can resume after approval),
+trace), `approvals` (typed human requests: action, gate, question, failure, budget), `agent_threads` (an agent step's conversation, so it can resume after approval),
 `memories` (pgvector), `outcomes` (business impact), `conversations`, and the sandbox world
 (`sb_contacts`, `sb_deals`, `sb_calendar_events`, `sb_messages`, `sb_invoices`, `sb_tickets`,
 `sb_documents`, `sb_action_log` for idempotency).
@@ -49,12 +51,59 @@ conversation. Transient tool errors fail the step, and Temporal retries it from 
 permanent errors go back to the model as tool results. Spans are written on a separate connection pool
 in their own short transactions, so the trace survives even when the step rolls back.
 
+### Making and trying agents
+Each agent has a `key` (what workflows, schedules and hand-offs name) and a `role`, which now means what
+it's built on: its starting tools and which Replay script plays it offline. The five built-ins have
+`key == role`. The runner looks agents up by key and tells each one its enabled teammates; a hand-off
+to anyone else goes back to the model as a tool error. `POST /api/agents/draft` turns a description into
+a reviewable draft (keyword rules over templates offline, a model when live). Every settings change
+that changes something is a row in `agent_versions`. `POST /api/agents/{id}/practice` starts an
+`OrynRunWorkflow` with one agent step and `practice=True`: reads run for real, side-effecting tools return
+simulated results, would-be approvals and questions become decision spans, and the run (`kind =
+"practice"`) is left out of metrics. See [ADR 0007](adr/0007-agent-keys-and-practice-runs.md).
+
 ### Approval
 When the loop proposes a side-effecting tool, `evaluate_approval` decides. If a human is needed, the step
 ends with a `PendingAction`. The workflow calls `run_approval_loop`, which records the approval and waits
 on a condition with a timeout. A human decision arrives as a signal, after the API has atomically flipped
 the row from `pending`. Timeouts escalate up the role ladder, then auto-reject. Approved actions run in
 `execute_action` with the step's idempotency key; the agent then resumes with the outcome.
+
+### When an agent can't finish: the operator loop
+Every moment that needs a person is a typed request in the same queue (see
+[ADR 0005](adr/0005-ask-dont-die.md)), decided through `services/approvals.py`, which accepts only the
+fields that fit the kind:
+
+| Kind | Raised by | A person can | If nobody answers |
+|---|---|---|---|
+| `action` | a side-effecting tool over policy | approve (optionally **with edits**), reject | rejected |
+| `gate` | an `approval` step | approve, reject | rejected; the run stops |
+| `question` | `control.ask_human` | answer (suggested answers offered), dismiss | the agent continues on its own judgment |
+| `failure` | a step whose `on_failure` is `ask` | retry with a note, skip, stop | stopped |
+| `budget` | a per-step cap, or `policies.limits.max_cost_usd` | allow more, stop | stopped |
+
+Edits keep the same record (identifiers are locked, nothing can be added), must pass the tool's schema,
+and are re-checked against the approval policy for the editor's role. Retried steps run in a fresh thread
+(`step#2`) whose first message lists what earlier attempts already did.
+
+### Building a workflow
+The builder compiles a description (offline grammar, or Claude), then `POST /api/workflows/check` reports
+blocking errors and findings that are valid but probably unintended: a step nothing leads to, an agent
+that doesn't exist or is turned off, an approval nobody in the workspace can give, a second workflow on the same
+trigger, a cost limit below what recent runs cost. `POST /api/workflows/preview` walks the definition over
+recent real events and the facts their runs recorded, without starting anything. Versions are immutable;
+`/diff` compares any two and `/rollback` makes an old one current again as a new version.
+
+### Scheduled tasks and the calendar
+A task is a `schedules` row: a target (a workflow with a trigger payload, or an agent with a goal), a
+cadence and its options. Saving it starts `OrynScheduleWorkflow` (id `schedule:<tenant>:<task>`), which
+loops: `plan_schedule` (activity) works out the next occurrence after skips, window, max runs and jitter;
+the workflow sleeps until then; `prepare_scheduled_run` (activity) creates the run row (and event)
+idempotently per occurrence, honouring overlap, catch-up and "ask a person first" (a gate step in front
+of the run); the workflow starts the run as a child with `ABANDON`. Every edit bumps `generation` and
+restarts the scheduler, so an old timer can't fire. The worker re-starts missing schedulers on boot.
+`GET /api/calendar` merges the same occurrences with past scheduled runs, bookings and blocks, runs
+whose wait step is sleeping (`runs.wake_at`) and pending request deadlines.
 
 ### Conversation turn
 The chat API or a Twilio webhook calls `send_message`, which starts the conversation workflow if needed
@@ -71,8 +120,11 @@ follow-up is delivered over the channel when the decision comes in.
 | Permanent connector error | Shown to the model as a tool result; repeated failures escalate to a human |
 | Approved action fails permanently | Run fails, executed actions are compensated (bookings cancelled) |
 | Worker crash | Temporal replays the workflow on another worker; side effects are idempotent; `scripts/chaos.sh` demonstrates it |
-| Agent loops or overspends | 8-iteration cap, per-agent token and dollar budget, handoff depth limit of 3; the run escalates |
-| Nobody answers an approval | Escalates operator → admin → owner with doubling timeouts, then auto-rejects |
+| Agent repeats itself | The 3rd identical call isn't executed and the agent is told to change course; the 5th ends the step as stuck, and the step's failure policy decides |
+| Agent overspends | 8-iteration cap and per-agent token and dollar budget pause the step; a person allows more (same thread continues) or stops it. `policies.limits` caps the run's spend and agent steps; handoff depth is limited to 3 |
+| A step fails or escalates | Its `on_failure` policy: automatic retries (fresh thread, told what was already done), then stop, skip, jump to a fallback step, or ask a person to retry (with a note), skip or stop |
+| A parallel branch stops the run | The other branches are cancelled and their pending requests marked cancelled |
+| Nobody answers a request | Escalates operator → admin → owner with doubling timeouts, then takes the safe default: reject the action, continue without an answer, or stop |
 
 ## Security
 

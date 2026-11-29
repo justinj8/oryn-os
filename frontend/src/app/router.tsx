@@ -11,11 +11,14 @@ const Overview = lazy(() => import("@/pages/Overview"));
 const Runs = lazy(() => import("@/pages/Runs"));
 const Approvals = lazy(() => import("@/pages/Approvals"));
 const Agents = lazy(() => import("@/pages/Agents"));
+const AgentNew = lazy(() => import("@/pages/AgentNew"));
 const Workflows = lazy(() => import("@/pages/Workflows"));
 const WorkflowBuilder = lazy(() => import("@/pages/WorkflowBuilder"));
 const Connectors = lazy(() => import("@/pages/Connectors"));
 const Simulators = lazy(() => import("@/pages/Simulators"));
 const Settings = lazy(() => import("@/pages/Settings"));
+const Calendar = lazy(() => import("@/pages/Calendar"));
+const Schedules = lazy(() => import("@/pages/Schedules"));
 
 /** Signed-out visitors see the landing page at "/" and are sent to sign in everywhere else. */
 function Root() {
@@ -58,7 +61,13 @@ export const router = createBrowserRouter([
       { path: "runs/:runId", element: page(<Runs />) },
       { path: "approvals", element: page(<Approvals />) },
       { path: "approvals/:approvalId", element: page(<Approvals />) },
+      { path: "calendar", element: page(<Calendar />) },
+      { path: "schedules", element: page(<Schedules />) },
+      { path: "schedules/new", element: page(<Schedules />) },
+      { path: "schedules/:scheduleId", element: page(<Schedules />) },
       { path: "agents", element: page(<Agents />) },
+      { path: "agents/new", element: page(<AgentNew />) },
+      { path: "agents/:agentId", element: page(<Agents />) },
       { path: "workflows", element: page(<Workflows />) },
       { path: "workflows/new", element: page(<WorkflowBuilder />) },
       { path: "workflows/:workflowId", element: page(<WorkflowBuilder />) },

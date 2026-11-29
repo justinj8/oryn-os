@@ -26,8 +26,20 @@ class Settings(BaseSettings):
     # Fernet key for connector secrets; dev default is a fixed, documented, non-secret key.
     fernet_key: SecretStr = SecretStr("b3J5bi1kZXYtb25seS1mZXJuZXQta2V5LTMyYnl0ZXM=")
 
-    llm_provider: Literal["replay", "anthropic"] = "replay"
+    # replay: every model runs on the offline Replay model. auto: each model goes to its provider
+    # ("anthropic" is the older name for auto). See oryn/llm/catalog.py for the models.
+    llm_provider: Literal["replay", "anthropic", "auto"] = "replay"
     anthropic_api_key: SecretStr | None = None
+    openai_api_key: SecretStr | None = None
+    openai_base_url: str = "https://api.openai.com/v1"
+    xai_api_key: SecretStr | None = None
+    xai_base_url: str = "https://api.x.ai/v1"
+    # Any OpenAI-compatible server for open-weight models: Ollama (http://localhost:11434/v1), vLLM, OpenRouter…
+    open_models_base_url: str | None = None
+    open_models_api_key: SecretStr | None = None
+    open_model_aliases: dict[str, str] = {}  # JSON, e.g. {"open/gpt-oss-20b": "gpt-oss:20b"}
+    # A model whose provider has no key: run it on the Replay model (labelled simulated), or fail clearly.
+    llm_unconfigured: Literal["replay", "fail"] = "replay"
     default_model: str = "claude-opus-5-5"
 
     twilio_account_sid: str | None = None
@@ -42,10 +54,23 @@ class Settings(BaseSettings):
 
     public_base_url: str = "http://localhost:8800"
 
+    def provider_configured(self, provider: str) -> bool:
+        return bool(
+            {
+                "anthropic": self.anthropic_api_key,
+                "openai": self.openai_api_key,
+                "xai": self.xai_api_key,
+                "open": self.open_models_base_url,
+            }.get(provider)
+        )
+
     @property
-    def effective_llm_provider(self) -> Literal["replay", "anthropic"]:
-        if self.llm_provider == "anthropic" and self.anthropic_api_key:
-            return "anthropic"
+    def effective_llm_provider(self) -> Literal["replay", "live"]:
+        """live when real providers are switched on and at least one is configured."""
+        if self.llm_provider != "replay" and any(
+            self.provider_configured(p) for p in ("anthropic", "openai", "xai", "open")
+        ):
+            return "live"
         return "replay"
 
 

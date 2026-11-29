@@ -13,6 +13,7 @@ const TYPES = [
   "approval.decided",
   "message.sent",
   "event.received",
+  "schedule.fired",
 ] as const;
 
 /** Subscribes to the tenant's live event stream (SSE) and keeps cached queries fresh. Returns whether the stream is connected. */
@@ -45,6 +46,10 @@ export function useLiveEvents({
         qc.invalidateQueries({ queryKey: ["activity"] });
       }
       if (ev.type === "message.sent") qc.invalidateQueries({ queryKey: ["sandbox"] });
+      if (ev.type === "schedule.fired" || ev.type.startsWith("run.") || ev.type.startsWith("approval.")) {
+        qc.invalidateQueries({ queryKey: ["calendar"] });
+        if (ev.type === "schedule.fired") qc.invalidateQueries({ queryKey: ["schedules"] });
+      }
       handler.current?.(ev);
     };
     if (DEMO) {

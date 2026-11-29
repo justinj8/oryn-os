@@ -19,7 +19,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from oryn.core.tenancy import Role
 from oryn.models.base import Base, TenantScoped, str_enum
-from oryn.models.enums import ApprovalStatus, OutcomeType, RunStatus, SpanKind
+from oryn.models.enums import ApprovalStatus, OutcomeType, RequestKind, RunStatus, SpanKind
 
 
 class Workflow(Base, TenantScoped):
@@ -37,6 +37,41 @@ class WorkflowVersion(Base, TenantScoped):
     version: Mapped[int] = mapped_column(Integer)
     definition: Mapped[dict[str, Any]]
     source_text: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+
+
+class Schedule(Base, TenantScoped):
+    """A task that runs on a cadence: a workflow (with a trigger payload) or a one-off agent goal.
+
+    Every behaviour is an option with a safe default; ``generation`` changes on every edit so the
+    durable scheduler workflow for an older version of the task stops instead of firing stale."""
+
+    __tablename__ = "schedules"
+    name: Mapped[str] = mapped_column(String(200))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    target: Mapped[str] = mapped_column(String(16), default="workflow")  # workflow | agent_task
+    workflow_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("workflows.id", ondelete="CASCADE"), index=True)
+    payload: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    agent_role: Mapped[str | None] = mapped_column(String(32))
+    goal: Mapped[str | None] = mapped_column(Text)
+    model: Mapped[str | None] = mapped_column(String(64))
+    on_failure: Mapped[dict[str, Any] | None]
+    cadence: Mapped[dict[str, Any]]
+    timezone: Mapped[str] = mapped_column(String(64), default="UTC")
+    starts_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    max_runs: Mapped[int | None] = mapped_column(Integer)
+    overlap: Mapped[str] = mapped_column(String(16), default="skip")  # skip | allow
+    catch_up: Mapped[bool] = mapped_column(Boolean, default=True)
+    jitter_seconds: Mapped[int] = mapped_column(Integer, default=0)
+    require_approval: Mapped[bool] = mapped_column(Boolean, default=False)
+    approval_role: Mapped[Role] = mapped_column(str_enum(Role), default=Role.operator)
+    skip_occurrences: Mapped[list[Any]] = mapped_column(default=list)  # ISO UTC instants to skip
+    run_count: Mapped[int] = mapped_column(Integer, default=0)
+    last_fired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_run_id: Mapped[uuid.UUID | None]
+    last_outcome: Mapped[str | None] = mapped_column(String(32))  # started | skipped_overlap | …
+    generation: Mapped[int] = mapped_column(Integer, default=1)
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
 
 
@@ -71,6 +106,8 @@ class Run(Base, TenantScoped):
     outcome_summary: Mapped[str | None] = mapped_column(Text)
     error: Mapped[str | None] = mapped_column(Text)
     blackboard: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    schedule_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("schedules.id", ondelete="SET NULL"), index=True)
+    wake_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # set while a wait step sleeps
 
 
 class Span(Base, TenantScoped):
@@ -97,6 +134,13 @@ class Approval(Base, TenantScoped):
     __table_args__ = (UniqueConstraint("tenant_id", "idempotency_key"),)
     run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), index=True)
     step_id: Mapped[str] = mapped_column(String(100))
+    kind: Mapped[RequestKind] = mapped_column(
+        str_enum(RequestKind), default=RequestKind.action, server_default="action"
+    )
+    # Choices offered to the person: retry/skip/stop for failures, suggested answers for questions.
+    options: Mapped[list[Any]] = mapped_column(default=list, server_default="[]")
+    # What the person decided beyond yes/no: an answer, a choice, or edited action arguments.
+    response: Mapped[dict[str, Any] | None]
     action_tool: Mapped[str | None] = mapped_column(String(64))
     action_args: Mapped[dict[str, Any]] = mapped_column(default=dict)
     description: Mapped[str] = mapped_column(Text, default="")

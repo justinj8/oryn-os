@@ -17,7 +17,7 @@ from temporalio.exceptions import ActivityError
 
 with workflow.unsafe.imports_passed_through():
     from oryn.agents.state import ActionOutcome, AgentStepInput, AgentStepOutput
-    from oryn.models import AgentRole, MemoryScope, RunStatus
+    from oryn.models import AgentKey, MemoryScope, RequestKind, RunStatus
     from oryn.orchestration.activities import OrynActivities
     from oryn.orchestration.approval_loop import ApprovalLoopCtx, run_approval_loop
     from oryn.orchestration.models import (
@@ -48,6 +48,7 @@ MAX_TURNS_PER_RUN = 50
 SEGMENT_TURNS = 15
 RECAP_EXCHANGES = 6
 HOLD_MESSAGE = "Thanks — I've asked a manager to approve that, and I'll follow up here as soon as they do."
+HOLD_QUESTION = "Good question — let me check that with the team. I'll follow up here as soon as I know."
 
 
 class ConversationInput(BaseModel):
@@ -55,7 +56,7 @@ class ConversationInput(BaseModel):
     conversation_id: uuid.UUID
     run_id: uuid.UUID
     channel: Literal["chat", "sms", "voice", "email", "api"]
-    agent_role: AgentRole
+    agent_role: AgentKey
     contact: dict[str, Any] = {}
     address: str | None = None  # where follow-ups go (phone / email)
     blackboard: dict[str, Any] = {}
@@ -113,7 +114,7 @@ class ConversationWorkflow:
     @workflow.query
     def state(self) -> dict[str, Any]:
         return {
-            "role": self.role.value,
+            "role": self.role,
             "turns": self.turns,
             "pending_approval_ids": [str(a) for a in self.pending_approvals],
             "blackboard": self.blackboard,
@@ -170,7 +171,7 @@ class ConversationWorkflow:
         )
 
     def _thread_key(self) -> str:
-        return f"conv-{self.role.value}" if self.segment == 0 else f"conv-{self.role.value}-{self.segment}"
+        return f"conv-{self.role}" if self.segment == 0 else f"conv-{self.role}-{self.segment}"
 
     def _goal(self) -> str:
         assert self.inp
@@ -236,7 +237,8 @@ class ConversationWorkflow:
             task = asyncio.create_task(self._await_approval(out, requested))
             self.background.append(task)
             await workflow.wait_condition(lambda: "id" in requested or task.done())
-            return AgentReply(text=HOLD_MESSAGE, status="pending_approval", approval_id=requested.get("id"))
+            hold = HOLD_QUESTION if out.pending_action.kind == "question" else HOLD_MESSAGE
+            return AgentReply(text=hold, status="pending_approval", approval_id=requested.get("id"))
         # Escalated or failed: hand the conversation to a person, visibly (run status, conversation
         # status, a decision span and a live event), not just a promise to the customer.
         assert self.inp
@@ -244,7 +246,7 @@ class ConversationWorkflow:
             OrynActivities.flag_for_human,
             FlagForHumanInput(**self._base, conversation_id=self.inp.conversation_id, reason=out.summary),
         )
-        if out.status == "escalated":
+        if out.status in ("escalated", "over_budget"):
             return AgentReply(
                 text="Let me connect you with someone from our team — they'll reply here shortly.", status="escalated"
             )
@@ -275,19 +277,31 @@ class ConversationWorkflow:
             remove_pending=self._remove_pending,
             cancelled=lambda: self.closed,
         )
+        question = p.kind == "question"
         result = await run_approval_loop(
             ctx,
             step_id=self._thread_key(),
             tool=p.tool,
             args=p.args,
             idempotency_key=p.idempotency_key,
-            description=_describe(p.tool, p.args),
+            description=(p.question or "The agent has a question") if question else _describe(p.tool, p.args),
             reasons=p.requirement.reasons,
             min_role=p.requirement.min_role,
             agent_id=p.agent_id,
+            kind=RequestKind.question if question else RequestKind.action,
+            options=p.options,
         )
         async with self.lock:
-            if result.approved:
+            if question:
+                outcome = ActionOutcome(
+                    kind="question",
+                    approved=result.approved,
+                    answer=(result.response or {}).get("answer"),
+                    comment=result.comment,
+                    tool_call_id=p.tool_call_id,
+                )
+            elif result.approved:
+                applied = (result.response or {}).get("edited_args") or p.args
                 try:
                     res = await workflow.execute_activity_method(
                         OrynActivities.execute_action,
@@ -295,13 +309,19 @@ class ConversationWorkflow:
                             **self._base,
                             agent_id=p.agent_id,
                             tool=p.tool,
-                            args=p.args,
+                            args=applied,
                             idempotency_key=p.idempotency_key,
                         ),
                         start_to_close_timeout=ACTION_START_TO_CLOSE,
                         retry_policy=ACTION_RETRY,
                     )
-                    outcome = ActionOutcome(approved=True, result=res, tool_call_id=p.tool_call_id)
+                    outcome = ActionOutcome(
+                        approved=True,
+                        result=res,
+                        tool_call_id=p.tool_call_id,
+                        original_args=p.args,
+                        applied_args=applied,
+                    )
                 except ActivityError as e:
                     outcome = ActionOutcome(
                         approved=True, result={"error": str(e.cause or e)}, tool_call_id=p.tool_call_id
@@ -317,7 +337,7 @@ class ConversationWorkflow:
         self.last_activity = workflow.now()
         await self._quick(
             OrynActivities.mark_run,
-            MarkRunInput(**self._base, status=RunStatus.running, current_step=self.role.value, reopen=True),
+            MarkRunInput(**self._base, status=RunStatus.running, current_step=self.role, reopen=True),
         )
         while not self.closed:
             try:
@@ -380,5 +400,6 @@ def _describe(tool: str, args: dict[str, Any]) -> str:
     if tool == "billing.issue_refund":
         return f"Refund ${float(args.get('amount_usd', 0)):,.2f}"
     if tool == "crm.apply_discount":
-        return f"Apply a {args.get('discount_pct')}% discount"
+        pct = args.get("discount_pct")
+        return f"Apply a {float(pct):g}% discount" if isinstance(pct, int | float) else f"Apply a {pct}% discount"
     return tool

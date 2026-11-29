@@ -38,3 +38,23 @@ test("steps without next fall through in order", () => {
     { from: "b", to: "end" },
   ]);
 });
+
+test("failure handling shows as a badge, and a jump as a dashed edge", () => {
+  const { nodes, edges } = layoutWorkflow({
+    name: "x",
+    trigger: { event: "e" },
+    policies: { on_failure: { then: "ask" } },
+    steps: [
+      { id: "a", type: "agent", role: "sales", goal: "g", on_failure: { then: "goto", goto: "fallback" } },
+      { id: "b", type: "agent", role: "support", goal: "g", on_failure: { then: "stop", retries: 2 }, next: "end" },
+      { id: "fallback", type: "notify", channel: "email", template: "sorry" },
+      { id: "w", type: "wait", seconds: 60 },
+    ],
+  });
+  const badge = (id: string) => nodes.find((n) => n.id === id)?.badge;
+  expect(badge("a")).toBe("If it fails: go to fallback");
+  expect(badge("b")).toBe("If it fails: retry ×2");
+  expect(badge("fallback")).toBe("If it fails: ask a person"); // the workflow-wide default
+  expect(badge("w")).toBeUndefined(); // waits can't fail
+  expect(edges).toContainEqual({ from: "a", to: "fallback", label: "if it fails", failure: true });
+});

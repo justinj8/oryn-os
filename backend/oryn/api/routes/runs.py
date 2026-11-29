@@ -13,8 +13,9 @@ from oryn.api.routes.webhooks import IngestOut
 from oryn.core.audit import record_audit
 from oryn.core.db import tenant_session
 from oryn.core.tenancy import Role
-from oryn.models import Approval, Event, Outcome, Run, RunStatus, Span
+from oryn.models import Approval, Event, Outcome, RequestKind, Run, RunStatus, Span
 from oryn.orchestration.client import temporal_client
+from oryn.policies.edits import editable_fields
 from oryn.services.ingest import ingest_event
 
 router = APIRouter(prefix="/api", tags=["runs"])
@@ -71,8 +72,13 @@ class ApprovalOut(BaseModel):
     run_id: uuid.UUID
     run_title: str | None = None
     step_id: str
+    kind: str = "action"
     action_tool: str | None
     action_args: dict[str, Any]
+    # Arguments a reviewer may change before approving (identifiers are locked).
+    editable_fields: list[str] = []
+    options: list[str] = []
+    response: dict[str, Any] | None = None
     description: str
     risk_reasons: list[str]
     min_role: Role
@@ -91,8 +97,12 @@ class ApprovalOut(BaseModel):
             run_id=a.run_id,
             run_title=run_title,
             step_id=a.step_id,
+            kind=RequestKind(a.kind).value,
             action_tool=a.action_tool,
             action_args=a.action_args,
+            editable_fields=editable_fields(a.action_args) if a.kind == RequestKind.action and a.action_tool else [],
+            options=list(a.options or []),
+            response=a.response,
             description=a.description,
             risk_reasons=a.risk_reasons,
             min_role=a.min_role,

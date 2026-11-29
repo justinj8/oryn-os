@@ -36,6 +36,7 @@ from oryn.models import (
     RunStatus,
     SbActionLog,
     SbMessage,
+    Schedule,
     Span,
     SpanKind,
     Tenant,
@@ -44,6 +45,7 @@ from oryn.observability.bus import EventBus, LiveEvent, get_event_bus
 from oryn.observability.clock import OffsetClock
 from oryn.observability.spans import DbSpanSink, close_interrupted
 from oryn.orchestration.models import (
+    ApprovalSnapshot,
     ChannelMessageInput,
     CompensateInput,
     ExecuteActionInput,
@@ -52,7 +54,12 @@ from oryn.orchestration.models import (
     MarkRunInput,
     NotifyInput,
     OutcomeInput,
+    PlanScheduleInput,
+    PreparedRun,
+    PrepareScheduledRunInput,
+    ReadApprovalInput,
     RequestApprovalInput,
+    SchedulePlan,
     SpanEventInput,
     UpdateApprovalInput,
 )
@@ -116,6 +123,7 @@ class OrynActivities:
             terminal = (RunStatus.completed, RunStatus.failed, RunStatus.cancelled, RunStatus.escalated)
             if run and (inp.reopen or run.status not in terminal):
                 run.status = inp.status
+                run.wake_at = inp.wake_at  # every step start clears it; a wait step sets it
                 if inp.reopen:
                     run.ended_at = None
         await self._publish(
@@ -183,6 +191,8 @@ class OrynActivities:
                 tenant_id=inp.tenant_id,
                 run_id=inp.run_id,
                 step_id=inp.step_id,
+                kind=inp.kind,
+                options=inp.options,
                 action_tool=inp.tool,
                 action_args=inp.args,
                 description=inp.description,
@@ -201,15 +211,33 @@ class OrynActivities:
         await self._sink(inp.tenant_id, inp.run_id, inp.time_offset_seconds).event(
             SpanKind.approval,
             f"approval requested: {inp.description}",
-            {"approval_id": str(approval_id), "min_role": inp.min_role.value, "reasons": inp.reasons},
+            {
+                "approval_id": str(approval_id),
+                "kind": inp.kind.value,
+                "min_role": inp.min_role.value,
+                "reasons": inp.reasons,
+            },
         )
         await self._publish(
             "approval.requested",
             inp.tenant_id,
             inp.run_id,
-            {"approval_id": str(approval_id), "description": inp.description, "min_role": inp.min_role.value},
+            {
+                "approval_id": str(approval_id),
+                "kind": inp.kind.value,
+                "description": inp.description,
+                "min_role": inp.min_role.value,
+            },
         )
         return approval_id
+
+    @activity.defn(name="read_approval")
+    async def read_approval(self, inp: ReadApprovalInput) -> ApprovalSnapshot:
+        async with tenant_session(inp.tenant_id) as s:
+            a = await s.get(Approval, inp.approval_id)
+            if a is None:
+                return ApprovalSnapshot(status="missing")
+            return ApprovalSnapshot(status=a.status.value, response=a.response, comment=a.comment)
 
     @activity.defn(name="update_approval_status")
     async def update_approval_status(self, inp: UpdateApprovalInput) -> str:
@@ -397,6 +425,38 @@ class OrynActivities:
                         await sink.event(
                             SpanKind.error, f"compensation failed for {a.tool}", {"error": str(e)}, status="error"
                         )
+
+    # ------------------------------------------------------------------ scheduled tasks
+    @activity.defn(name="plan_schedule")
+    async def plan_schedule(self, inp: PlanScheduleInput) -> SchedulePlan:
+        """When the task should fire next. Runs in an activity so time-zone math stays out of
+        workflow code; its result is recorded, so the scheduler workflow replays deterministically."""
+        from oryn.services.schedules import plan
+
+        async with tenant_session(inp.tenant_id) as s:
+            status, occurrence, fire_at = plan(await s.get(Schedule, inp.schedule_id), inp.generation, inp.now)
+        return SchedulePlan(status=status, occurrence=occurrence, fire_at=fire_at)
+
+    @activity.defn(name="prepare_scheduled_run")
+    async def prepare_scheduled_run(self, inp: PrepareScheduledRunInput) -> PreparedRun:
+        from oryn.services.schedules import prepare_run
+
+        async with tenant_session(inp.tenant_id) as s:
+            sched = await s.get(Schedule, inp.schedule_id)
+            if sched is None or sched.generation != inp.generation or not sched.enabled:
+                return PreparedRun(outcome="stale")
+            prepared = await prepare_run(s, sched, inp.occurrence, late=inp.late)
+        await self._publish(
+            "schedule.fired",
+            inp.tenant_id,
+            prepared.run_input.run_id if prepared.run_input else None,
+            {
+                "schedule_id": str(inp.schedule_id),
+                "outcome": prepared.outcome,
+                "occurrence": inp.occurrence.isoformat(),
+            },
+        )
+        return prepared
 
     @activity.defn(name="finalize_run")
     async def finalize_run(self, inp: FinalizeInput) -> None:

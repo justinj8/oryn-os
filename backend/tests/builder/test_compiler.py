@@ -100,3 +100,77 @@ def test_ui_examples_compile_cleanly() -> None:
     for ex in EXAMPLES:
         r = compile_offline(ex)
         assert r.definition is not None and r.errors == [] and r.warnings == [], ex
+
+
+def test_failure_phrases_attach_to_the_named_agent() -> None:
+    r = compile_offline(
+        "When a new lead arrives, have the sales agent qualify it, then have the scheduling agent book a call. "
+        "If the sales agent fails, skip it. If it gets stuck, try again twice, then ask an admin."
+    )
+    assert r.warnings == []
+    steps = {s.id: s for s in r.definition.steps}
+    assert steps["sales"].on_failure.then == "skip"
+    assert (steps["scheduler"].on_failure.retries, steps["scheduler"].on_failure.then) == (2, "ask")
+    assert steps["scheduler"].on_failure.ask_role == "admin"
+
+
+def test_workflow_wide_failure_phrase_and_limit() -> None:
+    r = compile_offline(
+        "When a new ticket comes in, have the support agent resolve it. If anything fails, ask a manager. "
+        "Keep each run under $0.50."
+    )
+    assert r.warnings == [] and r.definition.policies.on_failure.then == "ask"
+    assert r.definition.policies.limits.max_cost_usd == 0.5
+    assert [c.rule for c in r.clauses] == ["trigger", "agent", "on_failure", "limit"]
+
+
+def test_failure_phrase_without_a_matching_agent_is_a_warning() -> None:
+    r = compile_offline("When a new lead arrives, have the sales agent qualify it. If the support agent fails, stop.")
+    assert r.warnings == [
+        "'If the support agent fails, stop' has no earlier step for the support agent to apply to, so it was not added."
+    ]
+    assert r.definition.steps[0].on_failure is None
+
+
+def test_unknown_failure_action_is_a_warning() -> None:
+    r = compile_offline("When a new lead arrives, have the sales agent qualify it. If it fails, call my mom.")
+    assert "Didn't understand what to do when it fails: 'call my mom'" in r.warnings[0]
+
+
+def test_a_step_can_name_its_model() -> None:
+    r = compile_offline("When a new lead arrives, have the sales agent qualify the lead using grok-4.7.")
+    assert r.warnings == [] and (r.definition.steps[0].model, r.definition.steps[0].goal) == (
+        "grok-4.7",
+        "Qualify the lead",
+    )
+    r = compile_offline("When a new lead arrives, have the sales agent qualify the lead using wizard-9.")
+    assert r.definition.steps[0].model is None and "Unknown model 'wizard-9'" in r.warnings[0]
+
+
+TEAM = [("sales", "Sales"), ("collections", "Collections"), ("front_desk", "Front desk agent")]
+
+
+def test_the_workspace_agents_are_known_by_name_and_key() -> None:
+    r = compile_offline(
+        "When an invoice is overdue, have the collections agent chase the customer, "
+        "then have the front desk agent book a call back. "
+        "If the collections agent gets stuck, ask a manager.",
+        TEAM,
+    )
+    assert r.errors == [] and r.warnings == []
+    steps = r.definition.steps
+    assert [(s.id, s.role) for s in steps] == [("collections", "collections"), ("front_desk", "front_desk")]
+    assert steps[0].on_failure.then == "ask"
+
+
+def test_an_agent_the_workspace_doesnt_have_is_drafted_with_a_warning() -> None:
+    r = compile_offline("When a ticket is opened, have the refunds agent look into it.", TEAM)
+    assert r.definition.steps[0].role == "refunds"
+    assert r.warnings == [
+        "There's no refunds agent yet. Make one on the Agents page, or use one of: collections, front_desk, sales."
+    ]
+
+
+def test_the_built_in_role_words_still_work_without_a_workspace() -> None:
+    r = compile_offline("When a lead arrives, have the scheduling agent book a visit.")
+    assert r.definition.steps[0].role == "scheduler" and r.warnings == []

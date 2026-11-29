@@ -11,7 +11,7 @@ from temporalio.client import Client
 from temporalio.common import WorkflowIDConflictPolicy
 
 from oryn.core.db import tenant_session
-from oryn.models import AgentRole, Conversation, Run, RunStatus, Tenant
+from oryn.models import Conversation, Run, RunStatus, Tenant
 from oryn.orchestration.client import get_task_queue
 from oryn.orchestration.conversation_workflow import AgentReply, ConversationInput, ConversationWorkflow, UserMessage
 
@@ -36,13 +36,13 @@ async def get_or_create_conversation(
     channel: str,
     external_id: str,
     contact: dict[str, Any] | None = None,
-    agent_role: AgentRole | None = None,
+    agent_role: str | None = None,
     started_by_user_id: uuid.UUID | None = None,
-) -> tuple[Conversation, Run, AgentRole]:
+) -> tuple[Conversation, Run, str]:
     async with tenant_session(tenant_id) as s:
         tenant = await s.get(Tenant, tenant_id)
         agents = {**DEFAULT_CHANNEL_AGENTS, **((tenant.settings or {}).get("channel_agents", {}) if tenant else {})}
-        role = agent_role or AgentRole(agents.get(channel, "support"))
+        role = agent_role or str(agents.get(channel, "support"))
         conv = (
             await s.execute(
                 select(Conversation).where(Conversation.channel == channel, Conversation.external_id == external_id)
@@ -98,7 +98,7 @@ async def send_message(
     msg: UserMessage,
     contact: dict[str, Any] | None = None,
     address: str | None = None,
-    agent_role: AgentRole | None = None,
+    agent_role: str | None = None,
     started_by_user_id: uuid.UUID | None = None,
 ) -> AgentReply:
     conv, run, role = await get_or_create_conversation(

@@ -1,7 +1,8 @@
 import uuid
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from temporalio.client import Client
 
@@ -18,7 +19,11 @@ router = APIRouter(prefix="/api", tags=["approvals"])
 
 class DecisionIn(BaseModel):
     approved: bool
-    comment: str | None = None
+    comment: str | None = Field(None, max_length=2000)
+    # Per request kind (see services/approvals.py): approve-with-edits, an answer, or a chosen option.
+    edited_args: dict[str, Any] | None = None
+    answer: str | None = None
+    choice: str | None = None
 
 
 @router.get("/approvals", response_model=list[ApprovalOut])
@@ -45,7 +50,16 @@ async def decide_route(
     client: Client = Depends(temporal_client),
 ) -> ApprovalOut:
     try:
-        a = await decide(client, ctx, approval_id, body.approved, body.comment)
+        a = await decide(
+            client,
+            ctx,
+            approval_id,
+            body.approved,
+            body.comment,
+            edited_args=body.edited_args,
+            answer=body.answer,
+            choice=body.choice,
+        )
     except DecisionError as e:
         raise HTTPException(e.status_code, e.detail) from e
     return ApprovalOut.of(a)

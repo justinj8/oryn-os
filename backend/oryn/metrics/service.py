@@ -82,7 +82,7 @@ async def overview(
     Point-in-time figures (pending approvals) describe now in both, since history isn't kept for them.
     """
     since = (until - timedelta(days=range_days)) if until else _since(range_days)
-    in_window = Run.started_at >= since
+    in_window = (Run.started_at >= since) & (Run.kind != "practice")  # practice runs never count
     if until is not None:
         in_window = in_window & (Run.started_at < until)
     by_status = dict((await s.execute(select(Run.status, func.count()).where(in_window).group_by(Run.status))).all())
@@ -204,7 +204,7 @@ async def timeseries(s: AsyncSession, range_days: int) -> list[TimeseriesPoint]:
                     func.count().filter(Run.status == RunStatus.completed),
                     func.coalesce(func.sum(Run.total_cost_usd), 0),
                 )
-                .where(Run.started_at >= since)
+                .where(Run.started_at >= since, Run.kind != "practice")
                 .group_by(day_expr)
             )
         ).all()
@@ -236,7 +236,7 @@ async def agent_leaderboard(s: AsyncSession, range_days: int) -> list[AgentLeade
     steps = (
         select(Span.agent_id, Span.run_id)
         .join(Run, Run.id == Span.run_id)
-        .where(Span.kind == SpanKind.agent, Run.started_at >= since)
+        .where(Span.kind == SpanKind.agent, Run.started_at >= since, Run.kind != "practice")
         .distinct()
         .subquery()
     )
@@ -256,7 +256,7 @@ async def agent_leaderboard(s: AsyncSession, range_days: int) -> list[AgentLeade
             await s.execute(
                 select(Span.agent_id, func.coalesce(func.sum(Span.cost_usd), 0))
                 .join(Run, Run.id == Span.run_id)
-                .where(Span.kind == SpanKind.llm_call, Run.started_at >= since)
+                .where(Span.kind == SpanKind.llm_call, Run.started_at >= since, Run.kind != "practice")
                 .group_by(Span.agent_id)
             )
         ).all()
@@ -270,7 +270,7 @@ async def agent_leaderboard(s: AsyncSession, range_days: int) -> list[AgentLeade
                     / func.nullif(func.sum(case((Span.kind == SpanKind.agent, 1), else_=0)), 0),
                 )
                 .join(Run, Run.id == Span.run_id)
-                .where(Run.started_at >= since)
+                .where(Run.started_at >= since, Run.kind != "practice")
                 .group_by(Span.agent_id)
             )
         ).all()
