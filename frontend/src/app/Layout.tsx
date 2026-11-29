@@ -1,6 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Bot,
+  CalendarDays,
+  Repeat,
   Check,
   CheckCircle2,
   ChevronsUpDown,
@@ -39,6 +41,7 @@ const NAV: { group?: string; items: NavItem[] }[] = [
       { to: "/", label: "Overview", icon: Gauge, end: true, key: "O", color: "indigo" },
       { to: "/runs", label: "Runs", icon: Route, key: "R", color: "blue" },
       { to: "/approvals", label: "Approvals", icon: CheckCircle2, key: "A", color: "orange" },
+      { to: "/calendar", label: "Calendar", icon: CalendarDays, key: "L", color: "red" },
     ],
   },
   {
@@ -46,6 +49,7 @@ const NAV: { group?: string; items: NavItem[] }[] = [
     items: [
       { to: "/agents", label: "Agents", icon: Bot, key: "E", color: "purple" },
       { to: "/workflows", label: "Workflows", icon: Workflow, key: "W", color: "teal" },
+      { to: "/schedules", label: "Schedules", icon: Repeat, key: "T", color: "blue" },
       { to: "/connectors", label: "Connectors", icon: Plug, key: "C", color: "green" },
     ],
   },

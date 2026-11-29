@@ -7,6 +7,7 @@
  * agent steps a recorded run took, stops for approval, and finishes once someone decides.
  */
 import type { S } from "@/api/client";
+import { calendar, DEMO_MODELS, DemoScheduleError, preview, scheduleGet, scheduleWrite } from "./scheduling";
 import raw from "./snapshot.json";
 
 type Run = S["RunOut"];
@@ -425,6 +426,27 @@ export async function demoRequest(method: string, path: string, query: Query = {
     } catch {
       session = { email: "owner@northwind.test", role: "owner", userId: data.user.id };
     }
+  }
+
+  // Scheduled tasks, the calendar and models (not in the recording; kept in memory, see scheduling.ts)
+  const workflows = lists["/api/workflows"] as S["WorkflowOut"][];
+  try {
+    if (method === "GET" && path === "/api/models") return DEMO_MODELS;
+    if (method === "GET" && path === "/api/calendar")
+      return calendar(query, { workflows, approvals, bookings: (data.get["/api/sandbox/calendar"] as never[]) ?? [] });
+    if (method === "GET" && path.startsWith("/api/schedules")) {
+      const got = scheduleGet(path, workflows);
+      if (got !== undefined) return got;
+    }
+    if (method === "POST" && path === "/api/schedules/preview") return preview(b);
+    if (path.startsWith("/api/schedules") || path.startsWith("/api/calendar/blocks")) {
+      if (method !== "GET") need(path === "/api/schedules" || method === "PATCH" || (method === "DELETE" && path.startsWith("/api/schedules")) ? "admin" : "operator");
+      const done = scheduleWrite(method, path, b, workflows);
+      if (done !== undefined || method === "DELETE") return done;
+    }
+  } catch (e) {
+    if (e instanceof DemoScheduleError) throw new DemoError(e.status, e.message);
+    throw e;
   }
 
   if (method === "GET") {

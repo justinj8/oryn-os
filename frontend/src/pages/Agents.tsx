@@ -6,6 +6,7 @@ import { useAuth } from "@/auth/AuthProvider";
 import { Button, cx, Empty, ErrorNote, PageHeader, Section, Skeleton, Switch, Tag } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 import { ago } from "@/lib/format";
+import { modelHint, ModelSelect, useModels } from "@/components/models/ModelSelect";
 
 const AUTONOMY_SHORT: Record<string, string> = {
   suggest: "Suggests only",
@@ -23,6 +24,49 @@ function matches(pattern: string, name: string) {
   return pattern === name || (pattern.endsWith(".*") && name.startsWith(pattern.slice(0, -1)));
 }
 
+/** The agent's model and the models it falls back to, in order, if a call fails. */
+function ModelPicker({ draft, setDraft }: { draft: S["AgentOut"]; setDraft: (a: S["AgentOut"]) => void }) {
+  const models = useModels();
+  const info = models.data?.find((m) => m.id === draft.model);
+  const fallbacks = draft.fallback_models ?? [];
+  const move = (i: number, d: number) => {
+    const next = [...fallbacks];
+    [next[i], next[i + d]] = [next[i + d], next[i]];
+    setDraft({ ...draft, fallback_models: next });
+  };
+  return (
+    <fieldset className="space-y-2">
+      <legend className="mb-1 text-sm font-medium">Model</legend>
+      <ModelSelect id={`model-${draft.id}`} value={draft.model} onChange={(m) => m && setDraft({ ...draft, model: m })} />
+      {info && <p className="text-[12.5px] text-ink-3">{modelHint(info)}</p>}
+      <p className="pt-1 text-[12.5px] text-ink-2">If it fails (an outage, a missing key), try these in order:</p>
+      <ol className="space-y-1">
+        {fallbacks.map((m, i) => (
+          <li key={m} className="flex items-center gap-2 rounded-lg bg-group px-2.5 py-1.5 text-[13px] shadow-[inset_0_0_0_0.5px_var(--line)]">
+            <span className="w-4 text-ink-3 tabular-nums">{i + 1}.</span>
+            <span className="min-w-0 flex-1 truncate">{models.data?.find((x) => x.id === m)?.label ?? m}</span>
+            <button type="button" className="text-ink-3 hover:text-ink disabled:opacity-30" aria-label={`Move ${m} up`} disabled={i === 0} onClick={() => move(i, -1)}>
+              ↑
+            </button>
+            <button type="button" className="text-ink-3 hover:text-ink disabled:opacity-30" aria-label={`Move ${m} down`} disabled={i === fallbacks.length - 1} onClick={() => move(i, 1)}>
+              ↓
+            </button>
+            <button type="button" className="text-ink-3 hover:text-fail" aria-label={`Remove ${m}`} onClick={() => setDraft({ ...draft, fallback_models: fallbacks.filter((x) => x !== m) })}>
+              ×
+            </button>
+          </li>
+        ))}
+      </ol>
+      {fallbacks.length < 5 && (
+        <label className="block text-[12.5px] text-ink-3">
+          <span className="sr-only">Add a fallback model</span>
+          <ModelSelect value={null} emptyLabel="Add a fallback model…" exclude={[draft.model, ...fallbacks]} onChange={(m) => m && setDraft({ ...draft, fallback_models: [...fallbacks, m] })} />
+        </label>
+      )}
+    </fieldset>
+  );
+}
+
 function Editor({ agent, tools }: { agent: S["AgentOut"]; tools: S["ToolOut"][] }) {
   const { can } = useAuth();
   const toast = useToast();
@@ -38,6 +82,8 @@ function Editor({ agent, tools }: { agent: S["AgentOut"]; tools: S["ToolOut"][] 
         max_tokens_per_run: draft.max_tokens_per_run,
         max_cost_usd_per_run: draft.max_cost_usd_per_run,
         enabled: draft.enabled,
+        model: draft.model,
+        fallback_models: draft.fallback_models ?? [],
       }),
     onSuccess: () => {
       toast(`Saved ${agent.name}`);
@@ -97,6 +143,7 @@ function Editor({ agent, tools }: { agent: S["AgentOut"]; tools: S["ToolOut"][] 
             })}
           </div>
         </fieldset>
+        <ModelPicker draft={draft} setDraft={setDraft} />
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-sm">
             <span className="font-medium">Token budget per run</span>
@@ -202,7 +249,7 @@ export default function Agents() {
                   <span className={cx("h-1.5 w-1.5 rounded-full", a.enabled ? "bg-clear" : "bg-idle")} aria-hidden />
                   {a.name}
                 </span>
-                <span className="block pl-3.5 text-[13px] text-ink-3">{a.enabled ? AUTONOMY_SHORT[a.autonomy] : "Turned off"}</span>
+                <span className="block pl-3.5 text-[13px] text-ink-3">{a.enabled ? `${AUTONOMY_SHORT[a.autonomy]} · ${a.model}` : "Turned off"}</span>
               </button>
             ))}
           </nav>

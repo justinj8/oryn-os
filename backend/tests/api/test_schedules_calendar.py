@@ -265,3 +265,8 @@ async def test_blocked_time_is_never_booked(api, tenant) -> None:
         "/api/calendar/blocks", headers=op, json={"starts_at": start.isoformat(), "ends_at": start.isoformat()}
     )
     assert bad.status_code == 422
+
+
+async def test_new_tasks_default_to_the_workspace_time_zone(api, tenant) -> None:
+    h = await _h(tenant, Role.viewer)
+    assert (await api.get("/api/schedules/defaults", headers=h)).json() == {"timezone": "America/New_York"}

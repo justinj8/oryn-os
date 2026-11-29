@@ -160,6 +160,17 @@ async def list_schedules(ctx: TenantContext = Depends(require_role(Role.viewer))
         return [ScheduleOut.of(r, names.get(r.workflow_id) if r.workflow_id else None, now) for r in rows]
 
 
+class DefaultsOut(BaseModel):
+    timezone: str
+
+
+@router.get("/defaults", response_model=DefaultsOut)
+async def defaults(ctx: TenantContext = Depends(require_role(Role.viewer))) -> DefaultsOut:
+    """What a new task starts with: the workspace's time zone."""
+    async with tenant_session(ctx.tenant_id) as s:
+        return DefaultsOut(timezone=await svc.tenant_timezone(s, ctx.tenant_id))
+
+
 @router.post("/preview", response_model=PreviewOut)
 async def preview(body: PreviewIn, ctx: TenantContext = Depends(require_role(Role.viewer))) -> PreviewOut:
     """Describe a cadence and list its next runs, as the person sets it up."""

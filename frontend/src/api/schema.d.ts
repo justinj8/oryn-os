@@ -689,6 +689,26 @@ export interface paths {
         patch: operations["update_agent_api_agents__agent_id__patch"];
         trace?: never;
     };
+    "/api/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Models
+         * @description Every model agents can run on, and whether calls to it are live or simulated right now.
+         */
+        get: operations["list_models_api_models_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tools": {
         parameters: {
             query?: never;
@@ -931,6 +951,174 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/schedules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Schedules */
+        get: operations["list_schedules_api_schedules_get"];
+        put?: never;
+        /** Create Schedule */
+        post: operations["create_schedule_api_schedules_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/schedules/defaults": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Defaults
+         * @description What a new task starts with: the workspace's time zone.
+         */
+        get: operations["defaults_api_schedules_defaults_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/schedules/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview
+         * @description Describe a cadence and list its next runs, as the person sets it up.
+         */
+        post: operations["preview_api_schedules_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/schedules/{schedule_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Schedule */
+        get: operations["get_schedule_api_schedules__schedule_id__get"];
+        put?: never;
+        post?: never;
+        /** Delete Schedule */
+        delete: operations["delete_schedule_api_schedules__schedule_id__delete"];
+        options?: never;
+        head?: never;
+        /** Update Schedule */
+        patch: operations["update_schedule_api_schedules__schedule_id__patch"];
+        trace?: never;
+    };
+    "/api/schedules/{schedule_id}/skip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Skip Occurrence
+         * @description Skip one upcoming run (or bring it back) without touching the rest of the cadence.
+         */
+        post: operations["skip_occurrence_api_schedules__schedule_id__skip_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/schedules/{schedule_id}/run-now": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run Now
+         * @description Run the task once, now, outside its cadence. Doesn't count toward max runs.
+         */
+        post: operations["run_now_api_schedules__schedule_id__run_now_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/calendar": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Calendar */
+        get: operations["calendar_api_calendar_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/calendar/blocks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Block Time */
+        post: operations["block_time_api_calendar_blocks_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/calendar/blocks/{block_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Unblock */
+        delete: operations["unblock_api_calendar_blocks__block_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -975,6 +1163,11 @@ export interface components {
             channels: string[];
             /** Model */
             model?: string | null;
+            /**
+             * Fallback Models
+             * @default []
+             */
+            fallback_models: string[];
             /**
              * System Prompt
              * @default
@@ -1032,6 +1225,11 @@ export interface components {
             channels: string[];
             /** Model */
             model: string;
+            /**
+             * Fallback Models
+             * @default []
+             */
+            fallback_models: string[];
             /** System Prompt */
             system_prompt: string;
             /** Allowed Tools */
@@ -1060,6 +1258,8 @@ export interface components {
             autonomy?: components["schemas"]["Autonomy"] | null;
             /** Model */
             model?: string | null;
+            /** Fallback Models */
+            fallback_models?: string[] | null;
             /** Max Tokens Per Run */
             max_tokens_per_run?: number | null;
             /** Max Cost Usd Per Run */
@@ -1099,6 +1299,8 @@ export interface components {
             /** Goal */
             goal: string;
             on_failure?: components["schemas"]["FailurePolicy"] | null;
+            /** Model */
+            model?: string | null;
         };
         /** ApiKeyCreated */
         ApiKeyCreated: {
@@ -1259,6 +1461,142 @@ export interface components {
          * @enum {string}
          */
         Autonomy: "suggest" | "act_with_approval" | "autonomous";
+        /** BlockIn */
+        BlockIn: {
+            /**
+             * Starts At
+             * Format: date-time
+             */
+            starts_at: string;
+            /**
+             * Ends At
+             * Format: date-time
+             */
+            ends_at: string;
+            /**
+             * Title
+             * @default Blocked
+             */
+            title: string;
+        };
+        /** BlockOut */
+        BlockOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Title */
+            title: string;
+            /**
+             * Starts At
+             * Format: date-time
+             */
+            starts_at: string;
+            /**
+             * Ends At
+             * Format: date-time
+             */
+            ends_at: string;
+            /** Overlaps */
+            overlaps: number;
+        };
+        /** Cadence */
+        Cadence: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "once" | "interval" | "daily" | "weekly" | "monthly" | "cron";
+            /** At */
+            at?: string | null;
+            /** Every */
+            every?: number | null;
+            /**
+             * Unit
+             * @default hours
+             * @enum {string}
+             */
+            unit: "minutes" | "hours" | "days" | "weeks";
+            /**
+             * Times
+             * @default []
+             */
+            times: string[];
+            /**
+             * Weekdays
+             * @default []
+             */
+            weekdays: number[];
+            /**
+             * Days Of Month
+             * @default []
+             */
+            days_of_month: number[];
+            /** Cron */
+            cron?: string | null;
+        };
+        /** CalendarItem */
+        CalendarItem: {
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "scheduled" | "run" | "booking" | "block" | "timer" | "deadline";
+            /** Title */
+            title: string;
+            /**
+             * Subtitle
+             * @default
+             */
+            subtitle: string;
+            /**
+             * Starts At
+             * Format: date-time
+             */
+            starts_at: string;
+            /** Ends At */
+            ends_at?: string | null;
+            /**
+             * Status
+             * @default
+             */
+            status: string;
+            /** Href */
+            href?: string | null;
+            /** Schedule Id */
+            schedule_id?: string | null;
+            /** Run Id */
+            run_id?: string | null;
+            /** Approval Id */
+            approval_id?: string | null;
+            /**
+             * Skipped
+             * @default false
+             */
+            skipped: boolean;
+        };
+        /** CalendarOut */
+        CalendarOut: {
+            /**
+             * Start
+             * Format: date-time
+             */
+            start: string;
+            /**
+             * End
+             * Format: date-time
+             */
+            end: string;
+            /** Timezone */
+            timezone: string;
+            /** Items */
+            items: components["schemas"]["CalendarItem"][];
+            /** Days */
+            days: components["schemas"]["DaySummary"][];
+        };
         /** Change */
         Change: {
             /**
@@ -1365,6 +1703,18 @@ export interface components {
         ConnectorPatch: {
             settings: components["schemas"]["FaultSettings"];
         };
+        /** DaySummary */
+        DaySummary: {
+            /**
+             * Date
+             * Format: date
+             */
+            date: string;
+            /** Runs */
+            runs: number;
+            /** Failed */
+            failed: number;
+        };
         /** DecisionIn */
         DecisionIn: {
             /** Approved */
@@ -1379,6 +1729,11 @@ export interface components {
             answer?: string | null;
             /** Choice */
             choice?: string | null;
+        };
+        /** DefaultsOut */
+        DefaultsOut: {
+            /** Timezone */
+            timezone: string;
         };
         /** DefinitionIn */
         DefinitionIn: {
@@ -1630,6 +1985,33 @@ export interface components {
             /** Message Id */
             message_id?: string;
         };
+        /** ModelOut */
+        ModelOut: {
+            /** Id */
+            id: string;
+            /** Provider */
+            provider: string;
+            /** Provider Label */
+            provider_label: string;
+            /** Label */
+            label: string;
+            /** Context Tokens */
+            context_tokens: number;
+            /** Input Usd Per Mtok */
+            input_usd_per_mtok: string;
+            /** Output Usd Per Mtok */
+            output_usd_per_mtok: string;
+            /** Vision */
+            vision: boolean;
+            /** Open Weights */
+            open_weights: boolean;
+            /** Note */
+            note: string;
+            /** Status */
+            status: string;
+            /** Setting */
+            setting: string;
+        };
         /** NotifyStep */
         NotifyStep: {
             /** Id */
@@ -1801,17 +2183,14 @@ export interface components {
              */
             limits: components["schemas"]["RunLimits"];
         };
-        /** PreviewIn */
-        PreviewIn: {
-            /** Definition */
-            definition: {
-                [key: string]: unknown;
-            };
-            /**
-             * Limit
-             * @default 50
-             */
-            limit: number;
+        /** PreviewOut */
+        PreviewOut: {
+            /** Description */
+            description: string;
+            /** Next Runs */
+            next_runs: string[];
+            /** Errors */
+            errors: string[];
         };
         /** PreviewResult */
         PreviewResult: {
@@ -1913,6 +2292,13 @@ export interface components {
              */
             max_agent_steps: number;
         };
+        /** RunNowOut */
+        RunNowOut: {
+            /** Run Id */
+            run_id: string | null;
+            /** Outcome */
+            outcome: string;
+        };
         /** RunOut */
         RunOut: {
             /**
@@ -1982,6 +2368,184 @@ export interface components {
             /** Total */
             total: number;
         };
+        /** ScheduleOut */
+        ScheduleOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Enabled */
+            enabled: boolean;
+            /** Target */
+            target: string;
+            /** Workflow Id */
+            workflow_id: string | null;
+            /** Workflow Name */
+            workflow_name?: string | null;
+            /** Payload */
+            payload: {
+                [key: string]: unknown;
+            };
+            /** Agent Role */
+            agent_role: string | null;
+            /** Goal */
+            goal: string | null;
+            /** Model */
+            model: string | null;
+            /** On Failure */
+            on_failure: {
+                [key: string]: unknown;
+            } | null;
+            /** Cadence */
+            cadence: {
+                [key: string]: unknown;
+            };
+            /** Description */
+            description: string;
+            /** Timezone */
+            timezone: string;
+            /** Starts At */
+            starts_at: string | null;
+            /** Ends At */
+            ends_at: string | null;
+            /** Max Runs */
+            max_runs: number | null;
+            /** Overlap */
+            overlap: string;
+            /** Catch Up */
+            catch_up: boolean;
+            /** Jitter Seconds */
+            jitter_seconds: number;
+            /** Require Approval */
+            require_approval: boolean;
+            approval_role: components["schemas"]["Role"];
+            /** Skip Occurrences */
+            skip_occurrences: string[];
+            /** Run Count */
+            run_count: number;
+            /** Last Fired At */
+            last_fired_at: string | null;
+            /** Last Run Id */
+            last_run_id: string | null;
+            /** Last Outcome */
+            last_outcome: string | null;
+            /** Next Runs */
+            next_runs: string[];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /**
+         * SchedulePatch
+         * @description Any subset of the task's settings. Changing anything restarts its timer.
+         */
+        SchedulePatch: {
+            /** Name */
+            name?: string | null;
+            /** Enabled */
+            enabled?: boolean | null;
+            /** Payload */
+            payload?: {
+                [key: string]: unknown;
+            } | null;
+            /** Goal */
+            goal?: string | null;
+            /** Model */
+            model?: string | null;
+            /** On Failure */
+            on_failure?: {
+                [key: string]: unknown;
+            } | null;
+            cadence?: components["schemas"]["Cadence"] | null;
+            /** Timezone */
+            timezone?: string | null;
+            /** Starts At */
+            starts_at?: string | null;
+            /** Ends At */
+            ends_at?: string | null;
+            /** Max Runs */
+            max_runs?: number | null;
+            /** Overlap */
+            overlap?: string | null;
+            /** Catch Up */
+            catch_up?: boolean | null;
+            /** Jitter Seconds */
+            jitter_seconds?: number | null;
+            /** Require Approval */
+            require_approval?: boolean | null;
+            approval_role?: components["schemas"]["Role"] | null;
+        };
+        /**
+         * ScheduleSpec
+         * @description Everything about a scheduled task. Only a name, a target and a cadence are required.
+         */
+        ScheduleSpec: {
+            /** Name */
+            name: string;
+            /**
+             * Target
+             * @default workflow
+             * @enum {string}
+             */
+            target: "workflow" | "agent_task";
+            /** Workflow Id */
+            workflow_id?: string | null;
+            /**
+             * Payload
+             * @default {}
+             */
+            payload: {
+                [key: string]: unknown;
+            };
+            agent_role?: components["schemas"]["AgentRole"] | null;
+            /** Goal */
+            goal?: string | null;
+            /** Model */
+            model?: string | null;
+            on_failure?: components["schemas"]["FailurePolicy"] | null;
+            cadence: components["schemas"]["Cadence"];
+            /** Timezone */
+            timezone?: string | null;
+            /** Starts At */
+            starts_at?: string | null;
+            /** Ends At */
+            ends_at?: string | null;
+            /** Max Runs */
+            max_runs?: number | null;
+            /**
+             * Overlap
+             * @default skip
+             * @enum {string}
+             */
+            overlap: "skip" | "allow";
+            /**
+             * Catch Up
+             * @default true
+             */
+            catch_up: boolean;
+            /**
+             * Jitter Seconds
+             * @default 0
+             */
+            jitter_seconds: number;
+            /**
+             * Require Approval
+             * @default false
+             */
+            require_approval: boolean;
+            /** @default operator */
+            approval_role: components["schemas"]["Role"];
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+        };
         /** SearchHit */
         SearchHit: {
             /**
@@ -2024,6 +2588,19 @@ export interface components {
             payload: {
                 [key: string]: unknown;
             };
+        };
+        /** SkipIn */
+        SkipIn: {
+            /**
+             * Occurrence
+             * Format: date-time
+             */
+            occurrence: string;
+            /**
+             * Skip
+             * @default true
+             */
+            skip: boolean;
         };
         /** SpanOut */
         SpanOut: {
@@ -2323,6 +2900,36 @@ export interface components {
              * @default 5000
              */
             owner_amount_usd_over: number;
+        };
+        /** PreviewIn */
+        oryn__api__routes__schedules__PreviewIn: {
+            cadence: components["schemas"]["Cadence"];
+            /**
+             * Timezone
+             * @default UTC
+             */
+            timezone: string;
+            /** Starts At */
+            starts_at?: string | null;
+            /** Ends At */
+            ends_at?: string | null;
+            /**
+             * Count
+             * @default 5
+             */
+            count: number;
+        };
+        /** PreviewIn */
+        oryn__api__routes__workflows__PreviewIn: {
+            /** Definition */
+            definition: {
+                [key: string]: unknown;
+            };
+            /**
+             * Limit
+             * @default 50
+             */
+            limit: number;
         };
     };
     responses: never;
@@ -3515,7 +4122,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["PreviewIn"];
+                "application/json": components["schemas"]["oryn__api__routes__workflows__PreviewIn"];
             };
         };
         responses: {
@@ -3886,6 +4493,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_models_api_models_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelOut"][];
                 };
             };
             /** @description Validation Error */
@@ -4409,6 +5048,424 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["SystemStatus"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_schedules_api_schedules_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScheduleOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_schedule_api_schedules_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScheduleSpec"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScheduleOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    defaults_api_schedules_defaults_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DefaultsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_api_schedules_preview_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["oryn__api__routes__schedules__PreviewIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_schedule_api_schedules__schedule_id__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                schedule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScheduleOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_schedule_api_schedules__schedule_id__delete: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                schedule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_schedule_api_schedules__schedule_id__patch: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                schedule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SchedulePatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScheduleOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    skip_occurrence_api_schedules__schedule_id__skip_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                schedule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SkipIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScheduleOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_now_api_schedules__schedule_id__run_now_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                schedule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunNowOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    calendar_api_calendar_get: {
+        parameters: {
+            query: {
+                start: string;
+                end: string;
+                /** @description comma-separated: scheduled,runs,bookings,timers,deadlines */
+                layers?: string | null;
+                tz?: string | null;
+            };
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalendarOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    block_time_api_calendar_blocks_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BlockIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BlockOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unblock_api_calendar_blocks__block_id__delete: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                block_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
