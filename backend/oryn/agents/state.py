@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 from oryn.core.tenancy import Role
 from oryn.llm.types import ChatMessage, ToolCall, Usage
-from oryn.models import AgentRole, MemoryScope, OutcomeType
+from oryn.models import AgentKey, MemoryScope, OutcomeType
 from oryn.policies.approval import WorkflowPolicies
 
 PendingKind = Literal["action", "question"]
@@ -68,7 +68,7 @@ class BudgetUsage(BaseModel):
 
 
 class Handoff(BaseModel):
-    role: AgentRole
+    role: AgentKey  # the key of the agent taking over
     goal: str
     context: dict[str, Any] = {}
 
@@ -83,7 +83,7 @@ class AgentStepInput(BaseModel):
     tenant_id: uuid.UUID
     run_id: uuid.UUID
     step_key: str
-    agent_role: AgentRole
+    agent_role: AgentKey  # the key of the agent doing this step
     agent_id: uuid.UUID | None = None
     goal: str
     blackboard: dict[str, Any] = {}
@@ -100,6 +100,8 @@ class AgentStepInput(BaseModel):
     # Context for a fresh attempt: an operator's note, what an earlier attempt already did.
     notes: list[str] = []
     model: str | None = None  # a workflow step's or scheduled task's model, over the agent's own
+    # A practice run: reads are real, anything with a side effect is simulated, nobody is asked.
+    practice: bool = False
 
 
 Status = Literal["finished", "handoff", "pending_action", "escalated", "failed", "over_budget"]
@@ -157,3 +159,5 @@ class StepScope:
     base_tokens: int = 0
     base_cost: Decimal = Decimal(0)
     budget_multiplier: int = 1  # 1 + the budget extensions a person granted
+    # Who it can hand off to (key -> name), or None to not check.
+    teammates: dict[str, str] | None = None

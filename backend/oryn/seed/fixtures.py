@@ -91,6 +91,14 @@ AGENTS = {
     ],
 }
 
+DESCRIPTIONS = {
+    AgentRole.sales: "Qualifies new leads and turns them into deals.",
+    AgentRole.scheduler: "Books, moves and confirms appointments.",
+    AgentRole.support: "Answers customer questions from the knowledge base.",
+    AgentRole.ops: "Chases overdue invoices and keeps billing tidy.",
+    AgentRole.reporting: "Sends summaries of how the business is doing.",
+}
+
 WORKFLOW_TEXT = {
     "northwind": EXAMPLES[:4],
     "brightsmile": [
@@ -199,7 +207,9 @@ async def _seed_tenant(s, slug: str, name: str, settings: dict) -> tuple[Tenant,
             Agent(
                 tenant_id=t.id,
                 name=agent_name,
+                key=agent_role.value,
                 role=agent_role,
+                description=DESCRIPTIONS[agent_role],
                 allowed_tools=tools,
                 channels=channels,
                 system_prompt=prompt,

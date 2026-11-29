@@ -18,9 +18,16 @@ Some actions require human approval; a reviewer may approve a changed version (u
 If an action is declined, continue without it."""
 
 
-def system_prompt(agent: Agent, tenant_name: str) -> str:
-    base = BASE_SYSTEM.format(name=agent.name, role=agent.role.value, tenant=tenant_name)
-    return f"{base}\n\n{agent.system_prompt}".strip()
+def system_prompt(agent: Agent, tenant_name: str, teammates: list[Agent] | None = None) -> str:
+    parts = [BASE_SYSTEM.format(name=agent.name, role=agent.role.value, tenant=tenant_name)]
+    if agent.description:
+        parts.append(f"Your job: {agent.description}")
+    if teammates:
+        lines = [f"- {t.key}: {t.name}" + (f" — {t.description}" if t.description else "") for t in teammates]
+        parts.append("Your teammates (hand off with control.handoff using their key):\n" + "\n".join(lines))
+    if agent.system_prompt:
+        parts.append(agent.system_prompt)
+    return "\n\n".join(parts).strip()
 
 
 def task_message(

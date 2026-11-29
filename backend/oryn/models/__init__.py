@@ -1,6 +1,8 @@
-from oryn.models.agents import Agent, Connector
+from oryn.models.agents import Agent, AgentVersion, Connector
 from oryn.models.base import Base
 from oryn.models.enums import (
+    AGENT_KEY_PATTERN,
+    AgentKey,
     AgentRole,
     ApprovalStatus,
     Autonomy,
@@ -10,6 +12,7 @@ from oryn.models.enums import (
     RequestKind,
     RunStatus,
     SpanKind,
+    agent_key_from,
 )
 from oryn.models.identity import ApiKey, AuditLog, Membership, Tenant, User
 from oryn.models.memory import EMBEDDING_DIM, Memory
@@ -37,10 +40,13 @@ from oryn.models.workflows import (
 )
 
 __all__ = [
+    "AGENT_KEY_PATTERN",
     "EMBEDDING_DIM",
     "Agent",
+    "AgentKey",
     "AgentRole",
     "AgentThread",
+    "AgentVersion",
     "ApiKey",
     "Approval",
     "ApprovalStatus",
@@ -74,4 +80,5 @@ __all__ = [
     "User",
     "Workflow",
     "WorkflowVersion",
+    "agent_key_from",
 ]

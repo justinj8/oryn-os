@@ -23,7 +23,7 @@ from temporalio.exceptions import CancelledError as TemporalCancelledError
 with workflow.unsafe.imports_passed_through():
     from oryn.agents.state import ActionOutcome, AgentStepInput, AgentStepOutput, ExecutedAction
     from oryn.core.tenancy import Role
-    from oryn.models import AgentRole, MemoryScope, OutcomeType, RequestKind, RunStatus
+    from oryn.models import MemoryScope, OutcomeType, RequestKind, RunStatus
     from oryn.orchestration.activities import OrynActivities
     from oryn.orchestration.approval_loop import ApprovalLoopCtx, run_approval_loop
     from oryn.orchestration.models import (
@@ -106,7 +106,7 @@ class OrynRunWorkflow:
         self.inp: RunInput | None = None
         # Roles that already finished their work because another agent handed off to them. When the
         # workflow later reaches an explicit step for that role, the handoff has satisfied it.
-        self.handled_by_handoff: set[AgentRole] = set()
+        self.handled_by_handoff: set[str] = set()
         self.agent_steps = 0  # every agent invocation: steps, handoffs, retries, parallel branches
         self.cost = Decimal(0)  # model spend so far, for the run-wide cost limit
         self.run_budget_grants = 0  # times a person let the run spend past its limit
@@ -255,7 +255,7 @@ class OrynRunWorkflow:
     # ------------------------------------------------------------------ agent steps
     async def _agent(
         self,
-        role: AgentRole,
+        role: str,
         goal: str,
         step_key: str,
         depth: int = 0,
@@ -378,8 +378,7 @@ class OrynRunWorkflow:
                     tool=None,
                     args=b.model_dump(mode="json") if b else {},
                     idempotency_key=f"{self.inp.run_id}:{step_key}:budget:{extensions}",
-                    description=f"The {role.value} agent reached its limit on '{step_key}' ({detail}). "
-                    "Let it keep going?",
+                    description=f"The {role} agent reached its limit on '{step_key}' ({detail}). Let it keep going?",
                     reasons=[out.summary],
                     min_role=Role.operator,
                     agent_id=out.agent_id,
@@ -388,9 +387,7 @@ class OrynRunWorkflow:
                 if r.cancelled:
                     raise _Stop(RunStatus.cancelled, "Run cancelled while waiting for a budget decision.")
                 if not r.approved:
-                    raise _Stop(
-                        RunStatus.escalated, f"Stopped: the {role.value} agent reached its limit on '{step_key}'."
-                    )
+                    raise _Stop(RunStatus.escalated, f"Stopped: the {role} agent reached its limit on '{step_key}'.")
                 extensions += 1
                 resume = None
                 continue
@@ -419,9 +416,9 @@ class OrynRunWorkflow:
                 if depth + 1 > MAX_HANDOFF_DEPTH:
                     raise _StepFailed(
                         RunStatus.escalated,
-                        f"Escalated: handoff depth exceeded {MAX_HANDOFF_DEPTH} ({role.value} → {h.role.value})",
+                        f"Escalated: handoff depth exceeded {MAX_HANDOFF_DEPTH} ({role} → {h.role})",
                     )
-                await self._span("handoff", f"{role.value} → {h.role.value}", {"goal": h.goal, "context": h.context})
+                await self._span("handoff", f"{role} → {h.role}", {"goal": h.goal, "context": h.context})
                 await self._agent(h.role, h.goal, f"{step_key}.h{depth + 1}", depth + 1)
                 return
 
@@ -560,7 +557,7 @@ class OrynRunWorkflow:
                 )
                 if isinstance(step, AgentStep) and step.role in self.handled_by_handoff:
                     self.handled_by_handoff.clear()
-                    await self._span("decision", f"{step.id}: {step.role.value} already handled via handoff — skipped")
+                    await self._span("decision", f"{step.id}: {step.role} already handled via handoff — skipped")
                     self.steps_done.append(step.id)
                     current = d.next_of(step.id)
                     continue
@@ -653,9 +650,9 @@ def _couldnt(step: AgentStep) -> str:
     """'The support agent couldn't resolve the customer's issue' — what a person is asked about."""
     goal = step.goal.strip().rstrip(".")
     return (
-        f"The {step.role.value} agent couldn't {goal[:1].lower() + goal[1:]}"
+        f"The {step.role} agent couldn't {goal[:1].lower() + goal[1:]}"
         if goal
-        else (f"The {step.role.value} agent couldn't finish '{step.id}'")
+        else (f"The {step.role} agent couldn't finish '{step.id}'")
     )
 
 

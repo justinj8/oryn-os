@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer, model_validator
 
 from oryn.core.tenancy import Role
-from oryn.models import AgentRole
+from oryn.models import AgentKey
 from oryn.policies.approval import WorkflowPolicies
 from oryn.policies.escalation import EscalationPolicy
 from oryn.workflows.conditions import ConditionSyntaxError, parse
@@ -61,7 +61,7 @@ class _Step(BaseModel):
 
 class AgentStep(_Step):
     type: Literal["agent"] = "agent"
-    role: AgentRole
+    role: AgentKey  # the key of the agent that does this step
     goal: str
     on_failure: FailurePolicy | None = None
     model: str | None = None  # this step's model, over the agent's own (its fallbacks still apply)

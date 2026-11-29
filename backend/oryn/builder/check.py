@@ -86,16 +86,16 @@ def static_findings(d: WorkflowDefinition) -> list[Finding]:
         if isinstance(s, ParallelStep):
             roles: dict[str, str] = {}
             for b in s.branches:
-                if b.role.value in roles:
+                if b.role in roles:
                     out.append(
                         Finding(
                             level="warning",
                             step_id=s.id,
-                            message=f"Branches '{roles[b.role.value]}' and '{b.id}' both use the {b.role.value} "
+                            message=f"Branches '{roles[b.role]}' and '{b.id}' both use the {b.role} "
                             "agent. They share the run's facts, so one may overwrite the other's.",
                         )
                     )
-                roles.setdefault(b.role.value, b.id)
+                roles.setdefault(b.role, b.id)
         if isinstance(s, NotifyStep) and scheduled and not s.to:
             kind = "email" if s.channel == "email" else "text"
             out.append(
@@ -130,16 +130,15 @@ async def check_definition(s: AsyncSession, d: WorkflowDefinition, workflow_id: 
         return CheckResult(errors=errors)
     out = static_findings(d)
 
-    enabled = set((await s.execute(select(Agent.role).where(Agent.enabled.is_(True)))).scalars())
+    agents = dict((await s.execute(select(Agent.key, Agent.enabled))).tuples().all())
     for step in _agent_steps(d):
-        if step.role not in enabled:
-            out.append(
-                Finding(
-                    level="warning",
-                    step_id=step.id,
-                    message=f"There's no enabled {step.role.value} agent, so step '{step.id}' will fail.",
-                )
-            )
+        if step.role not in agents:
+            message = f"There's no agent called '{step.role}', so step '{step.id}' will fail."
+        elif not agents[step.role]:
+            message = f"There's no enabled {step.role} agent (it's turned off), so step '{step.id}' will fail."
+        else:
+            continue
+        out.append(Finding(level="warning", step_id=step.id, message=message))
 
     needed: list[tuple[Role, str, str | None]] = [
         (s_.min_role, f"'{s_.description}'", s_.id) for s_ in d.steps if isinstance(s_, ApprovalStep)

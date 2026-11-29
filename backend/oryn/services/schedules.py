@@ -21,7 +21,7 @@ from temporalio.service import RPCError, RPCStatusCode
 from oryn.core.logging import log
 from oryn.core.tenancy import Role
 from oryn.llm.catalog import UnknownModel, require
-from oryn.models import AgentRole, Event, Run, RunStatus, Schedule, Tenant, Workflow, WorkflowVersion
+from oryn.models import AgentKey, Event, Run, RunStatus, Schedule, Tenant, Workflow, WorkflowVersion
 from oryn.orchestration.models import PreparedRun, RunInput
 from oryn.scheduling.cadence import Cadence, describe, next_occurrence, occurrences, validate
 from oryn.workflows.dsl import AgentStep, ApprovalStep, FailurePolicy, Trigger, WorkflowDefinition
@@ -41,7 +41,7 @@ class ScheduleSpec(BaseModel):
     target: Literal["workflow", "agent_task"] = "workflow"
     workflow_id: uuid.UUID | None = None
     payload: dict[str, Any] = {}
-    agent_role: AgentRole | None = None
+    agent_role: AgentKey | None = None
     goal: str | None = Field(None, max_length=2000)
     model: str | None = None
     on_failure: FailurePolicy | None = None
@@ -171,7 +171,7 @@ async def _definition(s: AsyncSession, sched: Schedule, occurrence: datetime) ->
             steps=[
                 AgentStep(
                     id="task",
-                    role=AgentRole(sched.agent_role),
+                    role=sched.agent_role,
                     goal=sched.goal or sched.name,
                     model=sched.model,
                     on_failure=FailurePolicy.model_validate(sched.on_failure) if sched.on_failure else None,

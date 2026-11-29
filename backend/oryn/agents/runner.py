@@ -56,8 +56,13 @@ class AgentDeps:
 async def _load_agent(s: AsyncSession, inp: AgentStepInput) -> Agent | None:
     if inp.agent_id:
         return await s.get(Agent, inp.agent_id)
-    q = select(Agent).where(Agent.role == inp.agent_role, Agent.enabled.is_(True)).order_by(Agent.name).limit(1)
+    q = select(Agent).where(Agent.key == inp.agent_role, Agent.enabled.is_(True))
     return (await s.execute(q)).scalar_one_or_none()
+
+
+async def _teammates(s: AsyncSession, agent: Agent) -> list[Agent]:
+    q = select(Agent).where(Agent.enabled.is_(True), Agent.id != agent.id).order_by(Agent.name)
+    return list((await s.execute(q)).scalars())
 
 
 def _models(primary: str, fallbacks: list[str]) -> list[str]:
@@ -89,7 +94,7 @@ async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
     s = deps.session
     agent = await _load_agent(s, inp)
     if agent is None:
-        return AgentStepOutput(status="failed", summary=f"no enabled {inp.agent_role.value} agent is configured")
+        return AgentStepOutput(status="failed", summary=f"no enabled {inp.agent_role} agent is configured")
 
     thread = (
         await s.execute(
@@ -98,7 +103,7 @@ async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
     ).scalar_one_or_none()
     if thread is None:
         tenant = await s.get(Tenant, inp.tenant_id)
-        subjects = [*inp.subject_keys, (MemoryScope.agent, f"agent:{agent.role.value}")]
+        subjects = [*inp.subject_keys, (MemoryScope.agent, f"agent:{agent.key}")]
         memories = await deps.memory.recall(s, subjects, inp.goal + " " + (inp.inbound_message or ""))
         messages = [
             ChatMessage(role="user", content=task_message(inp.goal, inp.trigger, inp.blackboard, memories, inp.notes))
@@ -133,11 +138,13 @@ async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
         None,
         agent.id,
     )
+    team = await _teammates(s, agent)
     scope = StepScope(
         inp=inp,
         agent_id=agent.id,
         models=_models(inp.model or agent.model or deps.settings.default_model, agent.fallback_models or []),
-        system=system_prompt(agent, tenant_name or "the business"),
+        system=system_prompt(agent, tenant_name or "the business", team),
+        teammates={t.key: t.name for t in team},
         max_tokens=agent.max_tokens_per_run,
         max_cost=Decimal(agent.max_cost_usd_per_run),
         agent_span=agent_span,

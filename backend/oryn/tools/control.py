@@ -8,12 +8,12 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from oryn.models import AgentRole, MemoryScope, OutcomeType
+from oryn.models import AgentKey, MemoryScope, OutcomeType
 from oryn.tools.registry import RiskLevel, ToolContext, ToolRegistry, ToolSpec
 
 
 class HandoffIn(BaseModel):
-    role: AgentRole
+    role: AgentKey = Field(description="The key of the teammate to hand over to (see your teammates).")
     goal: str
     context: dict[str, Any] = {}
 

@@ -1,4 +1,8 @@
+import re
 from enum import StrEnum
+from typing import Annotated
+
+from pydantic import StringConstraints
 
 
 class ConnectorKind(StrEnum):
@@ -19,6 +23,26 @@ class AgentRole(StrEnum):
     scheduler = "scheduler"
     reporting = "reporting"
     ops = "ops"
+
+
+# What workflows, schedules and hand-offs call an agent. The five built-in roles are also keys, so
+# definitions written before agents had keys still name the same agents.
+AGENT_KEY_PATTERN = r"^[a-z][a-z0-9_]{1,31}$"
+AgentKey = Annotated[str, StringConstraints(pattern=AGENT_KEY_PATTERN)]
+
+
+def agent_key_from(text: str, taken: set[str] | frozenset[str] = frozenset()) -> str:
+    """A valid, unused key from a name: "Collections (west)" -> "collections_west"."""
+    base = re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
+    if not base or not base[0].isalpha():
+        base = "agent_" + base if base else "agent"
+    base = base[:28].rstrip("_") or "agent"
+    if len(base) < 2:
+        base = f"{base}_agent"
+    key, n = base, 2
+    while key in taken:
+        key, n = f"{base}_{n}", n + 1
+    return key
 
 
 class Autonomy(StrEnum):

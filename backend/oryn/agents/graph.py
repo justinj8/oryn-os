@@ -119,7 +119,7 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
             return paused
         res = None
         context = ReplayContext(
-            agent_role=inp.agent_role.value,
+            agent_role=agent.role.value,  # offline behaviour follows what the agent is built on
             step_key=inp.step_key,
             trigger=inp.trigger,
             blackboard={**inp.blackboard, **state["blackboard_updates"]},
@@ -218,8 +218,14 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
                 messages.append(_tool_msg(call, {"ok": True}))
             elif name == "control.handoff":
                 h = Handoff.model_validate(args)
+                if scope.teammates is not None and h.role not in scope.teammates:
+                    known = ", ".join(sorted(scope.teammates)) or "none"
+                    error = f"no teammate called '{h.role}' (yours: {known})"
+                    messages.append(_tool_msg(call, {"error": error, "class": "non_retryable"}))
+                    continue
                 bb.update(h.context)
-                out |= {"status": "handoff", "handoff": h, "summary": f"Handed off to {h.role.value}: {h.goal}"}
+                who = (scope.teammates or {}).get(h.role, h.role)
+                out |= {"status": "handoff", "handoff": h, "summary": f"Handed off to {who}: {h.goal}"}
                 messages.append(_tool_msg(call, {"ok": True}))
             elif name == "control.escalate_to_human":
                 out |= {"status": "escalated", "summary": f"Escalated: {args.get('reason', '')}"}

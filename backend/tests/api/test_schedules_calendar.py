@@ -15,7 +15,7 @@ DAILY_9 = {"kind": "daily", "times": ["09:00"]}
 TASK = {
     "name": "Invoice sweep",
     "target": "agent_task",
-    "agent_role": "ops",
+    "agent_role": "reporting",
     "goal": "Chase overdue invoices",
     "cadence": DAILY_9,
 }

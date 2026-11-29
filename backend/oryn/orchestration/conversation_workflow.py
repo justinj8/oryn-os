@@ -17,7 +17,7 @@ from temporalio.exceptions import ActivityError
 
 with workflow.unsafe.imports_passed_through():
     from oryn.agents.state import ActionOutcome, AgentStepInput, AgentStepOutput
-    from oryn.models import AgentRole, MemoryScope, RequestKind, RunStatus
+    from oryn.models import AgentKey, MemoryScope, RequestKind, RunStatus
     from oryn.orchestration.activities import OrynActivities
     from oryn.orchestration.approval_loop import ApprovalLoopCtx, run_approval_loop
     from oryn.orchestration.models import (
@@ -56,7 +56,7 @@ class ConversationInput(BaseModel):
     conversation_id: uuid.UUID
     run_id: uuid.UUID
     channel: Literal["chat", "sms", "voice", "email", "api"]
-    agent_role: AgentRole
+    agent_role: AgentKey
     contact: dict[str, Any] = {}
     address: str | None = None  # where follow-ups go (phone / email)
     blackboard: dict[str, Any] = {}
@@ -114,7 +114,7 @@ class ConversationWorkflow:
     @workflow.query
     def state(self) -> dict[str, Any]:
         return {
-            "role": self.role.value,
+            "role": self.role,
             "turns": self.turns,
             "pending_approval_ids": [str(a) for a in self.pending_approvals],
             "blackboard": self.blackboard,
@@ -171,7 +171,7 @@ class ConversationWorkflow:
         )
 
     def _thread_key(self) -> str:
-        return f"conv-{self.role.value}" if self.segment == 0 else f"conv-{self.role.value}-{self.segment}"
+        return f"conv-{self.role}" if self.segment == 0 else f"conv-{self.role}-{self.segment}"
 
     def _goal(self) -> str:
         assert self.inp
@@ -337,7 +337,7 @@ class ConversationWorkflow:
         self.last_activity = workflow.now()
         await self._quick(
             OrynActivities.mark_run,
-            MarkRunInput(**self._base, status=RunStatus.running, current_step=self.role.value, reopen=True),
+            MarkRunInput(**self._base, status=RunStatus.running, current_step=self.role, reopen=True),
         )
         while not self.closed:
             try:

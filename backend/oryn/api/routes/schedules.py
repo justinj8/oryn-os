@@ -14,7 +14,7 @@ from oryn.api.deps import TenantContext, require_role
 from oryn.core.audit import record_audit
 from oryn.core.db import tenant_session
 from oryn.core.tenancy import Role
-from oryn.models import Schedule, Workflow
+from oryn.models import Agent, Schedule, Workflow
 from oryn.orchestration.client import get_task_queue, temporal_client
 from oryn.scheduling.cadence import Cadence, CadenceError, describe, occurrences, validate
 from oryn.services import schedules as svc
@@ -202,11 +202,14 @@ async def create_schedule(
             raise _unprocessable(errors)
         if body.target == "workflow" and await s.get(Workflow, body.workflow_id) is None:
             raise _unprocessable(["that workflow doesn't exist"])
+        missing_agent = body.target == "agent_task" and body.agent_role
+        if missing_agent and (await s.execute(select(Agent.id).where(Agent.key == body.agent_role))).first() is None:
+            raise _unprocessable([f"there's no agent called '{body.agent_role}'"])
         sched = Schedule(
             tenant_id=ctx.tenant_id,
             **body.model_dump(exclude={"cadence", "timezone", "on_failure", "agent_role", "workflow_id"}),
             workflow_id=body.workflow_id if body.target == "workflow" else None,
-            agent_role=body.agent_role.value if body.agent_role and body.target == "agent_task" else None,
+            agent_role=body.agent_role if body.agent_role and body.target == "agent_task" else None,
             on_failure=body.on_failure.model_dump(mode="json") if body.on_failure else None,
             cadence=body.cadence.model_dump(mode="json", exclude_none=True),
             timezone=tz,
