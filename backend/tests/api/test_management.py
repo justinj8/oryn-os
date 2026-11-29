@@ -98,8 +98,8 @@ async def test_traffic_flag_roundtrip(client, tenant) -> None:
 
 
 def test_traffic_generator_deterministic() -> None:
-    a = [TrafficGenerator(random.Random(3)).event(["lead.created", "ticket.created"]) for _ in range(1)]
-    b = [TrafficGenerator(random.Random(3)).event(["lead.created", "ticket.created"]) for _ in range(1)]
+    a = [TrafficGenerator(random.Random(3)).event(["lead.created", "ticket.created"], slug="northwind")]
+    b = [TrafficGenerator(random.Random(3)).event(["lead.created", "ticket.created"], slug="northwind")]
     assert a == b
-    ev_type, payload = TrafficGenerator(random.Random(5)).event(["lead.created"])
+    ev_type, payload = TrafficGenerator(random.Random(5)).event(["lead.created"], slug="northwind")
     assert ev_type == "lead.created" and payload["email"].endswith("@example.com") and payload["budget_usd"] > 0
