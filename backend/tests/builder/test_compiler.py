@@ -145,3 +145,32 @@ def test_a_step_can_name_its_model() -> None:
     )
     r = compile_offline("When a new lead arrives, have the sales agent qualify the lead using wizard-9.")
     assert r.definition.steps[0].model is None and "Unknown model 'wizard-9'" in r.warnings[0]
+
+
+TEAM = [("sales", "Sales"), ("collections", "Collections"), ("front_desk", "Front desk agent")]
+
+
+def test_the_workspace_agents_are_known_by_name_and_key() -> None:
+    r = compile_offline(
+        "When an invoice is overdue, have the collections agent chase the customer, "
+        "then have the front desk agent book a call back. "
+        "If the collections agent gets stuck, ask a manager.",
+        TEAM,
+    )
+    assert r.errors == [] and r.warnings == []
+    steps = r.definition.steps
+    assert [(s.id, s.role) for s in steps] == [("collections", "collections"), ("front_desk", "front_desk")]
+    assert steps[0].on_failure.then == "ask"
+
+
+def test_an_agent_the_workspace_doesnt_have_is_drafted_with_a_warning() -> None:
+    r = compile_offline("When a ticket is opened, have the refunds agent look into it.", TEAM)
+    assert r.definition.steps[0].role == "refunds"
+    assert r.warnings == [
+        "There's no refunds agent yet. Make one on the Agents page, or use one of: collections, front_desk, sales."
+    ]
+
+
+def test_the_built_in_role_words_still_work_without_a_workspace() -> None:
+    r = compile_offline("When a lead arrives, have the scheduling agent book a visit.")
+    assert r.definition.steps[0].role == "scheduler" and r.warnings == []

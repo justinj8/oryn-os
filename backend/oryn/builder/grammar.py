@@ -28,6 +28,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from oryn.llm.catalog import resolve
+from oryn.models import agent_key_from
 from oryn.workflows.dsl import WorkflowDefinition, validate_definition
 
 EVENT_NAMES = {
@@ -71,8 +72,10 @@ R_TRIGGER = re.compile(
 R_SCHEDULE = re.compile(
     r"^every\s+(?P<period>" + "|".join(WEEKDAYS) + r"|day|morning|weekday|week)\b[,\s]*(?P<rest>.*)$", re.I
 )
+# An agent's name is a word or a few ("the collections agent", "the front desk agent").
+AGENT_NAME = r"[a-z][\w'&-]*(?:\s+[a-z][\w'&-]*){0,3}?"
 R_AGENT = re.compile(
-    r"^(?:have|ask|let|get)\s+the\s+(?P<role>" + "|".join(ROLES) + r")\s+agent\s+(?:to\s+)?(?P<goal>.+)$", re.I
+    r"^(?:have|ask|let|get)\s+the\s+(?P<role>" + AGENT_NAME + r")\s+agent\s+(?:to\s+)?(?P<goal>.+)$", re.I
 )
 R_IF = re.compile(
     r"^if\s+(?P<cond>.+?),\s*(?:then\s+)?(?P<then>.+?)(?:,?\s*(?:otherwise|else)\s*,?\s*(?P<else>.+))?$", re.I
@@ -99,7 +102,7 @@ R_NOTIFY = re.compile(
     re.I,
 )
 R_FAILURE = re.compile(
-    r"^if\s+(?:(?:the\s+)?(?P<role>" + "|".join(ROLES) + r")\s+agent|(?P<it>it|that|this step)|(?P<any>anything))\s+"
+    r"^if\s+(?:(?:the\s+)?(?P<role>" + AGENT_NAME + r")\s+agent|(?P<it>it|that|this step)|(?P<any>anything))\s+"
     r"(?:fails|gets stuck|is stuck|can'?t finish|cannot finish|escalates|goes wrong)\s*,?\s*(?P<action>.+)$",
     re.I,
 )
@@ -145,6 +148,20 @@ class _State:
     ids: set[str] = field(default_factory=set)
     clauses: list[ClauseMatch] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    agents: dict[str, str] = field(default_factory=dict)  # what people call each agent -> its key
+
+    def agent(self, words: str) -> str:
+        """The key of the agent these words name: the workspace's own agents first, then the built-in words."""
+        w = " ".join(words.lower().split())
+        if w in self.agents:
+            return self.agents[w]
+        if w in ROLES:
+            return ROLES[w]
+        key = agent_key_from(w)
+        if self.agents:
+            known = ", ".join(sorted(set(self.agents.values())))
+            self.warnings.append(f"There's no {w} agent yet. Make one on the Agents page, or use one of: {known}.")
+        return key
 
     def uid(self, base: str) -> str:
         i, cand = 1, base
@@ -183,7 +200,7 @@ def _step(st: _State, text: str) -> dict | None:
     """Compile one action clause into a step dict (or apply a policy). Returns None if not a step."""
     t = _clean(text)
     if m := R_AGENT.match(t):
-        role = ROLES[m["role"].lower()]
+        role = st.agent(m["role"])
         goal = _clean(m["goal"])
         model = None
         if u := R_USING.search(goal):
@@ -274,7 +291,7 @@ def _failure(st: _State, text: str) -> bool:
         return True
     agents = _agent_steps(st)
     if m["role"]:
-        role = ROLES[m["role"].lower()]
+        role = st.agent(m["role"])
         agents = [a for a in agents if a["role"] == role]
     if not agents:
         st.clauses.append(ClauseMatch(text=t, rule=None))
@@ -317,12 +334,23 @@ def _sentences(text: str) -> list[str]:
     return [s for s in (p.strip() for p in re.split(r"(?<=[.!?;])\s+|\n+", text)) if _clean(s)]
 
 
-def compile_offline(text: str) -> DraftResult:
+def agent_words(agents: list[tuple[str, str]]) -> dict[str, str]:
+    """What people might call each (key, name) agent: its name, its key, with or without 'agent'."""
+    out: dict[str, str] = {}
+    for key, name in agents:
+        n = " ".join(name.lower().split())
+        for w in (key, key.replace("_", " "), n, n.removesuffix(" agent"), n.removeprefix("the ")):
+            out.setdefault(w, key)
+    return out
+
+
+def compile_offline(text: str, agents: list[tuple[str, str]] | None = None) -> DraftResult:
+    """``agents`` is the workspace's (key, name) list; without it only the built-in role words are known."""
     if not text or not text.strip():
         return DraftResult(
             definition=None, errors=["Describe the workflow in a sentence or two — start with 'When …'."]
         )
-    st = _State()
+    st = _State(agents=agent_words(agents or []))
     for i, sentence in enumerate(_sentences(text)):
         body = _clean(sentence)
         if i == 0 and st.trigger is None:

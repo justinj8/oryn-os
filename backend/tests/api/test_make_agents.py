@@ -225,3 +225,17 @@ async def test_a_model_draft_keeps_only_real_tools_and_never_acts_alone_unasked(
     assert any("reviews.reply" in n for n in got.notes)
     broken = await draft_agent("Reply to new reviews", set(), provider=_Model("not json"))
     assert broken.source == "offline" and "couldn't draft it" in broken.notes[0]
+
+
+async def test_the_workflow_drafter_knows_the_workspace_agents(client, tenant) -> None:
+    h = await _admin(tenant)
+    await client.post("/api/agents", headers=h, json=COLLECTIONS)
+    r = await client.post(
+        "/api/workflows/draft",
+        headers=h,
+        json={"text": "When an invoice is overdue, have the collections agent chase the customer politely."},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["definition"]["steps"][0]["role"] == "collections"
+    assert body["warnings"] == [] and not any("collections" in f["message"] for f in body["findings"])

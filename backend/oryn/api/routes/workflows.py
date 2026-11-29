@@ -16,7 +16,7 @@ from oryn.builder.preview import PreviewResult, Sample, preview_paths
 from oryn.core.audit import record_audit
 from oryn.core.db import tenant_session
 from oryn.core.tenancy import Role
-from oryn.models import Event, Run, Workflow, WorkflowVersion
+from oryn.models import Agent, Event, Run, Workflow, WorkflowVersion
 from oryn.orchestration.client import LazyClient, lazy_temporal_client
 from oryn.services.schedules import ensure_default_schedule, sync
 from oryn.workflows.dsl import WorkflowDefinition, validate_definition
@@ -170,7 +170,10 @@ async def examples(ctx: TenantContext = Depends(require_role(Role.viewer))) -> l
 
 @router.post("/draft", response_model=DraftOut)
 async def draft(body: DraftIn, ctx: TenantContext = Depends(require_role(Role.admin))) -> DraftOut:
-    result = await draft_workflow(body.text)
+    async with tenant_session(ctx.tenant_id) as s:
+        rows = await s.execute(select(Agent.key, Agent.name, Agent.description).order_by(Agent.name))
+        agents = [(k, n, d) for k, n, d in rows.tuples()]
+    result = await draft_workflow(body.text, agents=agents)
     out = DraftOut(**result.model_dump())
     out.definition = result.definition
     if result.definition is not None and not result.errors:

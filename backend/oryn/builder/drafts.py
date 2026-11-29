@@ -11,7 +11,9 @@ from oryn.workflows.dsl import WorkflowDefinition, validate_definition
 
 SYSTEM = """You turn a business owner's description of an operational workflow into Oryn OS workflow JSON.
 Steps run in order unless `next` (or a condition's then/else) says otherwise; use "end" to stop.
-Agent roles: sales, support, scheduler, reporting, ops. Notify channels: email, sms.
+Agents (put the key in an agent step's "role"):
+{agents}
+Notify channels: email, sms.
 Condition expressions use paths like blackboard.qualified or trigger.budget_usd with == != > >= < <= and/or.
 Only include steps the description asks for. Put approval thresholds in policies.approval.
 When the description says what to do if a step fails or gets stuck, set that step's on_failure:
@@ -21,10 +23,24 @@ When the description says what to do if a step fails or gets stuck, set that ste
 A spending cap per run ("spend at most $N per run") goes in policies.limits.max_cost_usd."""
 
 
-async def draft_workflow(text: str, provider: LLMProvider | None = None) -> DraftResult:
+BUILT_IN = [
+    ("sales", "Sales", "qualifies leads"),
+    ("support", "Support", "answers customer questions"),
+    ("scheduler", "Scheduler", "books appointments"),
+    ("reporting", "Reporting", "sends summaries"),
+    ("ops", "Billing ops", "chases overdue invoices"),
+]
+
+
+async def draft_workflow(
+    text: str, provider: LLMProvider | None = None, agents: list[tuple[str, str, str]] | None = None
+) -> DraftResult:
+    """``agents`` is the workspace's (key, name, description) list; the five built-in roles otherwise."""
+    agents = agents or BUILT_IN
+    named = [(k, n) for k, n, _ in agents]
     provider = provider or _provider()
     if isinstance(provider, ReplayProvider) or not text.strip():
-        return compile_offline(text)
+        return compile_offline(text, named)
     shots = "\n\n".join(
         f"Description: {ex}\nJSON: {json.dumps(d.model_dump(mode='json', by_alias=True))}"
         for ex in EXAMPLES[:3]
@@ -33,7 +49,9 @@ async def draft_workflow(text: str, provider: LLMProvider | None = None) -> Draf
     try:
         res = await provider.complete(
             model=get_settings().default_model,
-            system=SYSTEM + "\n\nExamples:\n" + shots,
+            system=SYSTEM.replace("{agents}", "\n".join(f"- {k}: {n} ({d or 'no description'})" for k, n, d in agents))
+            + "\n\nExamples:\n"
+            + shots,
             messages=[ChatMessage(role="user", content=f"Description: {text}")],
             tools=[],
             response_schema=WorkflowDefinition,
@@ -41,7 +59,7 @@ async def draft_workflow(text: str, provider: LLMProvider | None = None) -> Draf
         )
         definition = WorkflowDefinition.model_validate_json(res.text)
     except Exception as e:  # never leave the user with nothing: fall back to the deterministic compiler
-        fallback = compile_offline(text)
+        fallback = compile_offline(text, named)
         fallback.warnings.insert(0, f"The AI drafter failed ({type(e).__name__}); used the offline compiler instead.")
         return fallback
     return DraftResult(definition=definition, errors=validate_definition(definition))
