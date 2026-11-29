@@ -12,10 +12,12 @@ events.
 | API | Auth (JWT, API keys), tenant context, RBAC, event ingest, channel webhooks, approvals, metrics, SSE | `backend/oryn/api/` |
 | Run workflow | Interprets a pinned workflow definition: agent steps, conditions, approval gates, waits, notifications, parallel steps; handoffs; per-step failure policies; run-wide limits; compensation | `backend/oryn/orchestration/run_workflow.py` |
 | Conversation workflow | One long-lived workflow per customer conversation; each message is a Temporal Update that returns the reply | `backend/oryn/orchestration/conversation_workflow.py` |
+| Schedule workflow | One per scheduled task: plans the next run in an activity, sleeps, starts the run as an abandoned child; stops when its generation is stale | `backend/oryn/orchestration/schedule_workflow.py`, `backend/oryn/services/schedules.py` |
 | MCP action workflow | A side-effecting tool call from an external MCP client, held for approval | `backend/oryn/orchestration/mcp_action_workflow.py` |
 | Activities | Every side effect: agent steps, approvals, idempotent action execution, notifications, outcomes, compensation | `backend/oryn/orchestration/activities.py` |
 | Agent loop | LangGraph state machine (think → act) with approval interception, questions for a person, repeat detection, handoffs, memory, and budget and iteration caps that pause rather than end | `backend/oryn/agents/graph.py`, `backend/oryn/agents/runner.py` |
-| LLM providers | Claude (Anthropic SDK) and the offline Replay provider, same interface | `backend/oryn/llm/` |
+| LLM providers | A model catalog; Claude (Anthropic SDK), OpenAI / xAI / open-weight models (one OpenAI-compatible adapter) and the offline Replay provider behind one interface, routed per model | `backend/oryn/llm/` |
+| Scheduling | A pure cadence engine (interval, daily, weekly, monthly, once, cron; time zones and DST) shared by the scheduler and the calendar | `backend/oryn/scheduling/cadence.py` |
 | Tool registry | Typed tools with risk level, side-effect flag and money fields | `backend/oryn/tools/` |
 | Policies | Approval policy, escalation ladder and approve-with-edits rules (pure functions) | `backend/oryn/policies/` |
 | Connectors | CRM, Calendar, Billing, Messaging, Database, Docs interfaces; sandbox, Twilio, SMTP implementations | `backend/oryn/connectors/` |
@@ -80,6 +82,17 @@ with no enabled agent, an approval nobody in the workspace can give, a second wo
 trigger, a cost limit below what recent runs cost. `POST /api/workflows/preview` walks the definition over
 recent real events and the facts their runs recorded, without starting anything. Versions are immutable;
 `/diff` compares any two and `/rollback` makes an old one current again as a new version.
+
+### Scheduled tasks and the calendar
+A task is a `schedules` row: a target (a workflow with a trigger payload, or an agent with a goal), a
+cadence and its options. Saving it starts `OrynScheduleWorkflow` (id `schedule:<tenant>:<task>`), which
+loops: `plan_schedule` (activity) works out the next occurrence after skips, window, max runs and jitter;
+the workflow sleeps until then; `prepare_scheduled_run` (activity) creates the run row (and event)
+idempotently per occurrence, honouring overlap, catch-up and "ask a person first" (a gate step in front
+of the run); the workflow starts the run as a child with `ABANDON`. Every edit bumps `generation` and
+restarts the scheduler, so an old timer can't fire. The worker re-starts missing schedulers on boot.
+`GET /api/calendar` merges the same occurrences with past scheduled runs, bookings and blocks, runs
+whose wait step is sleeping (`runs.wake_at`) and pending request deadlines.
 
 ### Conversation turn
 The chat API or a Twilio webhook calls `send_message`, which starts the conversation workflow if needed

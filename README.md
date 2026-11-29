@@ -81,7 +81,7 @@ the demo stays responsive meanwhile). The stack uses about 1 GB of RAM.
 
 Password for every demo account: `oryn-demo` (local demo only).
 
-**Six minutes to see what it does:** [docs/demo.md](docs/demo.md). The short version:
+**Seven minutes to see what it does:** [docs/demo.md](docs/demo.md). The short version:
 
 1. *Simulators → "New lead asking for a 15% discount"*. Watch it appear on the Overview board.
 2. Sign in as the admin in another window, approve the discount under *Approvals*.
@@ -99,6 +99,8 @@ Password for every demo account: `oryn-demo` (local demo only).
 | **Agents ask instead of dying** | When an agent can't finish, it asks a person and carries on: `control.ask_human` questions, per-step **failure policies** (`on_failure`: retry, then ask a person to retry with a note, skip or stop, or jump to a fallback step), budget caps that pause for "allow more", **repeat detection** for agents stuck calling the same tool, and run-wide spend and step limits. Every kind is the same durable, escalating, audited request. See [ADR 0005](docs/adr/0005-ask-dont-die.md). |
 | **Retries and recovery** | One error classifier decides retry vs. give up; side effects are idempotent; failed runs compensate (cancel bookings). |
 | **Voice, SMS, email, chat, API agents** | Twilio SMS and voice webhooks (TwiML), inbound email, a website chat API and a public `/v1` agent API, all backed by one conversation workflow using Temporal Updates. |
+| **Scheduled tasks and a calendar** | Run a workflow, or give an agent a goal ("check overdue invoices and text reminders"), on any cadence: every N minutes, weekdays at 8:30, the last day of the month, once, or cron, in the task's own time zone with daylight saving handled. Every behaviour is an option: start/end window, max runs, skip if the last run is still going, catch up after downtime, random delay, ask a person first, model override, failure policy, skip one run. The **calendar** shows upcoming and past scheduled runs, bookings, runs waiting on a timer and request deadlines; block time there and agents won't book into it. See [ADR 0006](docs/adr/0006-one-durable-scheduler-per-task.md). |
+| **Models from any provider** | Claude, OpenAI (GPT-6, GPT-5.4), xAI (Grok 4.x) and open-weight models (gpt-oss, Qwen, DeepSeek, Gemma) through any OpenAI-compatible server (Ollama, vLLM, OpenRouter). Each agent has a model and ordered fallbacks; a workflow step or scheduled task can override it ("… using grok-4.7"). The catalog carries prices, so cost reports stay right. |
 | **Natural-language workflow builder** | "When a new lead arrives, have the sales agent qualify it… If it fails, try again once, then ask a manager. Spend at most $1 per run." compiles to a validated workflow graph (deterministic grammar offline, Claude when configured). Before saving, a **check** flags what's valid but probably wrong (a role with no agent, an approval nobody can give, a duplicate trigger); a **path preview** runs the draft's conditions over recent real events; saved versions have a **diff** and **restore**. |
 | **Integrations** | CRM, calendar, billing, messaging, internal database and knowledge base behind typed interfaces: stateful sandbox implementations, plus real Twilio and SMTP. |
 | **MCP** | An MCP server exposes a tenant's tools to any MCP client, with the same approval controls. |
@@ -156,7 +158,7 @@ Copy `.env.example` to `.env` and set what you need, then `make up` again.
 
 | Variable | Effect |
 |---|---|
-| `LLM_PROVIDER=anthropic`, `ANTHROPIC_API_KEY` | Agents and the workflow builder use Claude (`claude-opus-5-5` by default, configurable per agent). Server-side refusal fallbacks are enabled. |
+| `LLM_PROVIDER=auto` plus any of `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `XAI_API_KEY`, `OPEN_MODELS_BASE_URL` (+ `OPEN_MODELS_API_KEY`) | Each agent's model goes to its provider (`claude-opus-5-5` by default; `LLM_PROVIDER=anthropic` still works). A model whose provider has no key runs on the offline model, labelled simulated, unless `LLM_UNCONFIGURED=fail`. `OPEN_MODEL_ALIASES` maps catalog ids to your server's names, e.g. `{"open/gpt-oss-20b": "gpt-oss:20b"}`. |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, `PUBLIC_BASE_URL` | Real SMS; inbound SMS/voice webhooks verify Twilio signatures. Point your number at `/api/webhooks/<tenant>/twilio/{sms,voice}`. |
 | `SMTP_URL`, `SMTP_FROM` | Real outbound email. |
 | `SANDBOX_FAILURE_RATE`, `SANDBOX_LATENCY_MS` | Make the sandbox systems flaky to watch retries (also adjustable per connector in the UI). |
@@ -166,7 +168,7 @@ every message and a retry can never text a customer twice.
 
 ## Engineering
 
-- **Tests:** 340 backend tests (pytest against real Postgres and Redis; Temporal workflows on the SDK's time-skipping test server), 32 frontend tests (Vitest), and a Playwright end-to-end test of the golden path against the running stack.
+- **Tests:** 381 backend tests (pytest against real Postgres and Redis; Temporal workflows on the SDK's time-skipping test server), 36 frontend tests (Vitest), and a Playwright end-to-end test of the golden path against the running stack.
 - **Static checks:** ruff, mypy (clean), TypeScript strict, ESLint. CI runs all of it plus image builds ([.github/workflows/ci.yml](.github/workflows/ci.yml)).
 - **Chaos:** [scripts/chaos.sh](scripts/chaos.sh) kills the worker mid-step against the Docker stack and asserts the run completes with exactly one booking.
 - **Bugs found by running it for real**, each fixed with a regression test first (write-ups in [docs/interview-guide.md](docs/interview-guide.md#bugs-found-by-running-the-system)):

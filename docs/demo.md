@@ -1,4 +1,4 @@
-# Six-minute demo
+# Seven-minute demo
 
 Start the stack with `make up` and open http://localhost:5173. The Overview fills with two weeks of
 history over the first few minutes; you can start the demo straight away.
@@ -51,7 +51,16 @@ marked *interrupted*, followed by a retry.
    the workflow's "if the support agent gets stuck, ask a manager" turned it into a choice of retry (with
    a note for the agent), skip or stop.
 
-## 6. Build a workflow from a sentence (45 seconds)
+## 6. The calendar and scheduled tasks (60 seconds)
+Open *Calendar*. The week shows what the agents will do (the *Morning invoice sweep* every weekday at
+8:30, the weekly KPI report on Monday, *Month-end numbers* on the last day), the meetings they booked,
+and any request deadlines. Click a run: skip just that one, or run it now. Click an empty slot: block
+the time (agents won't book into it) or schedule a task there. Under *Schedules*, try *New scheduled
+task* → *Monthly* → "1, 15, last": the preview names the next five runs. *More options* has the rest
+(window, max runs, overlap, catch-up, random delay, ask first). On *Agents*, pick any model (Claude,
+OpenAI, Grok or an open-weight model) and its fallbacks.
+
+## 7. Build a workflow from a sentence (45 seconds)
 *Workflows → New workflow*, pick an example (or type your own), *Build workflow*. Each clause is tagged
 with how it was understood; anything not understood is a visible warning, never silently dropped. Try
 "If it fails, try again once, then ask a manager. Spend at most $1 per run." The graph shows the branches
@@ -60,7 +69,7 @@ workflow on the same trigger, a role with no agent). *Preview* shows which path 
 take, and on a saved workflow *History* shows what changed between versions and restores any of them.
 Runs in progress keep the version they started with.
 
-## 7. Tenant isolation (15 seconds)
+## 8. Tenant isolation (15 seconds)
 Sign in as `owner@brightsmile.test`: a dental practice with its own agents, workflows and history, and no
 way to see Northwind's. Isolation is enforced by Postgres row-level security, not by filters in code.
 
