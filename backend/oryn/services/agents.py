@@ -132,7 +132,7 @@ def describe_changes(before: dict[str, Any] | None, after: dict[str, Any]) -> li
     return out
 
 
-class Usage(BaseModel):
+class AgentUsage(BaseModel):
     kind: str  # workflow | schedule
     id: uuid.UUID
     name: str
@@ -147,9 +147,9 @@ def _steps_for(d: WorkflowDefinition, key: str) -> list[str]:
     return out
 
 
-async def usage(s: AsyncSession, key: str) -> list[Usage]:
+async def usage(s: AsyncSession, key: str) -> list[AgentUsage]:
     """Workflows (their current version) and scheduled agent tasks that call this agent."""
-    out: list[Usage] = []
+    out: list[AgentUsage] = []
     rows = await s.execute(
         select(Workflow, WorkflowVersion)
         .join(WorkflowVersion, WorkflowVersion.id == Workflow.current_version_id)
@@ -162,14 +162,14 @@ async def usage(s: AsyncSession, key: str) -> list[Usage]:
             continue
         if steps:
             label = "step" if len(steps) == 1 else "steps"
-            out.append(Usage(kind="workflow", id=wf.id, name=wf.name, detail=f"{label} {', '.join(steps)}"))
+            out.append(AgentUsage(kind="workflow", id=wf.id, name=wf.name, detail=f"{label} {', '.join(steps)}"))
     tasks = await s.execute(
         select(Schedule).where(Schedule.target == "agent_task", Schedule.agent_role == key).order_by(Schedule.name)
     )
     from oryn.services.schedules import describe_schedule
 
     for sched in tasks.scalars():
-        out.append(Usage(kind="schedule", id=sched.id, name=sched.name, detail=describe_schedule(sched)))
+        out.append(AgentUsage(kind="schedule", id=sched.id, name=sched.name, detail=describe_schedule(sched)))
     return out
 
 

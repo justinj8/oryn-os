@@ -216,7 +216,7 @@ class PracticeOut(BaseModel):
     run_id: uuid.UUID
 
 
-class VersionOut(BaseModel):
+class AgentVersionOut(BaseModel):
     version: int
     created_at: datetime
     created_by: str | None
@@ -333,8 +333,10 @@ async def _agent(s, agent_id: uuid.UUID) -> Agent:
     return a
 
 
-@router.get("/agents/{agent_id}/usage", response_model=list[svc.Usage])
-async def agent_usage(agent_id: uuid.UUID, ctx: TenantContext = Depends(require_role(Role.viewer))) -> list[svc.Usage]:
+@router.get("/agents/{agent_id}/usage", response_model=list[svc.AgentUsage])
+async def agent_usage(
+    agent_id: uuid.UUID, ctx: TenantContext = Depends(require_role(Role.viewer))
+) -> list[svc.AgentUsage]:
     async with tenant_session(ctx.tenant_id) as s:
         return await svc.usage(s, (await _agent(s, agent_id)).key)
 
@@ -347,10 +349,10 @@ async def agent_stats(
         return await svc.stats(s, await _agent(s, agent_id), max(1, min(days, 365)))
 
 
-@router.get("/agents/{agent_id}/versions", response_model=list[VersionOut])
+@router.get("/agents/{agent_id}/versions", response_model=list[AgentVersionOut])
 async def agent_versions(
     agent_id: uuid.UUID, ctx: TenantContext = Depends(require_role(Role.viewer))
-) -> list[VersionOut]:
+) -> list[AgentVersionOut]:
     async with tenant_session(ctx.tenant_id) as s:
         await _agent(s, agent_id)
         rows = (
@@ -368,7 +370,7 @@ async def agent_versions(
     out, before = [], None
     for v, who in rows:
         out.append(
-            VersionOut(
+            AgentVersionOut(
                 version=v.version,
                 created_at=v.created_at,
                 created_by=who,
