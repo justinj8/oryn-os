@@ -149,6 +149,10 @@ function make(name: string, cadence: Cadence, extra: Partial<Schedule>): Schedul
 let schedules: Schedule[] | null = null;
 let blocks: { id: string; title: string; starts_at: string; ends_at: string }[] = [];
 
+export function allSchedules(workflows: S["WorkflowOut"][]): Schedule[] {
+  return all(workflows);
+}
+
 function all(workflows: S["WorkflowOut"][]): Schedule[] {
   if (!schedules) {
     const weekly = workflows.find((w) => w.trigger_event === "schedule.weekly");

@@ -11,6 +11,7 @@ const Overview = lazy(() => import("@/pages/Overview"));
 const Runs = lazy(() => import("@/pages/Runs"));
 const Approvals = lazy(() => import("@/pages/Approvals"));
 const Agents = lazy(() => import("@/pages/Agents"));
+const AgentNew = lazy(() => import("@/pages/AgentNew"));
 const Workflows = lazy(() => import("@/pages/Workflows"));
 const WorkflowBuilder = lazy(() => import("@/pages/WorkflowBuilder"));
 const Connectors = lazy(() => import("@/pages/Connectors"));
@@ -65,6 +66,8 @@ export const router = createBrowserRouter([
       { path: "schedules/new", element: page(<Schedules />) },
       { path: "schedules/:scheduleId", element: page(<Schedules />) },
       { path: "agents", element: page(<Agents />) },
+      { path: "agents/new", element: page(<AgentNew />) },
+      { path: "agents/:agentId", element: page(<Agents />) },
       { path: "workflows", element: page(<Workflows />) },
       { path: "workflows/new", element: page(<WorkflowBuilder />) },
       { path: "workflows/:workflowId", element: page(<WorkflowBuilder />) },

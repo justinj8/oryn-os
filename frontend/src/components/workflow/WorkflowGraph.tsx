@@ -31,7 +31,7 @@ function nextOf(steps: Step[], i: number): string {
 function describe(s: Step): [string, string] {
   switch (s.type) {
     case "agent":
-      return [`${String(s.role).replace(/^\w/, (c) => c.toUpperCase())} agent`, String(s.goal ?? "")];
+      return [`${String(s.role).replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase())} agent`, String(s.goal ?? "")];
     case "condition":
       return ["Condition", String(s.if ?? "")];
     case "approval":

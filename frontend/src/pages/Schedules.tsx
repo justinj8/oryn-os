@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
+import { useAgents } from "@/components/agents/form";
 import { CadencePicker, defaultsFor, formatIn, fromLocalInput, TIMEZONES, toLocalInput, type Cadence } from "@/components/schedules/CadencePicker";
 import { ModelSelect } from "@/components/models/ModelSelect";
 import { Button, cx, Empty, ErrorNote, PageHeader, Section, Segmented, Skeleton, Switch } from "@/components/ui";
@@ -12,7 +13,6 @@ import { ago, humanize } from "@/lib/format";
 
 type Schedule = S["ScheduleOut"];
 type Spec = Omit<S["ScheduleSpec"], "cadence"> & { cadence: Cadence };
-const ROLES = ["sales", "support", "scheduler", "reporting", "ops"] as const;
 const FAILURE = {
   stop: { label: "Stop the run", policy: null },
   ask: { label: "Ask a person (retry, skip or stop)", policy: { then: "ask" } },
@@ -91,6 +91,10 @@ function Editor({ existing, tenantTz }: { existing?: Schedule; tenantTz: string 
   const editable = can("admin");
   const set = (patch: Partial<Spec>) => setSpec((s) => ({ ...s, ...patch }));
   const workflows = useQuery({ queryKey: ["workflows"], queryFn: () => api.get<S["WorkflowOut"][]>("/api/workflows") });
+  const agents = useAgents();
+  // The agent it runs: the one chosen, or the workspace's ops agent, or its first agent.
+  const keys = agents.data?.map((a) => a.key) ?? [];
+  const agentKey = spec.agent_role && (keys.length === 0 || keys.includes(spec.agent_role)) ? spec.agent_role : keys.includes("ops") ? "ops" : keys[0];
   const payloadError = useMemo(() => {
     try {
       const v = JSON.parse(payloadText || "{}");
@@ -102,7 +106,7 @@ function Editor({ existing, tenantTz }: { existing?: Schedule; tenantTz: string 
 
   const save = useMutation({
     mutationFn: () => {
-      const body = { ...spec, payload: JSON.parse(payloadText || "{}") };
+      const body = { ...spec, agent_role: spec.target === "agent_task" ? agentKey : spec.agent_role, payload: JSON.parse(payloadText || "{}") };
       if (!existing) return api.post<Schedule>("/api/schedules", body);
       // What runs (target, workflow, agent) is fixed once created; everything else can change.
       const patch: Record<string, unknown> = { ...body };
@@ -224,10 +228,12 @@ function Editor({ existing, tenantTz }: { existing?: Schedule; tenantTz: string 
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
             <label className="block text-[12.5px] text-ink-2">
               Agent
-              <select className="field mt-1 w-full" value={spec.agent_role ?? "ops"} disabled={!!existing} onChange={(e) => set({ agent_role: e.target.value as Spec["agent_role"] })}>
-                {ROLES.map((r) => (
-                  <option key={r} value={r}>
-                    {humanize(r)}
+              <select className="field mt-1 w-full" value={agentKey ?? ""} disabled={!!existing} onChange={(e) => set({ agent_role: e.target.value })}>
+                {existing && !keys.includes(existing.agent_role ?? "") && <option value={existing.agent_role ?? ""}>{humanize(existing.agent_role ?? "agent")}</option>}
+                {agents.data?.map((a) => (
+                  <option key={a.key} value={a.key}>
+                    {a.name}
+                    {a.enabled ? "" : " (turned off)"}
                   </option>
                 ))}
               </select>

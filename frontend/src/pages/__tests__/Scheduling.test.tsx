@@ -119,6 +119,9 @@ test("an agent's model and fallbacks are chosen from every provider", async () =
   const spy = respond((url) => {
     if (url.pathname === "/api/agents") return [agent];
     if (url.pathname === "/api/models") return [model("claude-opus-5-5", "Anthropic (Claude)", "Claude Opus 5.5"), model("grok-4.7", "xAI (Grok)", "Grok 4.7"), model("open/gpt-oss-20b", "Open-weight models", "gpt-oss 20B")];
+    if (url.pathname === "/api/agents/templates") return [];
+    if (url.pathname.endsWith("/versions") || url.pathname.endsWith("/usage")) return [];
+    if (url.pathname.endsWith("/stats")) return { days: 30, runs: 0, finished: 0, failed: 0, asked_a_person: 0, declined: 0, cost_usd: "0", avg_cost_usd: null, last_run_at: null, memories: 0, practice_runs: 0 };
     if (url.pathname.startsWith("/api/agents/")) return agent;
     return [];
   });

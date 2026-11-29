@@ -7,7 +7,8 @@
  * agent steps a recorded run took, stops for approval, and finishes once someone decides.
  */
 import type { S } from "@/api/client";
-import { calendar, DEMO_MODELS, DemoScheduleError, preview, scheduleGet, scheduleWrite } from "./scheduling";
+import { agentRequest, DemoAgentError, withKeys, type DemoWorkflow } from "./agents";
+import { allSchedules, calendar, DEMO_MODELS, DemoScheduleError, preview, scheduleGet, scheduleWrite } from "./scheduling";
 import raw from "./snapshot.json";
 
 type Run = S["RunOut"];
@@ -81,6 +82,7 @@ const runs = new Map<string, Entry>(Object.entries(data.runs));
 let approvals: Approval[] = (data.get["/api/approvals"] as Approval[]) ?? [];
 const lists: Record<string, unknown[]> = {};
 for (const k of ["/api/agents", "/api/workflows", "/api/connectors", "/api/members", "/api/api-keys", "/api/memories"]) lists[k] = [...((data.get[k] as unknown[]) ?? [])];
+lists["/api/agents"] = withKeys(lists["/api/agents"] as S["AgentOut"][], new Date(Date.now() - 20 * 86_400_000).toISOString());
 let traffic = { enabled: false, rate_per_min: 4 };
 
 const ROLES = ["viewer", "operator", "admin", "owner"] as const;
@@ -405,7 +407,7 @@ function demoDecision(a: Approval, b: Record<string, unknown>): { approved: bool
 
 function demoCheck(d: Definitionish | undefined, workflowId?: string) {
   if (!d?.trigger?.event || !Array.isArray(d.steps)) return { errors: ["trigger: Field required"], findings: [] };
-  const agents = (lists["/api/agents"] as S["AgentOut"][]).filter((x) => x.enabled).map((x) => x.role as string);
+  const agents = (lists["/api/agents"] as S["AgentOut"][]).filter((x) => x.enabled).map((x) => x.key);
   const findings: S["Finding"][] = [];
   for (const step of d.steps.flatMap((x) => (x.type === "parallel" ? (x.branches ?? []) : x.type === "agent" ? [x] : []))) {
     if (step.role && !agents.includes(step.role))
@@ -456,13 +458,25 @@ export async function demoRequest(method: string, path: string, query: Query = {
       if (got !== undefined) return got;
     }
     if (method === "POST" && path === "/api/schedules/preview") return preview(b);
+    if (path.startsWith("/api/agents")) {
+      const done = agentRequest(method, path, b, {
+        agents: () => lists["/api/agents"] as S["AgentOut"][],
+        setAgents: (a) => (lists["/api/agents"] = a),
+        workflows: workflows.map((w) => ({ ...w, definition: (data.get[`/api/workflows/${w.id}`] as DemoWorkflow | undefined)?.definition })),
+        schedules: allSchedules(workflows),
+        runs: [...runs.values()],
+        user: session.role === "owner" ? data.user.name : `${session.role.charAt(0).toUpperCase()}${session.role.slice(1)} (demo)`,
+        need,
+      });
+      if (done !== undefined) return done;
+    }
     if (path.startsWith("/api/schedules") || path.startsWith("/api/calendar/blocks")) {
       if (method !== "GET") need(path === "/api/schedules" || method === "PATCH" || (method === "DELETE" && path.startsWith("/api/schedules")) ? "admin" : "operator");
       const done = scheduleWrite(method, path, b, workflows);
       if (done !== undefined || method === "DELETE") return done;
     }
   } catch (e) {
-    if (e instanceof DemoScheduleError) throw new DemoError(e.status, e.message);
+    if (e instanceof DemoScheduleError || e instanceof DemoAgentError) throw new DemoError(e.status, e.message);
     throw e;
   }
 

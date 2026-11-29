@@ -671,6 +671,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agents/templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Agent Templates */
+        get: operations["agent_templates_api_agents_templates_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Draft
+         * @description A starting point from plain words. Nothing is saved: a person reviews it first.
+         */
+        post: operations["draft_api_agents_draft_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agents/{agent_id}": {
         parameters: {
             query?: never;
@@ -682,11 +719,80 @@ export interface paths {
         get: operations["get_agent_api_agents__agent_id__get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /** Delete Agent */
+        delete: operations["delete_agent_api_agents__agent_id__delete"];
         options?: never;
         head?: never;
         /** Update Agent */
         patch: operations["update_agent_api_agents__agent_id__patch"];
+        trace?: never;
+    };
+    "/api/agents/{agent_id}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Agent Usage */
+        get: operations["agent_usage_api_agents__agent_id__usage_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/{agent_id}/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Agent Stats */
+        get: operations["agent_stats_api_agents__agent_id__stats_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/{agent_id}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Agent Versions */
+        get: operations["agent_versions_api_agents__agent_id__versions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/{agent_id}/versions/{version}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Restore Version */
+        post: operations["restore_version_api_agents__agent_id__versions__version__restore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/models": {
@@ -755,6 +861,26 @@ export interface paths {
         post?: never;
         /** Delete Memory */
         delete: operations["delete_memory_api_memories__memory_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/{agent_id}/practice": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Practice
+         * @description Run the agent once on a goal. It reads real data; anything it would change is only simulated.
+         */
+        post: operations["practice_api_agents__agent_id__practice_post"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1151,11 +1277,77 @@ export interface components {
              */
             tone: "hold" | "fail" | "divert" | "clear" | "neutral";
         };
+        /** AgentDraft */
+        AgentDraft: {
+            /** Name */
+            name: string;
+            /** Key */
+            key: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            role: components["schemas"]["AgentRole"];
+            /**
+             * System Prompt
+             * @default
+             */
+            system_prompt: string;
+            /**
+             * Allowed Tools
+             * @default []
+             */
+            allowed_tools: string[];
+            /** @default act_with_approval */
+            autonomy: components["schemas"]["Autonomy"];
+            /**
+             * Max Tokens Per Run
+             * @default 20000
+             */
+            max_tokens_per_run: number;
+            /**
+             * Max Cost Usd Per Run
+             * @default 0.50
+             */
+            max_cost_usd_per_run: string;
+            /** Model */
+            model?: string | null;
+            /** Template */
+            template?: string | null;
+        };
+        /** AgentDraftResult */
+        AgentDraftResult: {
+            draft: components["schemas"]["AgentDraft"];
+            /**
+             * Notes
+             * @default []
+             */
+            notes: string[];
+            /**
+             * Source
+             * @default offline
+             * @enum {string}
+             */
+            source: "model" | "offline";
+        };
         /** AgentIn */
         AgentIn: {
             /** Name */
             name: string;
+            /** Key */
+            key?: string | null;
             role: components["schemas"]["AgentRole"];
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Note
+             * @default
+             */
+            note: string;
             /**
              * Channels
              * @default []
@@ -1220,7 +1412,14 @@ export interface components {
             id: string;
             /** Name */
             name: string;
+            /** Key */
+            key: string;
             role: components["schemas"]["AgentRole"];
+            /**
+             * Description
+             * @default
+             */
+            description: string;
             /** Channels */
             channels: string[];
             /** Model */
@@ -1251,6 +1450,13 @@ export interface components {
         AgentPatch: {
             /** Name */
             name?: string | null;
+            /** Description */
+            description?: string | null;
+            /**
+             * Note
+             * @default
+             */
+            note: string;
             /** System Prompt */
             system_prompt?: string | null;
             /** Allowed Tools */
@@ -1284,6 +1490,31 @@ export interface components {
          * @enum {string}
          */
         AgentRole: "sales" | "support" | "scheduler" | "reporting" | "ops";
+        /** AgentStats */
+        AgentStats: {
+            /** Days */
+            days: number;
+            /** Runs */
+            runs: number;
+            /** Finished */
+            finished: number;
+            /** Failed */
+            failed: number;
+            /** Asked A Person */
+            asked_a_person: number;
+            /** Declined */
+            declined: number;
+            /** Cost Usd */
+            cost_usd: string;
+            /** Avg Cost Usd */
+            avg_cost_usd: string | null;
+            /** Last Run At */
+            last_run_at: string | null;
+            /** Memories */
+            memories: number;
+            /** Practice Runs */
+            practice_runs: number;
+        };
         /** AgentStep */
         AgentStep: {
             /** Id */
@@ -1295,12 +1526,47 @@ export interface components {
              * @enum {string}
              */
             type: "agent";
-            role: components["schemas"]["AgentRole"];
+            /** Role */
+            role: string;
             /** Goal */
             goal: string;
             on_failure?: components["schemas"]["FailurePolicy"] | null;
             /** Model */
             model?: string | null;
+        };
+        /** AgentUsage */
+        AgentUsage: {
+            /** Kind */
+            kind: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Detail */
+            detail: string;
+        };
+        /** AgentVersionOut */
+        AgentVersionOut: {
+            /** Version */
+            version: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Created By */
+            created_by: string | null;
+            /** Note */
+            note: string;
+            /** Changes */
+            changes: string[];
+            /** Config */
+            config: {
+                [key: string]: unknown;
+            };
         };
         /** ApiKeyCreated */
         ApiKeyCreated: {
@@ -1753,13 +2019,6 @@ export interface components {
             /** Changes */
             changes: components["schemas"]["Change"][];
         };
-        /** DraftIn */
-        DraftIn: {
-            /** Text */
-            text: string;
-            /** Workflow Id */
-            workflow_id?: string | null;
-        };
         /** DraftOut */
         DraftOut: {
             definition: components["schemas"]["WorkflowDefinition"] | null;
@@ -2183,6 +2442,23 @@ export interface components {
              */
             limits: components["schemas"]["RunLimits"];
         };
+        /** PracticeIn */
+        PracticeIn: {
+            /** Goal */
+            goal: string;
+            /** Details */
+            details?: {
+                [key: string]: unknown;
+            };
+        };
+        /** PracticeOut */
+        PracticeOut: {
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+        };
         /** PreviewOut */
         PreviewOut: {
             /** Description */
@@ -2502,7 +2778,8 @@ export interface components {
             payload: {
                 [key: string]: unknown;
             };
-            agent_role?: components["schemas"]["AgentRole"] | null;
+            /** Agent Role */
+            agent_role?: string | null;
             /** Goal */
             goal?: string | null;
             /** Model */
@@ -2658,6 +2935,23 @@ export interface components {
              * Format: date-time
              */
             checked_at: string;
+        };
+        /** TemplateOut */
+        TemplateOut: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            role: components["schemas"]["AgentRole"];
+            /** Description */
+            description: string;
+            /** Allowed Tools */
+            allowed_tools: string[];
+            autonomy: components["schemas"]["Autonomy"];
+            /** Instructions */
+            instructions: string;
+            /** Example Goal */
+            example_goal: string;
         };
         /** TimeseriesPoint */
         TimeseriesPoint: {
@@ -2901,6 +3195,11 @@ export interface components {
              */
             owner_amount_usd_over: number;
         };
+        /** DraftIn */
+        oryn__api__routes__agents__DraftIn: {
+            /** Text */
+            text: string;
+        };
         /** PreviewIn */
         oryn__api__routes__schedules__PreviewIn: {
             cadence: components["schemas"]["Cadence"];
@@ -2918,6 +3217,13 @@ export interface components {
              * @default 5
              */
             count: number;
+        };
+        /** DraftIn */
+        oryn__api__routes__workflows__DraftIn: {
+            /** Text */
+            text: string;
+            /** Workflow Id */
+            workflow_id?: string | null;
         };
         /** PreviewIn */
         oryn__api__routes__workflows__PreviewIn: {
@@ -4050,7 +4356,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["DraftIn"];
+                "application/json": components["schemas"]["oryn__api__routes__workflows__DraftIn"];
             };
         };
         responses: {
@@ -4434,6 +4740,74 @@ export interface operations {
             };
         };
     };
+    agent_templates_api_agents_templates_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    draft_api_agents_draft_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["oryn__api__routes__agents__DraftIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentDraftResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_agent_api_agents__agent_id__get: {
         parameters: {
             query?: never;
@@ -4468,6 +4842,38 @@ export interface operations {
             };
         };
     };
+    delete_agent_api_agents__agent_id__delete: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     update_agent_api_agents__agent_id__patch: {
         parameters: {
             query?: never;
@@ -4485,6 +4891,145 @@ export interface operations {
                 "application/json": components["schemas"]["AgentPatch"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    agent_usage_api_agents__agent_id__usage_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentUsage"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    agent_stats_api_agents__agent_id__stats_get: {
+        parameters: {
+            query?: {
+                days?: number;
+            };
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentStats"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    agent_versions_api_agents__agent_id__versions_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentVersionOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    restore_version_api_agents__agent_id__versions__version__restore_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                agent_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -4625,6 +5170,44 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    practice_api_agents__agent_id__practice_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PracticeIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PracticeOut"];
+                };
             };
             /** @description Validation Error */
             422: {
