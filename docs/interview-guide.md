@@ -25,7 +25,7 @@ Use the golden path: a lead that asks for a 15% discount.
 | 2 | Event stored idempotently; matching workflows found; `runs` rows committed; `OrynRunWorkflow` started with a deterministic id | `backend/oryn/services/ingest.py:45` |
 | 3 | Workflow interprets the pinned definition and schedules the Sales step | `backend/oryn/orchestration/run_workflow.py:547` |
 | 4 | Activity opens one tenant-scoped transaction, loads the agent thread, runs LangGraph | `backend/oryn/orchestration/activities.py`, `backend/oryn/agents/runner.py:63` |
-| 5 | Sales proposes `crm.apply_discount`; the loop evaluates the approval policy and stops with a `PendingAction` | `backend/oryn/agents/graph.py:322` |
+| 5 | Sales proposes `crm.apply_discount`; the loop evaluates the approval policy and stops with a `PendingAction` | `backend/oryn/agents/graph.py:373` |
 | 6 | Workflow records the approval and waits durably, escalating on timeout | `backend/oryn/orchestration/approval_loop.py:66` |
 | 7 | Admin approves; the API flips the row with a compare-and-set, then signals | `backend/oryn/services/approvals.py:150` |
 | 8 | `execute_action` applies the discount with the original idempotency key; Sales resumes and hands off | `backend/oryn/orchestration/run_workflow.py` |
@@ -93,11 +93,11 @@ returns "approved" and the workflow honors it (`backend/oryn/orchestration/appro
 
 **Where it's used.** In the agent loop, transient errors fail the whole step, so Temporal retries it from
 a clean transaction, and permanent errors go back to the model as a tool result so it can choose another
-path (`backend/oryn/agents/graph.py:356`). In activities, it maps to Temporal's `ApplicationError` with
+path (`backend/oryn/agents/graph.py:394`). In activities, it maps to Temporal's `ApplicationError` with
 `non_retryable` or a longer `next_retry_delay`.
 
 ### 4. Approval interception in the agent loop
-`backend/oryn/agents/graph.py:314` (`_business_tool`).
+`backend/oryn/agents/graph.py:352` (`_business_tool`).
 
 **The key design decision in the project:** a side-effecting tool that needs approval is *never executed
 inside the agent loop*. The loop returns a `PendingAction`, the activity ends, and the **workflow** waits.

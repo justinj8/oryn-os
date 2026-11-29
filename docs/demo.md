@@ -1,4 +1,4 @@
-# Seven-minute demo
+# Eight-minute demo
 
 Start the stack with `make up` and open http://localhost:5173. The Overview fills with two weeks of
 history over the first few minutes; you can start the demo straight away.
@@ -60,16 +60,25 @@ task* → *Monthly* → "1, 15, last": the preview names the next five runs. *Mo
 (window, max runs, overlap, catch-up, random delay, ask first). On *Agents*, pick any model (Claude,
 OpenAI, Grok or an open-weight model) and its fallbacks.
 
-## 7. Build a workflow from a sentence (45 seconds)
+## 7. Make an agent and try it (60 seconds)
+*Agents → New agent*. Type "An agent called Dunning that chases overdue invoices by email and text.
+Check with me before sending anything. Never contact customers on weekends." and *Draft it*: it's built
+on Collections, keeps your rule, asks before sending, and lists what it assumed. *Create agent*, then
+*Try it* with "Chase every invoice more than 14 days overdue": the steps show what it read, what it
+*would* send and who it would have asked, and nothing was sent. Change how much it may do alone and save;
+*History* shows the change and can restore the original. In a workflow, "have the dunning agent …" now
+names it.
+
+## 8. Build a workflow from a sentence (45 seconds)
 *Workflows → New workflow*, pick an example (or type your own), *Build workflow*. Each clause is tagged
 with how it was understood; anything not understood is a visible warning, never silently dropped. Try
 "If it fails, try again once, then ask a manager. Spend at most $1 per run." The graph shows the branches
 and what happens when a step fails. Before you save, the check lists anything worth a look (another
-workflow on the same trigger, a role with no agent). *Preview* shows which path recent real events would
+workflow on the same trigger, an agent that doesn't exist). *Preview* shows which path recent real events would
 take, and on a saved workflow *History* shows what changed between versions and restores any of them.
 Runs in progress keep the version they started with.
 
-## 8. Tenant isolation (15 seconds)
+## 9. Tenant isolation (15 seconds)
 Sign in as `owner@brightsmile.test`: a dental practice with its own agents, workflows and history, and no
 way to see Northwind's. Isolation is enforced by Postgres row-level security, not by filters in code.
 

@@ -51,6 +51,17 @@ conversation. Transient tool errors fail the step, and Temporal retries it from 
 permanent errors go back to the model as tool results. Spans are written on a separate connection pool
 in their own short transactions, so the trace survives even when the step rolls back.
 
+### Making and trying agents
+Each agent has a `key` (what workflows, schedules and hand-offs name) and a `role`, which now means what
+it's built on: its starting tools and which Replay script plays it offline. The five built-ins have
+`key == role`. The runner looks agents up by key and tells each one its enabled teammates; a hand-off
+to anyone else goes back to the model as a tool error. `POST /api/agents/draft` turns a description into
+a reviewable draft (keyword rules over templates offline, a model when live). Every settings change
+that changes something is a row in `agent_versions`. `POST /api/agents/{id}/practice` starts an
+`OrynRunWorkflow` with one agent step and `practice=True`: reads run for real, side-effecting tools return
+simulated results, would-be approvals and questions become decision spans, and the run (`kind =
+"practice"`) is left out of metrics. See [ADR 0007](adr/0007-agent-keys-and-practice-runs.md).
+
 ### Approval
 When the loop proposes a side-effecting tool, `evaluate_approval` decides. If a human is needed, the step
 ends with a `PendingAction`. The workflow calls `run_approval_loop`, which records the approval and waits
@@ -77,8 +88,8 @@ and are re-checked against the approval policy for the editor's role. Retried st
 
 ### Building a workflow
 The builder compiles a description (offline grammar, or Claude), then `POST /api/workflows/check` reports
-blocking errors and findings that are valid but probably unintended: a step nothing leads to, a role
-with no enabled agent, an approval nobody in the workspace can give, a second workflow on the same
+blocking errors and findings that are valid but probably unintended: a step nothing leads to, an agent
+that doesn't exist or is turned off, an approval nobody in the workspace can give, a second workflow on the same
 trigger, a cost limit below what recent runs cost. `POST /api/workflows/preview` walks the definition over
 recent real events and the facts their runs recorded, without starting anything. Versions are immutable;
 `/diff` compares any two and `/rollback` makes an old one current again as a new version.
