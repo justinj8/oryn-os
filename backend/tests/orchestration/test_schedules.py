@@ -123,3 +123,13 @@ async def test_a_workflow_target_records_its_event(tenant) -> None:
     out, _, _ = await _prepare(tenant, sched, datetime(2026, 12, 1, 9, tzinfo=UTC))
     assert out.run_input.trigger["source"] == "cron" and out.run_input.trigger["scheduled_for"].startswith("2026-12-01")
     assert out.run_input.trigger_event_id is not None and out.run_input.workflow_version_id is not None
+
+
+async def test_runs_left_are_counted_from_now_not_from_the_range_shown(tenant) -> None:
+    from oryn.services.schedules import upcoming
+
+    sched = await make_schedule(tenant, cadence={"kind": "interval", "every": 1, "unit": "minutes"}, max_runs=2)
+    now = datetime.now(UTC)
+    next_week = now + timedelta(days=7)
+    assert upcoming(sched, next_week, next_week + timedelta(days=1), now=now) == []
+    assert len(upcoming(sched, now, now + timedelta(hours=1), now=now)) == 2

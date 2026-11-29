@@ -224,6 +224,8 @@ export default function Agents() {
   const { tenant } = useAuth();
   const agents = useQuery({ queryKey: ["agents", tenant?.tenant_id], queryFn: () => api.get<S["AgentOut"][]>("/api/agents") });
   const tools = useQuery({ queryKey: ["tools"], queryFn: () => api.get<S["ToolOut"][]>("/api/tools") });
+  const models = useModels();
+  const modelLabel = (id: string) => models.data?.find((m) => m.id === id)?.label ?? id;
   const [selected, setSelected] = useState<string | null>(null);
   const current = agents.data?.find((a) => a.id === selected) ?? agents.data?.[0];
   return (
@@ -249,7 +251,7 @@ export default function Agents() {
                   <span className={cx("h-1.5 w-1.5 rounded-full", a.enabled ? "bg-clear" : "bg-idle")} aria-hidden />
                   {a.name}
                 </span>
-                <span className="block pl-3.5 text-[13px] text-ink-3">{a.enabled ? `${AUTONOMY_SHORT[a.autonomy]} · ${a.model}` : "Turned off"}</span>
+                <span className="block pl-3.5 text-[13px] text-ink-3">{a.enabled ? `${AUTONOMY_SHORT[a.autonomy]} · ${modelLabel(a.model)}` : "Turned off"}</span>
               </button>
             ))}
           </nav>

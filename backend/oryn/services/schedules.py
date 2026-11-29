@@ -26,6 +26,7 @@ from oryn.orchestration.models import PreparedRun, RunInput
 from oryn.scheduling.cadence import Cadence, describe, next_occurrence, occurrences, validate
 from oryn.workflows.dsl import AgentStep, ApprovalStep, FailurePolicy, Trigger, WorkflowDefinition
 
+MAX_SCAN = 2000
 LATE_AFTER = timedelta(minutes=5)  # a fire this late counts as missed (downtime), see catch_up
 DEFAULT_CADENCE = {
     "schedule.weekly": Cadence(kind="weekly", weekdays=[0], times=["09:00"]),
@@ -82,18 +83,27 @@ def window(s: Schedule) -> dict[str, Any]:
     return {"anchor": s.starts_at or s.created_at, "starts_at": s.starts_at, "ends_at": s.ends_at}
 
 
-def upcoming(s: Schedule, after: datetime, until: datetime, limit: int = 500) -> list[tuple[datetime, bool]]:
-    """Occurrences in (after, until] as (instant, skipped), honouring the window and max runs."""
-    out = []
+def upcoming(
+    s: Schedule, after: datetime, until: datetime, limit: int = 500, now: datetime | None = None
+) -> list[tuple[datetime, bool]]:
+    """Occurrences in (after, until] as (instant, skipped), honouring the window and max runs.
+
+    Runs left under ``max_runs`` are counted from ``now`` (default: ``after``), so a task capped at
+    two more runs shows those two runs, not two runs at the start of whatever range is asked for."""
+    origin = min(now, after) if now is not None and s.max_runs is not None else after
     left = None if s.max_runs is None else max(0, s.max_runs - s.run_count)
     skipped = set(s.skip_occurrences or [])
-    for t in occurrences(cadence_of(s), s.timezone, after, until=until, limit=limit, **window(s)):
+    out = []
+    for t in occurrences(cadence_of(s), s.timezone, origin, until=until, limit=MAX_SCAN, **window(s)):
         is_skipped = t.isoformat() in skipped
         if left is not None and not is_skipped:
             if left == 0:
                 break
             left -= 1
-        out.append((t, is_skipped))
+        if t > after:
+            out.append((t, is_skipped))
+            if len(out) >= limit:
+                break
     return out
 
 

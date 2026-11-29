@@ -109,7 +109,7 @@ async def calendar(
 
         if "scheduled" in wanted and end > now:
             for sched in (await s.execute(select(Schedule).where(Schedule.enabled.is_(True)))).scalars():
-                for at, skipped in svc.upcoming(sched, max(start, now), end, limit=200):
+                for at, skipped in svc.upcoming(sched, max(start, now), end, limit=200, now=now):
                     items.append(
                         CalendarItem(
                             id=f"scheduled:{sched.id}:{at.isoformat()}",

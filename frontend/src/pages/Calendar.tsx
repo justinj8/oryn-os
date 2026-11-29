@@ -197,9 +197,33 @@ function Popover({ pop, close }: { pop: Pop; close: () => void }) {
 }
 
 // ------------------------------------------------------------------ views
-function Chip({ item, onOpen, style, compact }: { item: Item; onOpen: (e: React.MouseEvent, i: Item) => void; style?: CSSProperties; compact?: boolean }) {
+function Chip({ item, onOpen, style, compact, tall }: { item: Item; onOpen: (e: React.MouseEvent, i: Item) => void; style?: CSSProperties; compact?: boolean; tall?: boolean }) {
   const Icon = KIND_ICON[item.kind];
   const c = color(item);
+  if (tall) {
+    // Room for two lines: the title first (it's what people scan for), the time under it.
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpen(e, item);
+        }}
+        title={`${item.title} · ${time(item.starts_at)}`}
+        className={cx("flex w-full min-w-0 flex-col overflow-hidden rounded-md px-1.5 py-0.5 text-left text-[11.5px] leading-[16px] hover:brightness-95", item.skipped && "opacity-50 line-through", item.kind === "block" && "bg-[repeating-linear-gradient(135deg,var(--fill),var(--fill)_6px,transparent_6px,transparent_12px)]")}
+        style={{ background: item.kind === "block" ? undefined : `color-mix(in srgb, ${c} 16%, transparent)`, boxShadow: `inset 2px 0 0 ${c}`, ...style }}
+      >
+        <span className="flex min-w-0 items-center gap-1">
+          <Icon size={11} className="shrink-0" style={{ color: c }} aria-hidden />
+          <span className="truncate font-medium text-ink">{item.title}</span>
+        </span>
+        <span className="truncate tabular-nums text-ink-3">
+          {time(item.starts_at)}
+          {item.ends_at ? `–${time(item.ends_at)}` : ""}
+        </span>
+      </button>
+    );
+  }
   return (
     <button
       type="button"
@@ -289,7 +313,7 @@ function WeekView({ start, items, onItem, onSlot }: { start: Date; items: Item[]
                   const top = ((s.getHours() * 60 + s.getMinutes()) / 60) * HOUR;
                   const mins = item.ends_at ? (new Date(item.ends_at).getTime() - s.getTime()) / 60_000 : 0;
                   const height = Math.max(20, Math.min((mins / 60) * HOUR, 24 * HOUR - top));
-                  return <Chip key={item.id} item={item} onOpen={onItem} compact={height < 30} style={{ position: "absolute", top, height, left: `calc(${(lane / of) * 100}% + 2px)`, width: `calc(${100 / of}% - 4px)`, alignItems: "flex-start" }} />;
+                  return <Chip key={item.id} item={item} onOpen={onItem} compact={height < 30} tall={height >= 36} style={{ position: "absolute", top, height, left: `calc(${(lane / of) * 100}% + 2px)`, width: `calc(${100 / of}% - 4px)`, alignItems: "flex-start" }} />;
                 })}
               </div>
             );
