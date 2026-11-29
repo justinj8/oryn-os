@@ -34,6 +34,13 @@ export class DemoError extends Error {
   }
 }
 
+// The sandbox endpoints are paginated ({ items, total }); older recordings stored a bare list.
+function sandboxItems<T = never>(value: unknown): T[] {
+  if (Array.isArray(value)) return value as T[];
+  if (value && typeof value === "object" && Array.isArray((value as { items?: unknown }).items)) return (value as { items: T[] }).items;
+  return [];
+}
+
 // ---- time shift: make the recording look like it happened just now --------------------------------
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
@@ -433,7 +440,7 @@ export async function demoRequest(method: string, path: string, query: Query = {
   try {
     if (method === "GET" && path === "/api/models") return DEMO_MODELS;
     if (method === "GET" && path === "/api/calendar")
-      return calendar(query, { workflows, approvals, bookings: (data.get["/api/sandbox/calendar"] as never[]) ?? [] });
+      return calendar(query, { workflows, approvals, bookings: sandboxItems(data.get["/api/sandbox/calendar"]) });
     if (method === "GET" && path.startsWith("/api/schedules")) {
       const got = scheduleGet(path, workflows);
       if (got !== undefined) return got;
