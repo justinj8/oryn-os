@@ -4,6 +4,7 @@ from oryn import __version__
 from oryn.api.routes import (
     activity,
     admin,
+    agent_tests,
     agents,
     approvals,
     auth,
@@ -49,6 +50,7 @@ def create_app() -> FastAPI:
     app.include_router(public_v1.router)
     app.include_router(workflows.router)
     app.include_router(agents.router)
+    app.include_router(agent_tests.router)
     app.include_router(connectors.router)
     app.include_router(simulate.router)
     app.include_router(metrics.router)

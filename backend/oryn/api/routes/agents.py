@@ -24,8 +24,6 @@ from oryn.models import (
     Autonomy,
     Memory,
     MemoryScope,
-    Run,
-    RunStatus,
     User,
     agent_key_from,
 )
@@ -486,46 +484,15 @@ async def practice(
     client: Client = Depends(temporal_client),
 ) -> PracticeOut:
     """Run the agent once on a goal. It reads real data; anything it would change is only simulated."""
-    from datetime import UTC, datetime
+    from oryn.services import agent_tests
 
-    from oryn.orchestration.models import RunInput
-    from oryn.orchestration.run_workflow import OrynRunWorkflow
-    from oryn.workflows.dsl import AgentStep, Trigger, WorkflowDefinition
-
-    run_id = uuid.uuid4()
     async with tenant_session(ctx.tenant_id) as s:
         a = await _agent(s, agent_id)
         if not a.enabled:
             raise HTTPException(status.HTTP_409_CONFLICT, f"{a.name} is turned off; turn it on to try it")
-        definition = WorkflowDefinition(
-            name=f"Practice: {a.name}",
-            trigger=Trigger(event="practice"),
-            steps=[AgentStep(id="practice", role=a.key, goal=body.goal)],
-        )
-        s.add(
-            Run(
-                id=run_id,
-                tenant_id=ctx.tenant_id,
-                kind=svc.PRACTICE,
-                title=f"Practice: {a.name}",
-                temporal_workflow_id=f"{ctx.tenant_id}:practice:{run_id}",
-                status=RunStatus.running,
-                started_by_user_id=ctx.user_id,
-                started_at=datetime.now(UTC),
-            )
+        inp = agent_tests.practice_run(
+            s, a, goal=body.goal, details=body.details, title=f"Practice: {a.name}", user_id=ctx.user_id
         )
         await record_audit(s, ctx, "agent.practiced", "agent", a.id, after={"goal": body.goal[:200]})
-    await client.start_workflow(
-        OrynRunWorkflow.run,
-        RunInput(
-            tenant_id=ctx.tenant_id,
-            run_id=run_id,
-            definition=definition,
-            trigger=body.details,
-            started_by_user_id=ctx.user_id,
-            practice=True,
-        ),
-        id=f"{ctx.tenant_id}:practice:{run_id}",
-        task_queue=get_task_queue(),
-    )
-    return PracticeOut(run_id=run_id)
+    await agent_tests.start(client, [inp], get_task_queue())
+    return PracticeOut(run_id=inp.run_id)
