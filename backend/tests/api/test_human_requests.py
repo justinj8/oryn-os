@@ -147,3 +147,29 @@ async def test_gate_accepts_no_extra_fields(api, tenant) -> None:
     a = await _request(tenant, "gate")
     assert (await _decide(api, tenant, a, answer="ok")).status_code == 422
     assert (await _decide(api, tenant, a)).status_code == 200
+
+
+EMAIL = {"to": "dana@example.com", "subject": "Your quote", "body": "Hi Dana, here is your quote."}
+
+
+async def test_a_held_message_can_be_reworded_but_not_sent_somewhere_else(api, tenant) -> None:
+    a = await _request(tenant, "action", tool="messaging.send_email", args=EMAIL)
+    viewer = await make_member(tenant, Role.viewer)
+    listed = (await api.get("/api/approvals?status=pending", headers=auth_headers(viewer, tenant))).json()
+    assert sorted(listed[0]["editable_fields"]) == ["body", "subject"]
+    redirected = await _decide(api, tenant, a, edited_args={**EMAIL, "to": "someone.else@example.com"})
+    assert redirected.status_code == 422 and "to" in redirected.text
+    assert (await _stored(a)).status == ApprovalStatus.pending
+    reworded = await _decide(api, tenant, a, edited_args={**EMAIL, "body": "Hi Dana, your quote is attached."})
+    assert reworded.status_code == 200, reworded.text
+
+
+def test_recipients_and_contact_details_are_locked_like_ids() -> None:
+    from oryn.policies.edits import editable_fields
+
+    assert editable_fields({"to": "+15550101", "body": "On my way"}) == ["body"]
+    assert editable_fields({"name": "Dana", "email": "d@x.com", "phone": "+1555", "company": "Reyes"}) == [
+        "name",
+        "company",
+    ]
+    assert editable_fields({"reply_to": "a@x.com", "cc": "b@x.com", "ip_address": "1.2.3.4", "title": "t"}) == ["title"]

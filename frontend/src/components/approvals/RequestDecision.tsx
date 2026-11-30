@@ -79,7 +79,7 @@ function ArgEditor({ a, drafts, setDrafts }: { a: Request; drafts: Record<string
       </div>
       {locked.length > 0 && (
         <p className="mt-3 flex items-center gap-1.5 text-[12px] text-ink-3">
-          <Lock size={12} aria-hidden /> Stays the same: {locked.map(humanize).join(", ")}. Edits can't point the action at a different record.
+          <Lock size={12} aria-hidden /> Stays the same: {locked.map(humanize).join(", ")}. Edits can't point the action at a different record or recipient.
         </p>
       )}
     </div>
