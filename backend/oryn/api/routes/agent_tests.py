@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from temporalio.client import Client
 
-from oryn.agents.testing import Check, Expectation, suggest
+from oryn.agents.testing import Expectation, ExpectationCheck, suggest
 from oryn.api.deps import TenantContext, require_role
 from oryn.api.routes.agents import AgentPatch
 from oryn.core.audit import record_audit
@@ -46,7 +46,7 @@ class ResultOut(BaseModel):
     test_id: uuid.UUID
     test_name: str
     status: str  # running | passed | failed | error
-    checks: list[Check]
+    checks: list[ExpectationCheck]
     summary: str
     cost_usd: Decimal
     run_id: uuid.UUID | None
@@ -111,7 +111,7 @@ def _result(r: AgentTestResult, names: dict[uuid.UUID, str]) -> ResultOut:
         test_id=r.test_id,
         test_name=names.get(r.test_id, "(deleted test)"),
         status=r.status,
-        checks=[Check.model_validate(c) for c in r.checks or []],
+        checks=[ExpectationCheck.model_validate(c) for c in r.checks or []],
         summary=r.summary or "",
         cost_usd=Decimal(r.cost_usd or 0),
         run_id=r.run_id,

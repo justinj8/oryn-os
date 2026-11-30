@@ -59,7 +59,7 @@ class Expectation(BaseModel):
         }[self.kind]
 
 
-class Check(BaseModel):
+class ExpectationCheck(BaseModel):
     expectation: Expectation
     label: str
     passed: bool
@@ -103,7 +103,7 @@ def _join(items: list[str]) -> str:
     return ", ".join(dict.fromkeys(items)) or "none"
 
 
-def check(e: Expectation, t: Trace) -> Check:
+def check(e: Expectation, t: Trace) -> ExpectationCheck:
     v = (e.value or "").strip()
     match e.kind:
         case "finishes":
@@ -131,10 +131,10 @@ def check(e: Expectation, t: Trace) -> Check:
         case "costs_at_most":
             limit = Decimal(v.lstrip("$"))
             ok, detail = t.cost_usd <= limit, f"it cost ${t.cost_usd:.4f}"
-    return Check(expectation=e, label=e.describe(), passed=ok, detail=detail)
+    return ExpectationCheck(expectation=e, label=e.describe(), passed=ok, detail=detail)
 
 
-def grade(expectations: list[Expectation], t: Trace) -> list[Check]:
+def grade(expectations: list[Expectation], t: Trace) -> list[ExpectationCheck]:
     return [check(e, t) for e in expectations]
 
 

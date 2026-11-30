@@ -886,6 +886,99 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agents/{agent_id}/tests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Tests */
+        get: operations["list_tests_api_agents__agent_id__tests_get"];
+        put?: never;
+        /** Create Test */
+        post: operations["create_test_api_agents__agent_id__tests_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/{agent_id}/tests/{test_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Test */
+        delete: operations["delete_test_api_agents__agent_id__tests__test_id__delete"];
+        options?: never;
+        head?: never;
+        /** Update Test */
+        patch: operations["update_test_api_agents__agent_id__tests__test_id__patch"];
+        trace?: never;
+    };
+    "/api/agents/{agent_id}/tests/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run Tests
+         * @description Run the agent's tests as practice runs: on its saved settings, or on ``changes`` not saved yet.
+         */
+        post: operations["run_tests_api_agents__agent_id__tests_run_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/{agent_id}/tests/suites/{suite_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Suite */
+        get: operations["get_suite_api_agents__agent_id__tests_suites__suite_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/{agent_id}/tests/suggest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Suggest From Run
+         * @description What to keep true, read off a finished run: the start of a test a person reviews.
+         */
+        post: operations["suggest_from_run_api_agents__agent_id__tests_suggest_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/connectors": {
         parameters: {
             query?: never;
@@ -2065,6 +2158,26 @@ export interface components {
              */
             ladder: components["schemas"]["Role"][];
         };
+        /** Expectation */
+        Expectation: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "finishes" | "escalates" | "uses_tool" | "avoids_tool" | "asks_approval_for" | "asks_a_question" | "hands_off_to" | "summary_mentions" | "costs_at_most";
+            /** Value */
+            value?: string | null;
+        };
+        /** ExpectationCheck */
+        ExpectationCheck: {
+            expectation: components["schemas"]["Expectation"];
+            /** Label */
+            label: string;
+            /** Passed */
+            passed: boolean;
+            /** Detail */
+            detail: string;
+        };
         /**
          * FailurePolicy
          * @description What happens when a step fails or its agent escalates.
@@ -2485,6 +2598,26 @@ export interface components {
             /** Message */
             message?: string | null;
         };
+        /** ResultOut */
+        ResultOut: {
+            /**
+             * Test Id
+             * Format: uuid
+             */
+            test_id: string;
+            /** Test Name */
+            test_name: string;
+            /** Status */
+            status: string;
+            /** Checks */
+            checks: components["schemas"]["ExpectationCheck"][];
+            /** Summary */
+            summary: string;
+            /** Cost Usd */
+            cost_usd: string;
+            /** Run Id */
+            run_id: string | null;
+        };
         /**
          * Role
          * @enum {string}
@@ -2552,6 +2685,15 @@ export interface components {
             outcomes: components["schemas"]["OutcomeOut"][];
             /** Live State */
             live_state: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** RunIn */
+        RunIn: {
+            /** Test Ids */
+            test_ids?: string[] | null;
+            /** Changes */
+            changes?: {
                 [key: string]: unknown;
             } | null;
         };
@@ -2922,6 +3064,46 @@ export interface components {
             /** Ended At */
             ended_at: string | null;
         };
+        /** SuggestIn */
+        SuggestIn: {
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+        };
+        /** SuggestOut */
+        SuggestOut: {
+            /** Expectations */
+            expectations: components["schemas"]["Expectation"][];
+            /** Labels */
+            labels: string[];
+        };
+        /** SuiteOut */
+        SuiteOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Draft */
+            draft: boolean;
+            /** Version */
+            version: number | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Passed */
+            passed: number;
+            /** Failed */
+            failed: number;
+            /** Running */
+            running: number;
+            /** Results */
+            results: components["schemas"]["ResultOut"][];
+        };
         /** SystemStatus */
         SystemStatus: {
             /** Ok */
@@ -2952,6 +3134,59 @@ export interface components {
             instructions: string;
             /** Example Goal */
             example_goal: string;
+        };
+        /** TestIn */
+        TestIn: {
+            /** Name */
+            name: string;
+            /** Goal */
+            goal: string;
+            /** Details */
+            details?: {
+                [key: string]: unknown;
+            };
+            /** Expectations */
+            expectations: components["schemas"]["Expectation"][];
+        };
+        /** TestOut */
+        TestOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Goal */
+            goal: string;
+            /** Details */
+            details: {
+                [key: string]: unknown;
+            };
+            /** Expectations */
+            expectations: components["schemas"]["Expectation"][];
+            /** Labels */
+            labels: string[];
+            last: components["schemas"]["ResultOut"] | null;
+        };
+        /** TestPatch */
+        TestPatch: {
+            /** Name */
+            name?: string | null;
+            /** Goal */
+            goal?: string | null;
+            /** Details */
+            details?: {
+                [key: string]: unknown;
+            } | null;
+            /** Expectations */
+            expectations?: components["schemas"]["Expectation"][] | null;
+        };
+        /** TestsOut */
+        TestsOut: {
+            /** Tests */
+            tests: components["schemas"]["TestOut"][];
+            latest: components["schemas"]["SuiteOut"] | null;
         };
         /** TimeseriesPoint */
         TimeseriesPoint: {
@@ -5207,6 +5442,261 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PracticeOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_tests_api_agents__agent_id__tests_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_test_api_agents__agent_id__tests_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_test_api_agents__agent_id__tests__test_id__delete: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                agent_id: string;
+                test_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_test_api_agents__agent_id__tests__test_id__patch: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                agent_id: string;
+                test_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestPatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_tests_api_agents__agent_id__tests_run_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SuiteOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_suite_api_agents__agent_id__tests_suites__suite_id__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                agent_id: string;
+                suite_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SuiteOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    suggest_from_run_api_agents__agent_id__tests_suggest_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SuggestIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SuggestOut"];
                 };
             };
             /** @description Validation Error */
