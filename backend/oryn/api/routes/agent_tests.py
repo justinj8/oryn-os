@@ -291,7 +291,7 @@ async def get_suite(
         if suite is None or suite.agent_id != agent_id:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "test run not found")
         names = dict(
-            (await s.execute(select(AgentTest.id, AgentTest.name).where(AgentTest.agent_id == agent_id))).tuples().all()
+            (await s.execute(select(AgentTest.id, AgentTest.name).where(AgentTest.agent_id == agent_id))).all()
         )
         return await _suite_out(s, suite, names)
 

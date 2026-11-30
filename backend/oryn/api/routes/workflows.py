@@ -172,7 +172,7 @@ async def examples(ctx: TenantContext = Depends(require_role(Role.viewer))) -> l
 async def draft(body: DraftIn, ctx: TenantContext = Depends(require_role(Role.admin))) -> DraftOut:
     async with tenant_session(ctx.tenant_id) as s:
         rows = await s.execute(select(Agent.key, Agent.name, Agent.description).order_by(Agent.name))
-        agents = [(k, n, d) for k, n, d in rows.tuples()]
+        agents = [(k, n, d) for k, n, d in rows]
     result = await draft_workflow(body.text, agents=agents)
     out = DraftOut(**result.model_dump())
     out.definition = result.definition

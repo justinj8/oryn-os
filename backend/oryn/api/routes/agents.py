@@ -354,17 +354,13 @@ async def agent_versions(
     async with tenant_session(ctx.tenant_id) as s:
         await _agent(s, agent_id)
         rows = (
-            (
-                await s.execute(
-                    select(AgentVersion, User.name)
-                    .outerjoin(User, User.id == AgentVersion.created_by)
-                    .where(AgentVersion.agent_id == agent_id)
-                    .order_by(AgentVersion.version)
-                )
+            await s.execute(
+                select(AgentVersion, User.name)
+                .outerjoin(User, User.id == AgentVersion.created_by)
+                .where(AgentVersion.agent_id == agent_id)
+                .order_by(AgentVersion.version)
             )
-            .tuples()
-            .all()
-        )
+        ).all()
     out, before = [], None
     for v, who in rows:
         out.append(

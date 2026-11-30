@@ -130,7 +130,7 @@ async def check_definition(s: AsyncSession, d: WorkflowDefinition, workflow_id: 
         return CheckResult(errors=errors)
     out = static_findings(d)
 
-    agents = dict((await s.execute(select(Agent.key, Agent.enabled))).tuples().all())
+    agents = {key: on for key, on in await s.execute(select(Agent.key, Agent.enabled))}
     for step in _agent_steps(d):
         if step.role not in agents:
             message = f"There's no agent called '{step.role}', so step '{step.id}' will fail."
