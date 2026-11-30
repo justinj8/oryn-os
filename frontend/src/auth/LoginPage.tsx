@@ -14,6 +14,9 @@ const DEMO = [
   { email: "owner@brightsmile.test", who: "Owner", where: "Brightsmile Dental", can: "A second, fully isolated business" },
 ];
 
+// The hosted demo is a recording of one business; locally there's a second one to show isolation.
+const ACCOUNTS = HOSTED_DEMO ? DEMO.filter((d) => d.email.endsWith("@northwind.test")) : DEMO;
+
 export function LoginPage() {
   const { user, login } = useAuth();
   const loc = useLocation();
@@ -86,11 +89,11 @@ export function LoginPage() {
           </form>
           <p className="mt-6 text-[13px] text-ink-3">
             {HOSTED_DEMO
-              ? "This hosted demo runs entirely in your browser on a recording of the real system. Any password works."
+              ? "This hosted demo runs entirely in your browser on a recording of one business. Any password works. Run it locally to see a second, fully isolated business."
               : "Every demo account uses the password oryn-demo. This runs on your machine only."}
           </p>
           <div className="mt-5 flex flex-wrap gap-2 lg:hidden">
-            {DEMO.map((d) => (
+            {ACCOUNTS.map((d) => (
               <button
                 key={d.email}
                 type="button"
@@ -111,7 +114,7 @@ export function LoginPage() {
         <div className="mx-auto w-full max-w-[460px]">
           <p className="text-[13px] font-medium text-ink-3">Demo accounts</p>
           <ul className="mt-3 divide-y divide-line rounded-2xl border border-line" aria-label="Demo accounts">
-            {DEMO.map((d) => {
+            {ACCOUNTS.map((d) => {
               const on = d.email === email;
               return (
                 <li key={d.email}>

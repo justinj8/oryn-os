@@ -86,7 +86,7 @@ function ArgEditor({ a, drafts, setDrafts }: { a: Request; drafts: Record<string
   );
 }
 
-export function RequestDecision({ a, onDecided, onBack }: { a: Request; onDecided: () => void; onBack: () => void }) {
+export function RequestDecision({ a, onDecided, onBack, className }: { a: Request; onDecided: () => void; onBack: () => void; className?: string }) {
   const { can } = useAuth();
   const toast = useToast();
   const qc = useQueryClient();
@@ -153,7 +153,7 @@ export function RequestDecision({ a, onDecided, onBack }: { a: Request; onDecide
   const done = outcome(a);
   const off = !allowed || decide.isPending;
   return (
-    <section aria-label="Decision" className="flex min-w-0 flex-1 flex-col">
+    <section aria-label="Decision" className={cx("flex min-w-0 flex-1 flex-col", className)}>
       <Toolbar
         leading={
           <button onClick={onBack} className="-ml-1 flex items-center text-[13px] text-accent lg:hidden" aria-label="Back to requests">

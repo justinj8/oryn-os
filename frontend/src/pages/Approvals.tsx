@@ -120,7 +120,8 @@ export default function Approvals() {
       </section>
 
       {current ? (
-        <RequestDecision key={current.id} a={current} onDecided={onDecided} onBack={() => navigate("/approvals")} />
+        // On a phone the list and a decision take turns; the decision shows once one is opened.
+        <RequestDecision key={current.id} a={current} onDecided={onDecided} onBack={() => navigate("/approvals")} className={approvalId ? undefined : "hidden lg:flex"} />
       ) : (
         <div className="hidden min-w-0 flex-1 flex-col lg:flex">
           <Toolbar />
