@@ -1,11 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useDeferredValue, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import { Button, cx, ErrorNote, Json, PageHeader, Section, Tag } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 import { Findings, HealthCheck, PathPreview, VersionHistory } from "@/components/workflow/BuilderTools";
+import { StepEditor } from "@/components/workflow/StepEditor";
 import { WorkflowGraph, type Definition } from "@/components/workflow/WorkflowGraph";
 
 type Tab = "graph" | "json" | "preview" | "history";
@@ -19,6 +20,9 @@ export default function WorkflowBuilder() {
   const qc = useQueryClient();
   const [text, setText] = useState("");
   const [tab, setTab] = useState<Tab>("graph");
+  // Changes made step by step on the diagram, on top of the draft or the saved version.
+  const [edited, setEdited] = useState<Definition | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
   const existing = useQuery({
     queryKey: ["workflow", workflowId],
     queryFn: () => api.get<S["WorkflowDetail"]>(`/api/workflows/${workflowId}`),
@@ -27,6 +31,10 @@ export default function WorkflowBuilder() {
   const examples = useQuery({ queryKey: ["workflow-examples"], queryFn: () => api.get<string[]>("/api/workflows/examples") });
   const draft = useMutation({
     mutationFn: (t: string) => api.post<S["DraftOut"]>("/api/workflows/draft", { text: t, workflow_id: workflowId ?? null }),
+    onSuccess: () => {
+      setEdited(null);
+      setSelected(null);
+    },
   });
   const save = useMutation({
     mutationFn: (d: Definition) =>
@@ -35,6 +43,8 @@ export default function WorkflowBuilder() {
         : api.post<S["WorkflowDetail"]>("/api/workflows", { definition: d, source_text: text }),
     onSuccess: (w) => {
       toast(workflowId ? `Saved version ${w.current_version}` : `Created “${w.name}”`);
+      setEdited(null);
+      setSelected(null);
       qc.invalidateQueries({ queryKey: ["workflows"] });
       qc.invalidateQueries({ queryKey: ["workflow", w.id] });
       draft.reset();
@@ -44,8 +54,17 @@ export default function WorkflowBuilder() {
   });
 
   const result = draft.data;
-  const shown = (result?.definition ?? existing.data?.definition) as Definition | undefined;
-  const canSave = !!result?.definition && result.errors.length === 0 && can("admin");
+  const base = (result?.definition ?? existing.data?.definition) as Definition | undefined;
+  const shown = edited ?? base;
+  // Every change is checked by the same rules as saving, a moment after typing stops.
+  const pending = useDeferredValue(edited);
+  const check = useQuery({
+    queryKey: ["workflow-check-edit", workflowId, JSON.stringify(pending)],
+    queryFn: () => api.post<S["CheckResult"]>("/api/workflows/check", { definition: pending, workflow_id: workflowId ?? null }),
+    enabled: !!pending,
+  });
+  const checked = edited && check.data && pending === edited ? check.data : null;
+  const canSave = can("admin") && (edited ? !!checked && checked.errors.length === 0 : !!result?.definition && result.errors.length === 0);
 
   return (
     <>
@@ -75,8 +94,8 @@ export default function WorkflowBuilder() {
             <Button variant="primary" onClick={() => draft.mutate(text)} disabled={!text.trim() || draft.isPending || !can("admin")}>
               {draft.isPending ? "Building…" : "Build workflow"}
             </Button>
-            {canSave && (
-              <Button onClick={() => save.mutate(result!.definition as unknown as Definition)} disabled={save.isPending}>
+            {canSave && !edited && (
+              <Button onClick={() => shown && save.mutate(shown)} disabled={save.isPending}>
                 {workflowId ? "Save as new version" : "Save workflow"}
               </Button>
             )}
@@ -84,7 +103,7 @@ export default function WorkflowBuilder() {
           {!can("admin") && <p className="mt-2 text-sm text-ink-3">Only admins can change workflows.</p>}
           <ErrorNote error={draft.error} />
           {result && result.errors.length === 0 && <Findings findings={result.findings} />}
-          {!result && existing.data?.definition && (
+          {!result && !edited && existing.data?.definition && (
             <HealthCheck workflowId={existing.data.id} definition={existing.data.definition as unknown as Definition} />
           )}
           {result && (
@@ -144,7 +163,41 @@ export default function WorkflowBuilder() {
             <VersionHistory workflow={existing.data} />
           ) : shown ? (
             tab === "graph" ? (
-              <WorkflowGraph definition={shown} />
+              <>
+                {edited && (
+                  <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl bg-hold/10 px-3.5 py-2.5 text-sm" role="status">
+                    <span className="flex-1">
+                      {checked ? (checked.errors.length ? `${checked.errors.length} problem${checked.errors.length > 1 ? "s" : ""} to fix before saving` : "Your changes aren't saved yet") : "Checking your changes…"}
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        setEdited(null);
+                        setSelected(null);
+                      }}
+                    >
+                      Discard changes
+                    </Button>
+                    <Button size="sm" variant="primary" onClick={() => save.mutate(edited)} disabled={!canSave || save.isPending}>
+                      {workflowId ? "Save as new version" : "Save workflow"}
+                    </Button>
+                  </div>
+                )}
+                {checked && checked.errors.length > 0 && (
+                  <ul className="mb-3 space-y-1 text-sm text-fail">
+                    {checked.errors.map((e) => (
+                      <li key={e}>{e}</li>
+                    ))}
+                  </ul>
+                )}
+                {checked && checked.errors.length === 0 && checked.findings.length > 0 && <Findings findings={checked.findings} />}
+                <WorkflowGraph definition={shown} onSelect={can("admin") ? setSelected : undefined} selected={selected} />
+                {can("admin") && !selected && <p className="mt-3 text-[13px] text-ink-3">Click a step to change it, add one after it, or remove it.</p>}
+                {selected && (
+                  <StepEditor key={selected} definition={shown} stepId={selected} onChange={setEdited} onSelect={setSelected} onClose={() => setSelected(null)} />
+                )}
+              </>
             ) : tab === "json" ? (
               <Json value={shown} />
             ) : (
