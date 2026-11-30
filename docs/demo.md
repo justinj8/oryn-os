@@ -69,6 +69,11 @@ on Collections, keeps your rule, asks before sending, and lists what it assumed.
 *History* shows the change and can restore the original. In a workflow, "have the dunning agent …" now
 names it.
 
+On *Sales*, run a practice with a 15% discount request and press *Save as a test*: it suggests
+"finishes, asks before crm.apply_discount, hands off to scheduler". Add it, then untick
+`crm.apply_discount` in Settings and press *Test these changes*: the test fails and says why, and
+nothing was saved.
+
 ## 8. Build a workflow from a sentence (45 seconds)
 *Workflows → New workflow*, pick an example (or type your own), *Build workflow*. Each clause is tagged
 with how it was understood; anything not understood is a visible warning, never silently dropped. Try
@@ -76,7 +81,8 @@ with how it was understood; anything not understood is a visible warning, never 
 and what happens when a step fails. Before you save, the check lists anything worth a look (another
 workflow on the same trigger, an agent that doesn't exist). *Preview* shows which path recent real events would
 take, and on a saved workflow *History* shows what changed between versions and restores any of them.
-Runs in progress keep the version they started with.
+Runs in progress keep the version they started with. On a saved workflow, click any step on the
+diagram to change it, add a step after it or delete it, then save the result as a new version.
 
 ## 9. Tenant isolation (15 seconds)
 Sign in as `owner@brightsmile.test`: a dental practice with its own agents, workflows and history, and no
