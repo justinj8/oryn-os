@@ -32,12 +32,18 @@ class BackfillResult:
 
 
 def _events_for_day(
-    day: datetime, n: int, kinds: list[str], gen: TrafficGenerator, rng: random.Random, scheduled: bool = True
+    day: datetime,
+    n: int,
+    slug: str,
+    kinds: list[str],
+    gen: TrafficGenerator,
+    rng: random.Random,
+    scheduled: bool = True,
 ):
     out = []
     for _ in range(n):
         at = day.replace(hour=rng.randint(8, 18), minute=rng.randint(0, 59), second=rng.randint(0, 59))
-        kind, payload = gen.event(kinds)
+        kind, payload = gen.event(kinds, slug=slug)
         if kind == "ticket.created" and rng.random() < 0.2:
             # Now and then the customer quotes an invoice that doesn't exist, so the support agent
             # has to ask the team which one they meant.
@@ -73,7 +79,8 @@ async def backfill(
         kinds = (t.settings or {}).get("traffic_events", ["lead.created", "ticket.created"])
         for back in range(days, 0, -1):
             day = today - timedelta(days=back)
-            for at, kind, payload in _events_for_day(day, rng.randint(*events_per_day), kinds, gen, rng, scheduled):
+            n = rng.randint(*events_per_day)
+            for at, kind, payload in _events_for_day(day, n, t.slug, kinds, gen, rng, scheduled):
                 offset = (at - datetime.now(UTC)).total_seconds()
                 r = await ingest_event(
                     client,

@@ -16,7 +16,7 @@ export default function Simulators() {
   const slug = tenant?.slug ?? "";
   const traffic = useQuery({ queryKey: ["traffic", tenant?.tenant_id], queryFn: () => api.get<{ enabled: boolean; rate_per_min: number }>("/api/simulate/traffic") });
   const fire = useMutation({
-    mutationFn: (p: (typeof PRESETS)[number]) => api.post<S["IngestOut"]>("/api/simulate/events", { type: p.type, payload: p.payload() }),
+    mutationFn: (p: (typeof PRESETS)[number]) => api.post<S["IngestOut"]>("/api/simulate/events", { type: p.type, payload: p.payload(tenant?.slug) }),
     onSuccess: (r) => {
       toast(r.run_ids.length ? `Started ${r.run_ids.length} run${r.run_ids.length > 1 ? "s" : ""}` : "Event received — no workflow listens for it");
       qc.invalidateQueries({ queryKey: ["runs"] });

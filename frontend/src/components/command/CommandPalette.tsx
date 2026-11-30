@@ -81,7 +81,7 @@ export function CommandPalette({
   }, []);
 
   const fire = useMutation({
-    mutationFn: (p: (typeof PRESETS)[number]) => api.post<S["IngestOut"]>("/api/simulate/events", { type: p.type, payload: p.payload() }),
+    mutationFn: (p: (typeof PRESETS)[number]) => api.post<S["IngestOut"]>("/api/simulate/events", { type: p.type, payload: p.payload(tenant?.slug) }),
     onSuccess: (r) => {
       toast(r.run_ids.length ? `Started ${r.run_ids.length} run${r.run_ids.length > 1 ? "s" : ""}` : "Event received, but no workflow listens for it");
       qc.invalidateQueries({ queryKey: ["runs"] });

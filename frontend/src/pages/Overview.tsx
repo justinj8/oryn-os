@@ -87,7 +87,7 @@ export default function Overview() {
   const pending = useQuery({ queryKey: ["approvals", "pending", tid], queryFn: () => api.get<S["ApprovalOut"][]>("/api/approvals", { status: "pending" }) });
   const activity = useActivity(8);
   const fire = useMutation({
-    mutationFn: () => api.post<S["IngestOut"]>("/api/simulate/events", { type: PRESETS[0].type, payload: PRESETS[0].payload() }),
+    mutationFn: () => api.post<S["IngestOut"]>("/api/simulate/events", { type: PRESETS[0].type, payload: PRESETS[0].payload(tenant?.slug) }),
     onSuccess: (r) => {
       toast(r.run_ids.length ? "Sent a test lead. Watch it under Running now." : "Event received, but no workflow listens for it");
       qc.invalidateQueries({ queryKey: ["runs"] });

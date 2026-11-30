@@ -7,6 +7,7 @@ import asyncio
 import json
 import random
 import uuid
+from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import select
@@ -69,25 +70,66 @@ COMPANIES = [
     None,
     None,
 ]
-NEEDS = [
-    "heat pump install",
-    "furnace replacement",
-    "AC tune-up",
-    "duct cleaning",
-    "smart thermostat",
-    "new patient cleaning",
-    "teeth whitening",
-    "invisalign consult",
-    "emergency repair",
-]
-ISSUES = [
-    "My furnace is making a weird noise",
-    "What is your refund policy?",
-    "Do you have weekend hours?",
-    "My AC stopped working",
-    "I have a tooth pain since yesterday",
-    "Is the maintenance plan worth it?",
-]
+
+
+@dataclass(frozen=True)
+class TrafficProfile:
+    """What a workspace's simulated customers ask for: lead needs and support-ticket bodies."""
+
+    needs: tuple[str, ...]
+    issues: tuple[str, ...]
+
+
+# Keyed by tenant slug; the two seeded demo workspaces are in ``oryn.seed.fixtures``.
+PROFILES: dict[str, TrafficProfile] = {
+    "northwind": TrafficProfile(
+        needs=(
+            "heat pump install",
+            "furnace replacement",
+            "AC tune-up",
+            "duct cleaning",
+            "smart thermostat",
+            "emergency repair",
+        ),
+        issues=(
+            "My furnace is making a weird noise",
+            "What is your refund policy?",
+            "Do you have weekend hours?",
+            "My AC stopped working",
+            "Is the maintenance plan worth it?",
+        ),
+    ),
+    "brightsmile": TrafficProfile(
+        needs=(
+            "new patient cleaning",
+            "teeth whitening",
+            "invisalign consult",
+            "dental implant consult",
+            "emergency exam",
+        ),
+        issues=(
+            "I've had tooth pain since yesterday",
+            "What is your cancellation policy?",
+            "Do you have weekend hours?",
+            "My filling came loose, can you help?",
+            "Can you help me check whether you take my insurance?",
+        ),
+    ),
+}
+# Any other workspace: requests that fit a generic service business.
+GENERIC_PROFILE = TrafficProfile(
+    needs=("free consultation", "price quote", "ongoing service plan", "one-off project"),
+    issues=(
+        "What is your refund policy?",
+        "Do you have weekend hours?",
+        "Something stopped working after the service",
+        "I need help with my account",
+    ),
+)
+
+
+def profile_for(slug: str) -> TrafficProfile:
+    return PROFILES.get(slug, GENERIC_PROFILE)
 
 
 def flag_key(tenant_id: uuid.UUID) -> str:
@@ -98,20 +140,23 @@ class TrafficGenerator:
     def __init__(self, rng: random.Random | None = None) -> None:
         self.rng = rng or random.Random()
 
-    def event(self, kinds: list[str]) -> tuple[str, dict[str, Any]]:
+    def event(self, kinds: list[str], *, slug: str) -> tuple[str, dict[str, Any]]:
+        """One simulated event for the workspace ``slug``, drawn from its ``TrafficProfile``."""
         r = self.rng
+        profile = profile_for(slug)
         first, last = r.choice(FIRST), r.choice(LAST)
         email = f"{first.lower()}.{last.lower()}{r.randint(1, 999)}@example.com"
         kind = r.choice(kinds)
         if kind == "ticket.created":
-            return kind, {"name": f"{first} {last}", "email": email, "subject": "Help needed", "body": r.choice(ISSUES)}
+            body = r.choice(profile.issues)
+            return kind, {"name": f"{first} {last}", "email": email, "subject": "Help needed", "body": body}
         budget = r.choice([400, 1200, 2500, 4200, 6800, 8200, 12500, 18000])
         payload: dict[str, Any] = {
             "name": f"{first} {last}",
             "email": email,
             "phone": f"+1555{r.randint(1000000, 9999999)}",
             "company": r.choice(COMPANIES),
-            "need": r.choice(NEEDS),
+            "need": r.choice(profile.needs),
             "budget_usd": budget,
             "source": r.choice(["web", "web", "phone", "referral"]),
         }
@@ -150,7 +195,7 @@ async def traffic_loop(client: Client, tick_s: float = 5.0) -> None:
                 kinds = (t.settings or {}).get("traffic_events", ["lead.created", "ticket.created"])
                 while credit[t.id] >= 1:
                     credit[t.id] -= 1
-                    kind, payload = gen.event(kinds)
+                    kind, payload = gen.event(kinds, slug=t.slug)
                     await ingest_event(client, t.id, kind, "simulator", payload, f"traffic:{uuid.uuid4()}")
         except Exception as e:  # the demo generator must never take the worker down
             log.warning("traffic.tick_failed", error=str(e))
