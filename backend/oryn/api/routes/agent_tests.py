@@ -19,7 +19,7 @@ from oryn.api.deps import TenantContext, require_role
 from oryn.api.routes.agents import AgentPatch
 from oryn.core.audit import record_audit
 from oryn.core.db import tenant_session
-from oryn.core.tenancy import Role
+from oryn.core.tenancy import Role, role_at_least
 from oryn.models import Agent, AgentTest, AgentTestResult, AgentTestSuite, Run
 from oryn.orchestration.client import get_task_queue, temporal_client
 from oryn.services import agent_tests as svc
@@ -249,9 +249,16 @@ async def run_tests(
     ctx: TenantContext = Depends(require_role(Role.operator)),
     client: Client = Depends(temporal_client),
 ) -> SuiteOut:
-    """Run the agent's tests as practice runs: on its saved settings, or on ``changes`` not saved yet."""
+    """Run the agent's tests as practice runs: on its saved settings, or on ``changes`` not saved yet.
+
+    Operators may run the tests as the agent is. Trying ``changes`` needs an admin, like saving them:
+    they can grant tools and raise caps, and a practice run still reads real data with them."""
     overrides = None
     if body.changes:
+        if not role_at_least(ctx.role, Role.admin):
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN, "testing unsaved changes needs the admin role, like saving them"
+            )
         try:
             patch = AgentPatch.model_validate(body.changes)
         except ValueError as e:

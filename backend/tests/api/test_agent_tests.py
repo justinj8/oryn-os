@@ -148,3 +148,15 @@ async def test_tests_need_a_test_and_an_agent_thats_on(api, tenant) -> None:
         (await s.execute(select(Agent).where(Agent.key == "sales"))).scalar_one().enabled = False
     off = await api.post(f"/api/agents/{agent_id}/tests/run", headers=admin, json={})
     assert off.status_code == 409 and "turned off" in off.text
+
+
+async def test_trying_unsaved_changes_needs_whoever_could_save_them(api, tenant) -> None:
+    # Unsaved changes can grant tools and raise caps, which only an admin may do; an operator may
+    # still run the tests on the saved settings.
+    op = auth_headers(await make_member(tenant, Role.operator), tenant)
+    admin = auth_headers(await make_member(tenant, Role.admin), tenant)
+    agent_id = await _sales_id()
+    await api.post(f"/api/agents/{agent_id}/tests", headers=admin, json=DISCOUNT_TEST)
+    widened = {"changes": {"allowed_tools": ["crm.*", "db.query"], "max_cost_usd_per_run": "50"}}
+    refused = await api.post(f"/api/agents/{agent_id}/tests/run", headers=op, json=widened)
+    assert refused.status_code == 403 and "admin" in refused.text
