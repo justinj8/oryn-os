@@ -118,3 +118,12 @@ test("a budget request is allow more or stop", async () => {
   expect(await screen.findByRole("button", { name: "Allow more" })).toBeInTheDocument();
   expect(within(screen.getByRole("region", { name: "Decision" })).getByText("20,431 tokens")).toBeInTheDocument();
 });
+
+test("on a phone the list shows alone until a request is opened", async () => {
+  signInAs("admin");
+  respond(() => [200, [approval]]);
+  renderWithApp(<Approvals />);
+  const decision = await screen.findByRole("region", { name: "Decision", hidden: true });
+  // Hidden below the large breakpoint, so the page never scrolls sideways; shown beside the list on desktop.
+  expect(decision).toHaveClass("hidden", "lg:flex");
+});

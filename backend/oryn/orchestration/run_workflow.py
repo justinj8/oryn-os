@@ -292,6 +292,7 @@ class OrynRunWorkflow:
                     notes=notes or [],
                     model=model,
                     practice=self.inp.practice,
+                    agent_overrides=self.inp.agent_overrides.get(role) if self.inp.practice else None,
                 )
             )
             self.blackboard.update(out.blackboard_updates)

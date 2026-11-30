@@ -56,3 +56,39 @@ class AgentVersion(Base, TenantScoped):
     config: Mapped[dict[str, Any]] = mapped_column()
     note: Mapped[str] = mapped_column(String(200), default="", server_default="")
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+
+
+class AgentTest(Base, TenantScoped):
+    """A saved scenario for an agent: a goal, what came in, and what should happen.
+
+    It runs as a practice run (nothing real is sent or changed) and is graded against its
+    expectations, so a settings change that breaks one shows up before it reaches a customer."""
+
+    __tablename__ = "agent_tests"
+    agent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    goal: Mapped[str] = mapped_column(Text)
+    details: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    expectations: Mapped[list[Any]] = mapped_column(default=list)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+
+
+class AgentTestSuite(Base, TenantScoped):
+    """One press of "Run tests": against the saved settings, or against changes not saved yet."""
+
+    __tablename__ = "agent_test_suites"
+    agent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), index=True)
+    draft: Mapped[bool] = mapped_column(Boolean, default=False)
+    version: Mapped[int | None] = mapped_column(Integer)  # the saved version it ran against
+    started_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+
+
+class AgentTestResult(Base, TenantScoped):
+    __tablename__ = "agent_test_results"
+    suite_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agent_test_suites.id", ondelete="CASCADE"), index=True)
+    test_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agent_tests.id", ondelete="CASCADE"), index=True)
+    run_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"))
+    status: Mapped[str] = mapped_column(String(16), default="running")  # running | passed | failed | error
+    checks: Mapped[list[Any]] = mapped_column(default=list)
+    summary: Mapped[str] = mapped_column(Text, default="", server_default="")
+    cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), default=Decimal(0))

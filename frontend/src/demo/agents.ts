@@ -110,6 +110,21 @@ export function draftAgent(text: string, taken: string[]): S["AgentDraftResult"]
 
 // ------------------------------------------------------------------ state
 const versions = new Map<string, Version[]>();
+const tests = new Map<string, S["TestOut"][]>();
+function label(e: S["Expectation"]): string {
+  const v = e.value ?? "";
+  return {
+    finishes: "Finishes the task",
+    escalates: "Hands it to a person",
+    uses_tool: `Uses ${v}`,
+    avoids_tool: `Never uses ${v}`,
+    asks_approval_for: `Asks before ${v}`,
+    asks_a_question: "Asks a person a question",
+    hands_off_to: `Hands off to ${v}`,
+    summary_mentions: `Its summary mentions “${v}”`,
+    costs_at_most: `Costs at most $${Number(v.replace("$", "") || 0).toFixed(2)}`,
+  }[e.kind];
+}
 const FIELDS = ["name", "description", "model", "fallback_models", "system_prompt", "allowed_tools", "autonomy", "max_tokens_per_run", "max_cost_usd_per_run", "enabled", "channels"] as const;
 const config = (a: Agent) => Object.fromEntries(FIELDS.map((f) => [f, a[f] ?? null]));
 const WORDS: Record<string, string> = { suggest: "Suggests only", act_with_approval: "Asks before acting", autonomous: "Acts on its own" };
@@ -232,6 +247,28 @@ export function agentRequest(method: string, path: string, b: Record<string, unk
     Object.assign(a, v.config, { updated_at: new Date().toISOString() });
     record(a, ctx.user, `Restored version ${v.version}`);
     return a;
+  }
+  if ((m = path.match(/^\/api\/agents\/([^/]+)\/tests(?:\/(.+))?$/))) {
+    const a = byId(m[1]);
+    const mine = tests.get(a.id) ?? [];
+    if (method === "GET" && !m[2]) return { tests: mine, latest: null };
+    if (m[2] === "run" || m[2] === "suggest") throw new DemoAgentError(403, "Tests run as practice runs, which need the real system; this hosted demo replays a recording.");
+    ctx.need("admin");
+    if (method === "POST" && !m[2]) {
+      const t = { ...(b as unknown as S["TestOut"]), id: crypto.randomUUID(), labels: (b.expectations as S["Expectation"][]).map(label), last: null };
+      tests.set(a.id, [...mine, t]);
+      return t;
+    }
+    const t = mine.find((x) => x.id === m![2]);
+    if (!t) throw new DemoAgentError(404, "test not found");
+    if (method === "PATCH") {
+      Object.assign(t, b, b.expectations ? { labels: (b.expectations as S["Expectation"][]).map(label) } : {});
+      return t;
+    }
+    if (method === "DELETE") {
+      tests.set(a.id, mine.filter((x) => x.id !== t.id));
+      return null;
+    }
   }
   if ((m = path.match(/^\/api\/agents\/([^/]+)\/practice$/)) && method === "POST")
     throw new DemoAgentError(403, "Practice runs need the real system; this hosted demo replays a recording.");

@@ -23,13 +23,13 @@ Use the golden path: a lead that asks for a 15% discount.
 |---|---|---|
 | 1 | Webhook or simulator posts `lead.created` | `backend/oryn/api/routes/webhooks.py` |
 | 2 | Event stored idempotently; matching workflows found; `runs` rows committed; `OrynRunWorkflow` started with a deterministic id | `backend/oryn/services/ingest.py:45` |
-| 3 | Workflow interprets the pinned definition and schedules the Sales step | `backend/oryn/orchestration/run_workflow.py:547` |
+| 3 | Workflow interprets the pinned definition and schedules the Sales step | `backend/oryn/orchestration/run_workflow.py:548` |
 | 4 | Activity opens one tenant-scoped transaction, loads the agent thread, runs LangGraph | `backend/oryn/orchestration/activities.py`, `backend/oryn/agents/runner.py:63` |
 | 5 | Sales proposes `crm.apply_discount`; the loop evaluates the approval policy and stops with a `PendingAction` | `backend/oryn/agents/graph.py:373` |
 | 6 | Workflow records the approval and waits durably, escalating on timeout | `backend/oryn/orchestration/approval_loop.py:66` |
 | 7 | Admin approves; the API flips the row with a compare-and-set, then signals | `backend/oryn/services/approvals.py:150` |
 | 8 | `execute_action` applies the discount with the original idempotency key; Sales resumes and hands off | `backend/oryn/orchestration/run_workflow.py` |
-| 9 | Scheduler books, emails, reports `meeting_booked`; the explicit scheduler step is skipped because the handoff satisfied it | `backend/oryn/orchestration/run_workflow.py:561` |
+| 9 | Scheduler books, emails, reports `meeting_booked`; the explicit scheduler step is skipped because the handoff satisfied it | `backend/oryn/orchestration/run_workflow.py:562` |
 | 10 | Every model call, tool call and decision is a span, streamed over Redis and SSE | `backend/oryn/observability/spans.py` |
 
 ## The decision functions

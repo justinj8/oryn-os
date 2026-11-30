@@ -1,4 +1,4 @@
-from oryn.models.agents import Agent, AgentVersion, Connector
+from oryn.models.agents import Agent, AgentTest, AgentTestResult, AgentTestSuite, AgentVersion, Connector
 from oryn.models.base import Base
 from oryn.models.enums import (
     AGENT_KEY_PATTERN,
@@ -45,6 +45,9 @@ __all__ = [
     "Agent",
     "AgentKey",
     "AgentRole",
+    "AgentTest",
+    "AgentTestResult",
+    "AgentTestSuite",
     "AgentThread",
     "AgentVersion",
     "ApiKey",

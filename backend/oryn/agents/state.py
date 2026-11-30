@@ -102,6 +102,8 @@ class AgentStepInput(BaseModel):
     model: str | None = None  # a workflow step's or scheduled task's model, over the agent's own
     # A practice run: reads are real, anything with a side effect is simulated, nobody is asked.
     practice: bool = False
+    # Practice only: unsaved settings to try in place of the agent's saved ones (never written back).
+    agent_overrides: dict[str, Any] | None = None
 
 
 Status = Literal["finished", "handoff", "pending_action", "escalated", "failed", "over_budget"]

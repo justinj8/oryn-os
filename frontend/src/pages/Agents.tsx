@@ -2,10 +2,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
-import { api, type S } from "@/api/client";
+import { api, DEMO, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import { AgentForm, AUTONOMY_SHORT, BUILT_ON, fieldsOf, useAgents, useTools, type AgentFields } from "@/components/agents/form";
 import { History, PracticePanel, Scorecard, UsedBy } from "@/components/agents/panels";
+import { SuiteSummary, TestsPanel, useAgentTests, type TestPrefill } from "@/components/agents/tests";
 import { useModels } from "@/components/models/ModelSelect";
 import { Button, cx, Empty, ErrorNote, PageHeader, Section, Skeleton } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
@@ -19,20 +20,34 @@ function Settings({ agent, tools }: { agent: S["AgentOut"]; tools: S["ToolOut"][
   const [draft, setDraft] = useState<AgentFields>(() => fieldsOf(agent));
   const editable = can("admin");
   const changed = JSON.stringify(draft) !== JSON.stringify(fieldsOf(agent));
+  const patch = () => ({
+    name: draft.name,
+    description: draft.description,
+    autonomy: draft.autonomy,
+    allowed_tools: draft.allowed_tools,
+    system_prompt: draft.system_prompt,
+    max_tokens_per_run: draft.max_tokens_per_run,
+    max_cost_usd_per_run: draft.max_cost_usd_per_run,
+    enabled: draft.enabled,
+    model: draft.model,
+    fallback_models: draft.fallback_models,
+  });
+  // Try the changes on the agent's tests before saving them.
+  const tests = useAgentTests(agent.id);
+  const [suiteId, setSuiteId] = useState<string | null>(null);
+  const tryChanges = useMutation({
+    mutationFn: () => api.post<S["SuiteOut"]>(`/api/agents/${agent.id}/tests/run`, { changes: patch() }),
+    onSuccess: (s) => setSuiteId(s.id),
+    onError: (e) => toast((e as Error).message, "error"),
+  });
+  const suite = useQuery({
+    queryKey: ["agent-suite", agent.id, suiteId],
+    queryFn: () => api.get<S["SuiteOut"]>(`/api/agents/${agent.id}/tests/suites/${suiteId}`),
+    enabled: !!suiteId,
+    refetchInterval: (q) => (q.state.data && !q.state.data.running ? false : 1500),
+  });
   const save = useMutation({
-    mutationFn: () =>
-      api.patch<S["AgentOut"]>(`/api/agents/${agent.id}`, {
-        name: draft.name,
-        description: draft.description,
-        autonomy: draft.autonomy,
-        allowed_tools: draft.allowed_tools,
-        system_prompt: draft.system_prompt,
-        max_tokens_per_run: draft.max_tokens_per_run,
-        max_cost_usd_per_run: draft.max_cost_usd_per_run,
-        enabled: draft.enabled,
-        model: draft.model,
-        fallback_models: draft.fallback_models,
-      }),
+    mutationFn: () => api.patch<S["AgentOut"]>(`/api/agents/${agent.id}`, patch()),
     onSuccess: () => {
       toast(`Saved ${draft.name}`);
       qc.invalidateQueries({ queryKey: ["agents"] });
@@ -62,6 +77,11 @@ function Settings({ agent, tools }: { agent: S["AgentOut"]; tools: S["ToolOut"][
             >
               <Trash2 size={15} />
             </Button>
+            {changed && !!tests.data?.tests?.length && !DEMO && (
+              <Button onClick={() => tryChanges.mutate()} disabled={tryChanges.isPending || !!suite.data?.running || !agent.enabled}>
+                Test these changes
+              </Button>
+            )}
             <Button variant="primary" onClick={() => save.mutate()} disabled={save.isPending || !changed || !draft.name.trim()}>
               Save changes
             </Button>
@@ -69,6 +89,11 @@ function Settings({ agent, tools }: { agent: S["AgentOut"]; tools: S["ToolOut"][
         )
       }
     >
+      {suite.data && changed && (
+        <div className="mb-5 rounded-xl border border-line p-3.5">
+          <SuiteSummary suite={suite.data} />
+        </div>
+      )}
       <AgentForm value={draft} onChange={setDraft} tools={tools} mode="edit" editable={editable} />
     </Section>
   );
@@ -118,6 +143,8 @@ export default function Agents() {
   const templates = useQuery({ queryKey: ["agent-templates"], queryFn: () => api.get<S["TemplateOut"][]>("/api/agents/templates"), staleTime: 300_000 });
   const modelLabel = (id: string) => models.data?.find((m) => m.id === id)?.label ?? id;
   const current = agents.data?.find((a) => a.id === agentId);
+  // A practice run saved as a test opens the test form, on that agent only.
+  const [prefill, setPrefill] = useState<{ agentId: string; test: TestPrefill } | null>(null);
   if (agents.data?.length && agentId && !current) return <Navigate to="/agents" replace />;
   const shown = current ?? agents.data?.[0];
   return (
@@ -163,7 +190,18 @@ export default function Agents() {
                 </p>
               </div>
               <Scorecard key={`score:${shown.id}`} agent={shown} />
-              <PracticePanel key={`practice:${shown.id}`} agent={shown} example={templates.data?.find((t) => t.id === shown.role)?.example_goal} />
+              <PracticePanel
+                key={`practice:${shown.id}`}
+                agent={shown}
+                example={templates.data?.find((t) => t.id === shown.role)?.example_goal}
+                onSaveAsTest={(test) => {
+                  setPrefill({ agentId: shown.id, test });
+                  requestAnimationFrame(() => document.getElementById("agent-tests")?.scrollIntoView?.({ behavior: "smooth", block: "start" }));
+                }}
+              />
+              <div id="agent-tests">
+                <TestsPanel key={`tests:${shown.id}`} agent={shown} prefill={prefill?.agentId === shown.id ? prefill.test : null} onPrefillUsed={() => setPrefill(null)} />
+              </div>
               {tools.data && <Settings key={`${shown.id}:${shown.updated_at}`} agent={shown} tools={tools.data} />}
               <div className="grid gap-4 xl:grid-cols-2">
                 <History agent={shown} />

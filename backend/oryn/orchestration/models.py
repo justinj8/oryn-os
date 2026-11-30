@@ -23,6 +23,8 @@ class RunInput(_TenantRun):
     definition: WorkflowDefinition
     # A practice run: side effects are simulated, nobody is asked, nothing counts as an outcome.
     practice: bool = False
+    # Practice only: settings not saved yet, by agent key, tried in place of the saved ones.
+    agent_overrides: dict[str, dict[str, Any]] = {}
     trigger: dict[str, Any] = {}
     trigger_event_id: uuid.UUID | None = None
     started_by_user_id: uuid.UUID | None = None

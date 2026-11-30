@@ -91,7 +91,8 @@ const NODE_H_BADGE = 76;
 const GAP_X = 28;
 const GAP_Y = 46;
 
-export function WorkflowGraph({ definition }: { definition: Definition }) {
+/** The workflow drawn as a graph. With ``onSelect``, each step is a button that opens it for editing. */
+export function WorkflowGraph({ definition, onSelect, selected }: { definition: Definition; onSelect?: (id: string) => void; selected?: string | null }) {
   const { nodes, edges } = layoutWorkflow(definition);
   // Steps with failure handling get a third line; keep every node the same height so rows line up.
   const NODE_H = nodes.some((n) => n.badge) ? NODE_H_BADGE : NODE_H_PLAIN;
@@ -146,9 +147,30 @@ export function WorkflowGraph({ definition }: { definition: Definition }) {
         {nodes.map((n) => {
           const { x, y } = pos(n);
           const edge = { agent: "var(--flight)", condition: "var(--ink-3)", approval: "var(--hold)", notify: "var(--clear)", wait: "var(--idle)", end: "var(--ink)" }[n.type] ?? "var(--ink-3)";
+          const editable = !!onSelect && n.type !== "end";
+          const on = selected === n.id;
           return (
-            <g key={n.id} transform={`translate(${x},${y})`}>
-              <rect width={NODE_W} height={NODE_H} rx={6} fill="var(--panel)" stroke="var(--line)" />
+            <g
+              key={n.id}
+              transform={`translate(${x},${y})`}
+              {...(editable
+                ? {
+                    role: "button",
+                    tabIndex: 0,
+                    "aria-label": `Edit step ${n.id}: ${n.label}`,
+                    "aria-pressed": on,
+                    className: "cursor-pointer outline-none [&:focus-visible>rect:first-child]:stroke-[var(--accent)]",
+                    onClick: () => onSelect(n.id),
+                    onKeyDown: (e: React.KeyboardEvent) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onSelect(n.id);
+                      }
+                    },
+                  }
+                : {})}
+            >
+              <rect width={NODE_W} height={NODE_H} rx={6} fill="var(--panel)" stroke={on ? "var(--accent)" : "var(--line)"} strokeWidth={on ? 2 : 1} />
               <rect width={5} height={NODE_H} rx={2} fill={edge} />
               <text x={14} y={22} className={cx("fill-[var(--ink)] text-[14px] font-semibold")}>
                 {n.label}

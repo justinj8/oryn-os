@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRightLeft, CircleHelp, Eye, FlaskConical, ShieldQuestion, Sparkles, Wrench } from "lucide-react";
+import { ArrowRightLeft, CircleHelp, Eye, FlaskConical, ListChecks, ShieldQuestion, Sparkles, Wrench } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, DEMO, type S } from "@/api/client";
@@ -7,6 +7,7 @@ import { useAuth } from "@/auth/AuthProvider";
 import { Button, Empty, ErrorNote, Figure, Section, Skeleton, StatusPill, Tag } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 import { ago, cost, humanize, pct } from "@/lib/format";
+import type { TestPrefill } from "./tests";
 
 /** How it's been doing: the last 30 days of real runs (practice never counts). */
 export function Scorecard({ agent }: { agent: S["AgentOut"] }) {
@@ -45,7 +46,7 @@ function stepText(sp: S["SpanOut"]): { title: string; tag?: string } {
 }
 
 /** Try the agent on a goal: it reads real data, but nothing it would change is changed. */
-export function PracticePanel({ agent, example }: { agent: S["AgentOut"]; example?: string }) {
+export function PracticePanel({ agent, example, onSaveAsTest }: { agent: S["AgentOut"]; example?: string; onSaveAsTest?: (p: TestPrefill) => void }) {
   const { can } = useAuth();
   const toast = useToast();
   const qc = useQueryClient();
@@ -82,6 +83,11 @@ export function PracticePanel({ agent, example }: { agent: S["AgentOut"]; exampl
     if (finished) qc.invalidateQueries({ queryKey: ["agent-stats", agent.id] });
   }, [finished, qc, agent.id]);
   const steps = (spans.data ?? []).filter((sp) => ["tool_call", "decision", "handoff"].includes(sp.kind));
+  const asTest = useMutation({
+    mutationFn: () => api.post<S["SuggestOut"]>(`/api/agents/${agent.id}/tests/suggest`, { run_id: runId }),
+    onSuccess: (r) => onSaveAsTest?.({ name: goal.trim().slice(0, 80), goal, details: parsed ?? {}, expectations: r.expectations }),
+    onError: (e) => toast((e as Error).message, "error"),
+  });
   const canRun = can("operator") && agent.enabled && goal.trim().length >= 3 && parsed !== null && !start.isPending;
   return (
     <Section
@@ -145,6 +151,14 @@ export function PracticePanel({ agent, example }: { agent: S["AgentOut"]; exampl
                     );
                   })}
                 </ol>
+              )}
+              {finished && onSaveAsTest && can("admin") && (
+                <div className="mt-3 flex items-center gap-2">
+                  <Button size="sm" onClick={() => asTest.mutate()} disabled={asTest.isPending}>
+                    <ListChecks size={14} aria-hidden /> Save as a test
+                  </Button>
+                  <span className="text-[12.5px] text-ink-3">Keeps this goal and what happened, to check after every change.</span>
+                </div>
               )}
               {finished && run.data?.outcome_summary && (
                 <p className="mt-3 flex items-start gap-2 text-sm text-ink-2">

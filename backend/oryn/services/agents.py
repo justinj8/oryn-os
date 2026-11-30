@@ -155,7 +155,7 @@ async def usage(s: AsyncSession, key: str) -> list[AgentUsage]:
         .join(WorkflowVersion, WorkflowVersion.id == Workflow.current_version_id)
         .order_by(Workflow.name)
     )
-    for wf, version in rows.tuples():
+    for wf, version in rows:
         try:
             steps = _steps_for(WorkflowDefinition.model_validate(version.definition), key)
         except ValueError:

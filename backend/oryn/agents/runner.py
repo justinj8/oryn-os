@@ -4,6 +4,7 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,7 +24,7 @@ from oryn.connectors.registry import ConnectorSet
 from oryn.core.config import Settings
 from oryn.llm.types import ChatMessage, LLMProvider, Usage
 from oryn.memory.store import MemoryStore
-from oryn.models import Agent, AgentThread, MemoryScope, SpanKind, Tenant
+from oryn.models import Agent, AgentThread, Autonomy, MemoryScope, SpanKind, Tenant
 from oryn.observability.sink import SpanSink
 from oryn.tools.registry import ToolRegistry
 
@@ -55,9 +56,41 @@ class AgentDeps:
 
 async def _load_agent(s: AsyncSession, inp: AgentStepInput) -> Agent | None:
     if inp.agent_id:
-        return await s.get(Agent, inp.agent_id)
-    q = select(Agent).where(Agent.key == inp.agent_role, Agent.enabled.is_(True))
-    return (await s.execute(q)).scalar_one_or_none()
+        agent = await s.get(Agent, inp.agent_id)
+    else:
+        q = select(Agent).where(Agent.key == inp.agent_role, Agent.enabled.is_(True))
+        agent = (await s.execute(q)).scalar_one_or_none()
+    if agent is not None and inp.practice and inp.agent_overrides:
+        return _with_overrides(agent, inp.agent_overrides)
+    return agent
+
+
+# Settings a practice run may try before they're saved (the same ones a person edits).
+OVERRIDABLE = {
+    "name",
+    "description",
+    "model",
+    "fallback_models",
+    "system_prompt",
+    "allowed_tools",
+    "autonomy",
+    "max_tokens_per_run",
+    "max_cost_usd_per_run",
+}
+
+
+def _with_overrides(agent: Agent, overrides: dict[str, Any]) -> Agent:
+    """A detached copy of the agent with unsaved settings applied; the saved row is never touched."""
+    copy = Agent(**{c.key: getattr(agent, c.key) for c in Agent.__table__.columns})
+    for k, v in overrides.items():
+        if k not in OVERRIDABLE:
+            continue
+        if k == "autonomy":
+            v = Autonomy(v)
+        elif k == "max_cost_usd_per_run":
+            v = Decimal(str(v))
+        setattr(copy, k, v)
+    return copy
 
 
 async def _teammates(s: AsyncSession, agent: Agent) -> list[Agent]:

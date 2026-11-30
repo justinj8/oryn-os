@@ -62,6 +62,13 @@ that changes something is a row in `agent_versions`. `POST /api/agents/{id}/prac
 simulated results, would-be approvals and questions become decision spans, and the run (`kind =
 "practice"`) is left out of metrics. See [ADR 0007](adr/0007-agent-keys-and-practice-runs.md).
 
+### Agent tests
+An agent's tests (`agent_tests`) are a goal, what came in, and expectations. `POST
+/api/agents/{id}/tests/run` creates a suite and one practice run per test; `changes`, when given, travel
+as `RunInput.agent_overrides` and are applied by the runner to a detached copy of the agent, so the
+saved settings are never touched. Results are graded from each run's trace the first time they're read
+after the run finishes (`oryn/agents/testing.py`). See [ADR 0008](adr/0008-agent-tests-graded-from-traces.md).
+
 ### Approval
 When the loop proposes a side-effecting tool, `evaluate_approval` decides. If a human is needed, the step
 ends with a `PendingAction`. The workflow calls `run_approval_loop`, which records the approval and waits
@@ -92,7 +99,10 @@ blocking errors and findings that are valid but probably unintended: a step noth
 that doesn't exist or is turned off, an approval nobody in the workspace can give, a second workflow on the same
 trigger, a cost limit below what recent runs cost. `POST /api/workflows/preview` walks the definition over
 recent real events and the facts their runs recorded, without starting anything. Versions are immutable;
-`/diff` compares any two and `/rollback` makes an old one current again as a new version.
+`/diff` compares any two and `/rollback` makes an old one current again as a new version. In the
+builder, any step can also be edited on the diagram; the edits are plain changes to the definition
+(`frontend/src/components/workflow/edit.ts` keeps links right on rename, insert and delete), checked with
+`/check` as they're made and saved as a new version.
 
 ### Scheduled tasks and the calendar
 A task is a `schedules` row: a target (a workflow with a trigger payload, or an agent with a goal), a

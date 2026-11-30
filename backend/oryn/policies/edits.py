@@ -2,15 +2,20 @@
 
 Approve-with-edits lets a manager say "yes, but 10% rather than 15%" without bouncing the decision
 back to the agent. The edit must stay the *same* action: a reviewer may tune amounts, percentages and
-wording, but may not point the action at a different record (any ``id`` / ``*_id`` field), add
-arguments the agent never proposed, or touch structured values. The service layer then re-validates
-the edited arguments against the tool's schema and re-runs the approval policy for the reviewer's role.
+wording, but may not point the action at a different record (any ``id`` / ``*_id`` field) or a
+different recipient (``to``, ``email``, ``phone``, ``cc``, an address, …), add arguments the agent
+never proposed, or touch structured values. The service layer then re-validates the edited arguments
+against the tool's schema and re-runs the approval policy for the reviewer's role.
 """
 
 import re
 from typing import Any
 
-_IDENTIFIER = re.compile(r"(^|_)id$|^idempotency_key$")
+# Fields that say *which* record or *who*: changing one would make it a different action.
+_IDENTIFIER = re.compile(
+    r"(^|_)id$|^idempotency_key$"
+    r"|(^|_)(to|cc|bcc|email|phone|address|recipients?|url|webhook)$",
+)
 
 
 class EditError(ValueError):
@@ -22,7 +27,7 @@ def is_identifier(field: str) -> bool:
 
 
 def editable_fields(args: dict[str, Any]) -> list[str]:
-    """The argument names a reviewer may change: scalar values that don't identify a record."""
+    """The argument names a reviewer may change: scalar values that don't identify a record or recipient."""
     return [
         k for k, v in args.items() if not is_identifier(k) and (v is None or isinstance(v, str | int | float | bool))
     ]
