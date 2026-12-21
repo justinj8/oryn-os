@@ -22,8 +22,8 @@ there touches real data.
 
 <table>
 <tr>
-<td width="50%"><img src="docs/screenshots/overview.jpg" alt="Overview: a summary sentence, metric tabs driving one chart, and what needs you"><br><b>Overview.</b> One sentence on how the period went, metric tabs that drive a single chart, then what needs you, what's running and recent activity.</td>
-<td width="50%"><img src="docs/screenshots/overview-dark.jpg" alt="Overview in dark mode"><br><b>Light and dark.</b> A sun/moon switch on the website and in the app, shared across both, over a frosted-glass background.</td>
+<td width="50%"><img src="docs/screenshots/overview.jpg" alt="Overview: a summary sentence over a mountain scene, metric tabs with trend lines driving one chart, and what needs you"><br><b>Overview.</b> One sentence on how the period went, metric tabs (each with its own trend line) that drive a single chart, then what needs you, what's running, what's coming up on the calendar and recent activity.</td>
+<td width="50%"><img src="docs/screenshots/overview-dark.jpg" alt="Overview in dark mode"><br><b>Scenery and glass.</b> The app floats on frosted glass over an illustrated scene (a ridgeline, dunes or a coast) whose light follows the clock from dawn to dusk. Dark mode is the same scene at night.</td>
 </tr>
 <tr>
 <td><img src="docs/screenshots/runs.jpg" alt="Runs: list pane with filters and a run inspector showing its trace"><br><b>Runs.</b> A list pane with search and status filters next to an inspector: the route between agents, duration, cost, tokens and outcome, and the full span trace. <kbd>J</kbd>/<kbd>K</kbd> move through runs.</td>
@@ -35,7 +35,7 @@ there touches real data.
 </tr>
 <tr>
 <td><img src="docs/screenshots/builder.jpg" alt="Workflow builder turning a plain-English description into a graph"><br><b>Workflow builder.</b> Describe a workflow in a sentence or two. Oryn drafts the graph, conditions and approval policy for you to save.</td>
-<td><img src="docs/screenshots/agents.jpg" alt="An agent page: its 30-day scorecard and a practice run listing what it read, what it would do and who it would ask"><br><b>Agents.</b> Make your own from a description, a template or a copy. For each one: a 30-day scorecard, a practice run that changes nothing, how much it may do alone, its budgets and tools, and every past version.</td>
+<td><img src="docs/screenshots/agents.jpg" alt="An agent page: its 30-day scorecard, the practice-run panel, its tests and its settings"><br><b>Agents.</b> Make your own from a description, a template or a copy. For each one: a 30-day scorecard, a practice run that changes nothing, how much it may do alone, its budgets and tools, and every past version.</td>
 </tr>
 <tr>
 <td><img src="docs/screenshots/simulators.jpg" alt="Simulators: fire events, chat as a website visitor, text or email the business"><br><b>Simulators.</b> Play the outside world: fire events, chat as a website visitor, text or email the business, or switch on live traffic.</td>
@@ -43,7 +43,7 @@ there touches real data.
 </tr>
 <tr>
 <td><img src="docs/screenshots/approvals-dark.jpg" alt="Approvals in dark mode"></td>
-<td><img src="docs/screenshots/settings.jpg" alt="Settings: people, roles, API keys and the audit log"><br><b>Settings.</b> People and roles, API keys for the public agent API and the MCP server, and the audit log.</td>
+<td><img src="docs/screenshots/settings.jpg" alt="Settings: appearance, people, roles and API keys"><br><b>Settings.</b> Appearance (the scene, its light, theme and solid panes for easier reading), people and roles, API keys for the public agent API and the MCP server, and the audit log.</td>
 </tr>
 <tr>
 <td><img src="docs/screenshots/runs-dark.jpg" alt="Runs and the run inspector in dark mode"></td>
@@ -109,7 +109,7 @@ Password for every demo account: `oryn-demo` (local demo only).
 | **RBAC and audit** | viewer, operator, admin and owner roles; role-gated approvals; no self-approval; an audit log of privileged actions. |
 | **Central dashboard** | Live route board (each run drawn as the agents it passed through), execution traces with a time axis, tokens, cost and retries, an approvals queue, completion rates, cost, and business impact (meetings, pipeline, hours saved, return on model cost). |
 | **Operator tools** | Every overview metric is compared with the previous period of the same length (relative change for amounts, percentage points for rates, and lower-is-better for latency). Any finished run can be **re-run** from the event that started it, on its workflow's current version, idempotently per `Idempotency-Key` and audited. An **activity feed** collects failures, escalations, approval requests and decisions, and outcomes, with unread state. A **system status** check reports Postgres, Redis, Temporal and whether workers are polling, with latencies. |
-| **Keyboard-first UI** | A command menu (`⌘K`) that searches runs, pending approvals, agents and workflows server-side and runs actions (fire a test event, switch workspace, change theme); `G` then a letter to jump between pages; `J`/`K` through lists; `A`/`R` to approve or reject; `?` lists every shortcut. Light and dark themes. The dashboard uses the system typeface (SF Pro on Apple devices, with SF Rounded figures), grouped cards, translucent toolbars and a large title that collapses into the toolbar as you scroll. |
+| **Keyboard-first UI** | A command menu (`⌘K`) that searches runs, pending approvals, agents and workflows server-side and runs actions (fire a test event, switch workspace, change theme); `G` then a letter to jump between pages; `J`/`K` through lists; `A`/`R` to approve or reject; `?` lists every shortcut. Light and dark themes. The dashboard uses the system typeface (SF Pro on Apple devices, with SF Rounded figures) and frosted-glass panes and toolbars floating over a scene drawn in SVG from seeded noise (no image downloads), with a **Solid panes** setting, and the system's reduced-transparency preference honored, for anyone who finds glass hard to read. |
 
 ## Architecture
 
