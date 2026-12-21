@@ -34,7 +34,7 @@ export function EmailSim({ slug }: { slug: string }) {
         {busy ? "Sending…" : "Send email to the business"}
       </Button>
       {reply && (
-        <div className="rounded-md border border-line bg-paper p-3">
+        <div className="rounded-xl border border-line bg-fill p-3">
           <p className="text-ink-3">Reply sent to {from}</p>
           <p className="mt-1">{reply.text}</p>
         </div>

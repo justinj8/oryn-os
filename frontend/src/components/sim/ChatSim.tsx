@@ -7,7 +7,7 @@ type Line = { who: "you" | "agent"; text: string; status?: string };
 
 export function Thread({ lines }: { lines: Line[] }) {
   return (
-    <ol className="flex h-72 flex-col gap-2 overflow-y-auto rounded-md bg-paper p-3" aria-live="polite">
+    <ol className="flex h-72 flex-col gap-2 overflow-y-auto rounded-xl bg-fill p-3" aria-live="polite">
       {lines.map((l, i) => (
         <li key={i} className={cx("max-w-[85%] rounded-lg px-3 py-2 text-sm", l.who === "you" ? "self-end bg-ink text-paper" : "self-start border border-line bg-panel")}>
           {l.text}

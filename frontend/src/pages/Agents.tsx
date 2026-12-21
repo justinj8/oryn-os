@@ -165,13 +165,13 @@ export default function Agents() {
         <Skeleton className="h-64" />
       ) : (
         <div className="grid gap-6 lg:grid-cols-[220px_1fr]">
-          <nav aria-label="Agents" className="flex gap-1 overflow-x-auto lg:sticky lg:top-4 lg:flex-col lg:self-start">
+          <nav aria-label="Agents" className="card flex gap-1 overflow-x-auto p-1.5 lg:sticky lg:top-[74px] lg:flex-col lg:self-start">
             {agents.data?.map((a) => (
               <Link
                 key={a.id}
                 to={`/agents/${a.id}`}
                 aria-current={shown?.id === a.id ? "page" : undefined}
-                className={cx("shrink-0 rounded-xl px-3.5 py-2.5 text-left transition-colors", shown?.id === a.id ? "bg-pane text-ink shadow-[var(--card-shadow)]" : "text-ink-2 hover:bg-fill")}
+                className={cx("shrink-0 rounded-xl px-3.5 py-2.5 text-left transition-colors", shown?.id === a.id ? "bg-fill-2 text-ink" : "text-ink-2 hover:bg-fill")}
               >
                 <span className="flex items-center gap-2 font-medium">
                   <span className={cx("h-1.5 w-1.5 rounded-full", a.enabled ? "bg-clear" : "bg-idle")} aria-hidden />
@@ -183,9 +183,9 @@ export default function Agents() {
           </nav>
           {shown && (
             <div className="min-w-0 space-y-4">
-              <div>
+              <div className="on-scene">
                 <h2 className="text-[20px] font-semibold tracking-[-0.02em]">{shown.name}</h2>
-                <p className="mt-0.5 text-sm text-ink-3">
+                <p className="mt-0.5 text-sm text-ink-2">
                   {shown.description || `Built on ${BUILT_ON[shown.role]}`} · workflows call it <code className="rounded-md bg-sunk px-1.5 py-0.5 text-ink-2">{shown.key}</code>
                 </p>
               </div>

@@ -61,7 +61,7 @@ const NAV: { group?: string; items: NavItem[] }[] = [
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 /** Views laid out as panes (list and inspector) fill the window and scroll inside their panes. */
-const PANES = /^\/(runs|approvals)(\/|$)/;
+const PANES = /^\/(runs|approvals|calendar)(\/|$)/;
 
 function WorkspaceMenu() {
   const { memberships, tenant, setTenant } = useAuth();
@@ -194,7 +194,7 @@ function Sidebar({ live, theme, setTheme }: { live: boolean; theme: Theme; setTh
             title={t.label}
             className={cx(
               "flex h-[22px] items-center justify-center gap-1 rounded-md text-[11px] transition-colors",
-              theme === t.value ? "bg-panel text-ink shadow-[0_1px_2px_rgb(0_0_0/0.14)]" : "text-ink-3 hover:text-ink",
+              theme === t.value ? "bg-field text-ink shadow-[0_1px_2px_rgb(0_0_0/0.14)]" : "text-ink-3 hover:text-ink",
             )}
           >
             <t.icon size={11} aria-hidden />
@@ -221,13 +221,13 @@ function ShortcutsDialog({ onClose }: { onClose: () => void }) {
     ["Show this list", ["?"]],
   ];
   return (
-    <div className="fixed inset-0 z-50 flex animate-[fade_200ms_ease-out] items-center justify-center bg-black/25 px-4" onMouseDown={onClose} role="presentation">
+    <div className="fixed inset-0 z-50 flex animate-[dim_200ms_ease-out] items-center justify-center bg-black/25 px-4" onMouseDown={onClose} role="presentation">
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Keyboard shortcuts"
         onMouseDown={(e) => e.stopPropagation()}
-        className="w-full max-w-sm animate-[pop_240ms_var(--ease-spring)] rounded-2xl bg-panel p-5 shadow-[var(--pop-shadow)]"
+        className="material w-full max-w-sm animate-[pop_240ms_var(--ease-spring)] rounded-2xl p-5 shadow-[var(--pop-shadow)]"
       >
         <div className="mb-2 flex items-center justify-between">
           <h2 className="text-[15px] font-semibold">Keyboard shortcuts</h2>
@@ -299,35 +299,40 @@ export function Layout() {
   const sidebar = <Sidebar live={connected} theme={theme} setTheme={setTheme} />;
   return (
     <ChromeContext.Provider value={chrome}>
-      <div className="h-dvh md:grid md:grid-cols-[232px_1fr]">
+      <div className="h-dvh md:grid md:grid-cols-[242px_1fr]">
         <a href="#content" className="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:bg-panel focus:px-3 focus:py-2">
           Skip to content
         </a>
-        <aside className="hidden h-dvh border-r border-line/70 bg-sidebar backdrop-blur-2xl backdrop-saturate-150 md:block">{sidebar}</aside>
+        <aside className="hidden h-dvh py-2.5 pl-2.5 md:block">
+          <div className="glass floating h-full overflow-hidden rounded-[22px]">{sidebar}</div>
+        </aside>
 
         {mobileNav && (
-          <div className="fixed inset-0 z-40 animate-[fade_200ms_ease-out] bg-black/25 md:hidden" onClick={() => setMobileNavAt(null)} role="presentation">
-            <aside className="material h-full w-[272px] animate-[slide-in_340ms_var(--ease-spring)] shadow-xl" onClick={(e) => e.stopPropagation()}>
+          <div className="fixed inset-0 z-40 animate-[dim_200ms_ease-out] bg-black/25 md:hidden" onClick={() => setMobileNavAt(null)} role="presentation">
+            <aside
+              className="material floating m-2 h-[calc(100%-16px)] w-[272px] animate-[slide-in_340ms_var(--ease-spring)] overflow-hidden rounded-[22px]"
+              onClick={(e) => e.stopPropagation()}
+            >
               {sidebar}
             </aside>
           </div>
         )}
 
-        <main id="content" className="glass relative flex h-dvh min-w-0 flex-col">
+        <main id="content" className="relative flex h-dvh min-w-0 flex-col">
           <button
             onClick={() => setMobileNavAt(loc.pathname)}
-            className="absolute top-2.5 left-2 z-30 rounded-md p-1.5 text-ink-2 hover:bg-fill md:hidden"
+            className="absolute top-[21px] left-[16px] z-30 rounded-md p-1.5 text-ink-2 hover:bg-fill md:hidden"
             aria-label="Open menu"
           >
             <Menu size={18} />
           </button>
           {panes ? (
-            <div key={section} className="flex min-h-0 flex-1 animate-[fade_200ms_ease-out]">
+            <div key={section} className="flex min-h-0 flex-1 gap-2.5 p-2.5">
               <Outlet />
             </div>
           ) : (
             <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
-              <div key={section} className="animate-[fade_200ms_ease-out] px-5 pb-16 md:px-8">
+              <div key={section} className="animate-[settle_260ms_var(--ease-out)] px-5 pb-16 md:px-8">
                 <Outlet />
               </div>
             </div>

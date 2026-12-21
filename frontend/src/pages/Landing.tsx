@@ -75,12 +75,12 @@ export default function Landing() {
       </header>
 
       <main>
-        <section className="px-5 pt-20 pb-10 text-center sm:pt-28">
+        <section className="on-scene px-5 pt-20 pb-10 text-center sm:pt-28">
           <p className="animate-[rise_500ms_var(--ease-out)] text-[17px] font-semibold text-ink-2">Oryn OS</p>
           <h1 className="mx-auto mt-3 max-w-[14ch] animate-[rise_600ms_var(--ease-out)] text-[48px] leading-[1.03] font-semibold tracking-[-0.035em] text-balance sm:text-[76px] lg:text-[88px]">
             AI agents that ask before they act.
           </h1>
-          <p className="mx-auto mt-6 max-w-[36ch] animate-[rise_700ms_var(--ease-out)] text-[19px] leading-snug text-balance text-ink-3 sm:text-[22px]">
+          <p className="mx-auto mt-6 max-w-[36ch] animate-[rise_700ms_var(--ease-out)] text-[19px] leading-snug text-balance text-ink-2 sm:text-[22px]">
             Sales, support, scheduling and back-office work, done end to end. A person signs off on anything risky.
           </p>
           <div className="mt-9 flex animate-[rise_800ms_var(--ease-out)] flex-wrap items-center justify-center gap-x-8 gap-y-4">

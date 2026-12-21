@@ -21,7 +21,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, ApiError } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
-import { Button, cx, Kbd, Tag, Toolbar } from "@/components/ui";
+import { Button, cx, Kbd, PANE, Tag, Toolbar } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 import { ago, humanize } from "@/lib/format";
 import { changedFields, coerceEdits, headline, KIND_LABEL, kindOf, outcome, WHY_HEADING, type Request, type RequestKind } from "@/lib/requests";
@@ -153,7 +153,7 @@ export function RequestDecision({ a, onDecided, onBack, className }: { a: Reques
   const done = outcome(a);
   const off = !allowed || decide.isPending;
   return (
-    <section aria-label="Decision" className={cx("flex min-w-0 flex-1 flex-col", className)}>
+    <section aria-label="Decision" className={cx(PANE, "min-w-0 flex-1", className)}>
       <Toolbar
         leading={
           <button onClick={onBack} className="-ml-1 flex items-center text-[13px] text-accent lg:hidden" aria-label="Back to requests">

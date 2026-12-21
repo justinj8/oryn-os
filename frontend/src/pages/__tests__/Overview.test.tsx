@@ -10,12 +10,16 @@ const metrics = {
   minutes_saved: 600, hourly_rate_usd: 45, labor_savings_usd: 450, roi_multiple: 360,
 };
 
-function setup(overrides = {}) {
+const inHours = (h: number) => new Date(Date.now() + h * 3_600_000).toISOString();
+const item = (id: string, kind: string, title: string, starts_at: string, extra = {}) => ({ id, kind, title, subtitle: "", starts_at, status: "", skipped: false, ...extra });
+
+function setup(overrides = {}, calendar: unknown[] = []) {
   mockApi({
     "/api/metrics/overview": { ...metrics, ...overrides },
     "/api/metrics/timeseries": [],
     "/api/metrics/agents": [],
     "/api/runs": { items: [], next_cursor: null },
+    "/api/calendar": { start: inHours(0), end: inHours(48), timezone: "UTC", items: calendar, days: [] },
   });
   renderWithApp(<Overview />);
 }
@@ -37,4 +41,23 @@ test("shows a dash for ROI when there is no cost yet", async () => {
 test("an empty board invites the user to start some work", async () => {
   setup();
   expect(await screen.findByText(/Nothing in flight/)).toBeInTheDocument();
+});
+
+test("up next lists what is coming and leaves out past runs and skipped times", async () => {
+  setup({}, [
+    item("run:1", "run", "Yesterday's lead", inHours(-20)),
+    item("sch:1", "scheduled", "Morning invoice sweep", inHours(3), { subtitle: "Weekdays at 08:30" }),
+    item("sch:2", "scheduled", "Skipped sweep", inHours(5), { skipped: true }),
+    item("bk:1", "booking", "Consultation: Dana Reyes", inHours(26)),
+  ]);
+  expect(await screen.findByText("Morning invoice sweep")).toBeInTheDocument();
+  expect(screen.getByText("Weekdays at 08:30")).toBeInTheDocument();
+  expect(screen.getByText("Consultation: Dana Reyes")).toBeInTheDocument();
+  expect(screen.queryByText("Yesterday's lead")).not.toBeInTheDocument();
+  expect(screen.queryByText("Skipped sweep")).not.toBeInTheDocument();
+});
+
+test("up next says so when the calendar is clear", async () => {
+  setup();
+  expect(await screen.findByText(/Nothing on the calendar/)).toBeInTheDocument();
 });

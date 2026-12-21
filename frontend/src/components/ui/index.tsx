@@ -1,5 +1,6 @@
 import { X } from "lucide-react";
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { statusOf } from "@/lib/status";
 
 const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(" ");
@@ -29,6 +30,9 @@ export function Button({ variant = "secondary", size = "md", className, ...p }: 
   );
 }
 
+/** A glass pane floating over the scene: the list and the inspector beside it, a calendar. */
+export const PANE = "glass floating flex min-h-0 flex-col overflow-hidden rounded-[22px]";
+
 /* Layout hands every toolbar the app-wide controls (search, status, activity) through this context. */
 type Chrome = { toolbar: ReactNode };
 export const ChromeContext = createContext<Chrome | null>(null);
@@ -38,7 +42,7 @@ export const ChromeContext = createContext<Chrome | null>(null);
 export function Toolbar({ title, children, leading, className, local }: { title?: ReactNode; children?: ReactNode; leading?: ReactNode; className?: string; local?: boolean }) {
   const chrome = useContext(ChromeContext);
   return (
-    <div className={cx("sticky top-0 z-20 flex h-[52px] shrink-0 items-center gap-2 border-b border-line/70 bg-pane pr-3 pl-12 backdrop-blur-xl backdrop-saturate-150 md:px-5", className)}>
+    <div className={cx("relative z-20 flex h-[52px] shrink-0 items-center gap-2 border-b border-line pr-3 pl-12 md:px-5", className)}>
       {leading}
       {title && <h1 className="min-w-0 truncate text-[15px] font-semibold tracking-[-0.012em]">{title}</h1>}
       <div className="ml-auto flex items-center gap-1.5">
@@ -49,16 +53,23 @@ export function Toolbar({ title, children, leading, className, local }: { title?
   );
 }
 
-/** A scrolling page: toolbar on top, an optional one-line description, then content. */
-export function PageHeader({ title, sub, actions }: { title: string; sub?: ReactNode; actions?: ReactNode }) {
+/**
+ * A scrolling page: a toolbar floating over the scene that stays put while the page scrolls under it,
+ * an optional one-line description set on the scene, then content.
+ */
+export function PageHeader({ title, sub, actions, leading }: { title: string; sub?: ReactNode; actions?: ReactNode; leading?: ReactNode }) {
   useEffect(() => {
     document.title = `${title} · Oryn OS`;
   }, [title]);
   return (
-    <div className="-mx-5 mb-6 md:-mx-8">
-      <Toolbar title={title}>{actions}</Toolbar>
-      {sub && <div className="px-5 pt-5 text-[13px] text-ink-3 md:px-8">{sub}</div>}
-    </div>
+    <>
+      <div className="sticky top-0 z-20 -mx-5 px-2.5 pt-2.5 md:-mx-8">
+        <Toolbar title={title} leading={leading} className="glass floating rounded-[18px] border-b-0">
+          {actions}
+        </Toolbar>
+      </div>
+      <div className="mb-6">{sub && <div className="on-scene pt-5 text-[13px] text-ink-2">{sub}</div>}</div>
+    </>
   );
 }
 
@@ -163,7 +174,7 @@ export function Segmented<T extends string | number>({
       {thumb && (
         <span
           aria-hidden
-          className="absolute top-0.5 bottom-0.5 left-0 rounded-[8px] bg-panel shadow-[0_0_0_0.5px_rgb(0_0_0/0.04),0_2px_6px_rgb(0_0_0/0.10)] transition-[transform,width] duration-300 ease-[var(--ease-spring)]"
+          className="absolute top-0.5 bottom-0.5 left-0 rounded-[8px] bg-panel shadow-[0_0_0_0.5px_rgb(0_0_0/0.04),0_2px_6px_rgb(0_0_0/0.10)] transition-[transform,width] duration-300 ease-[var(--ease-spring)] dark:bg-white/16"
           style={{ width: thumb.w, transform: `translateX(${thumb.x}px)` }}
         />
       )}
@@ -285,15 +296,16 @@ export function Drawer({ open, onClose, title, children }: { open: boolean; onCl
     };
   }, [open, onClose]);
   if (!open) return null;
-  return (
-    <div className="fixed inset-0 z-40 flex animate-[fade_200ms_ease-out] justify-end bg-black/25" onClick={onClose} role="presentation">
+  // Rendered on <body>: glass panes are the frame for anything fixed inside them, which would trap the sheet.
+  return createPortal(
+    <div className="fixed inset-0 z-40 flex animate-[dim_200ms_ease-out] justify-end bg-black/25" onClick={onClose} role="presentation">
       <aside
         ref={panel}
         tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="m-2 flex h-[calc(100%-16px)] w-full max-w-xl animate-[slide-in_380ms_var(--ease-spring)] flex-col overflow-hidden rounded-[22px] bg-panel shadow-[var(--pop-shadow)] outline-none"
+        className="material m-2 flex h-[calc(100%-16px)] w-full max-w-xl animate-[slide-in_380ms_var(--ease-spring)] flex-col overflow-hidden rounded-[22px] shadow-[var(--pop-shadow)] outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-3 px-5 pt-4 pb-3">
@@ -304,7 +316,8 @@ export function Drawer({ open, onClose, title, children }: { open: boolean; onCl
         </div>
         <div className="flex-1 overflow-y-auto px-5 pb-5">{children}</div>
       </aside>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

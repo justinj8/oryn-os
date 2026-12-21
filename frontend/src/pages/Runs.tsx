@@ -5,7 +5,7 @@ import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import { RunInspector, TEMPORAL_UI, useRerun } from "@/components/runs/RunInspector";
-import { cx, Empty, ErrorNote, Kbd, Skeleton, StatusDot, Toolbar } from "@/components/ui";
+import { cx, Empty, ErrorNote, Kbd, PANE, Skeleton, StatusDot, Toolbar } from "@/components/ui";
 import { ContextMenu, type MenuState } from "@/components/ui/ContextMenu";
 import { useToast } from "@/components/ui/toast";
 import { useNow } from "@/hooks/useNow";
@@ -175,7 +175,7 @@ export default function Runs() {
     <>
       <section
         aria-label="Run list"
-        className={cx("flex min-h-0 w-full shrink-0 flex-col border-r border-line/80 lg:w-[380px] xl:w-[420px]", runId && "hidden lg:flex")}
+        className={cx(PANE, "w-full shrink-0 lg:w-[380px] xl:w-[420px]", runId && "hidden lg:flex")}
       >
         <Toolbar title="Runs" local>
           {total !== undefined && <span className="text-[12px] text-ink-3 tabular-nums">{total.toLocaleString()}</span>}
@@ -253,7 +253,7 @@ export default function Runs() {
       {runId ? (
         <RunInspector key={runId} runId={runId} onBack={() => navigate({ pathname: "/runs", search: params.toString() })} />
       ) : (
-        <div className="hidden min-w-0 flex-1 flex-col lg:flex">
+        <div className={cx(PANE, "hidden min-w-0 flex-1 lg:flex")}>
           <Toolbar />
           <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center">
             <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-fill text-ink-3">

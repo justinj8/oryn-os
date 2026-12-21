@@ -7,7 +7,7 @@ import { useAuth } from "@/auth/AuthProvider";
 import { RunRoute } from "@/components/runs/RouteBoard";
 import { SpanDetail } from "@/components/trace/SpanDetail";
 import { TraceWaterfall, type SpanLike } from "@/components/trace/TraceWaterfall";
-import { Button, cx, Drawer, Empty, ErrorNote, Json, Segmented, Skeleton, StatusPill, Tag, Toolbar } from "@/components/ui";
+import { Button, cx, Drawer, Empty, ErrorNote, Json, PANE, Segmented, Skeleton, StatusPill, Tag, Toolbar } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 import { useNow } from "@/hooks/useNow";
 import { ago, cost, duration, humanize, num, usd } from "@/lib/format";
@@ -81,7 +81,7 @@ export function RunInspector({ runId, onBack }: { runId: string; onBack?: () => 
 
   if (run.isLoading)
     return (
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className={cx(PANE, "min-w-0 flex-1")}>
         <Toolbar leading={back} />
         <div className="space-y-4 p-6">
           <Skeleton className="h-8 w-2/3" />
@@ -92,7 +92,7 @@ export function RunInspector({ runId, onBack }: { runId: string; onBack?: () => 
     );
   if (run.error || !r)
     return (
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className={cx(PANE, "min-w-0 flex-1")}>
         <Toolbar leading={back} />
         <div className="p-6">
           <ErrorNote error={run.error ?? new Error("Run not found")} />
@@ -110,7 +110,7 @@ export function RunInspector({ runId, onBack }: { runId: string; onBack?: () => 
   }
 
   return (
-    <section aria-label="Run details" className="flex min-w-0 flex-1 flex-col">
+    <section aria-label="Run details" className={cx(PANE, "min-w-0 flex-1")}>
       <Toolbar leading={back}>
         {!live && r.rerunnable && can("operator") && (
           <Button size="sm" onClick={() => rerun.mutate()} disabled={rerun.isPending} title="Start this workflow again from the event that started it">

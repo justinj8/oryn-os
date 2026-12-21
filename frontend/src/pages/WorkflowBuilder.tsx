@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ChevronLeft } from "lucide-react";
 import { useDeferredValue, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, type S } from "@/api/client";
@@ -68,12 +69,12 @@ export default function WorkflowBuilder() {
 
   return (
     <>
-      <p className="mb-2 text-sm">
-        <Link to="/workflows" className="text-ink-3 hover:text-ink">
-          Workflows
-        </Link>
-      </p>
       <PageHeader
+        leading={
+          <Link to="/workflows" aria-label="All workflows" title="All workflows" className="-ml-1.5 flex h-7 w-7 items-center justify-center rounded-md text-ink-2 hover:bg-fill hover:text-ink">
+            <ChevronLeft size={17} aria-hidden />
+          </Link>
+        }
         title={existing.data?.name ?? "New workflow"}
         sub={existing.data ? `Version ${existing.data.current_version}, starts when ${existing.data.trigger_event} arrives.` : "Describe what should happen in a sentence or two."}
       />
