@@ -1,10 +1,12 @@
 import { useId, type ReactNode } from "react";
 import { mix, PALETTES, type Palette, type TimeOfDay } from "./palettes";
+import { usePhoto } from "./photo";
 import { dune, H, landform, pines, ridge, stars, W } from "./shapes";
 
-export type SceneName = "ridgeline" | "dunes" | "coast" | "glow";
+/** The drawn scenes, plus "photo": the person's own picture (src/scenery/photo.ts). */
+export type SceneName = "ridgeline" | "dunes" | "coast" | "glow" | "photo";
 
-export const SCENES: { value: SceneName; label: string; note: string }[] = [
+export const SCENES: { value: Exclude<SceneName, "photo">; label: string; note: string }[] = [
   { value: "ridgeline", label: "Ridgeline", note: "Mountains over a still lake" },
   { value: "dunes", label: "Dunes", note: "Wind-shaped sand to the horizon" },
   { value: "coast", label: "Coast", note: "Open sea and headlands" },
@@ -276,6 +278,7 @@ function Lighthouse({ x, y, p, id }: { x: number; y: number; p: Palette; id: str
 export function Scene({ scene, time, className }: { scene: SceneName; time: TimeOfDay; className?: string }) {
   const id = `s${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
   const p = PALETTES[time];
+  if (scene === "photo") return <PhotoScene night={time === "night"} className={className} />;
   if (scene === "glow") return <div className={className} style={{ background: glow(time) }} aria-hidden />;
   let body: ReactNode;
   if (scene === "dunes") body = <Dunes p={p} id={id} />;
@@ -306,4 +309,27 @@ function glow(time: TimeOfDay): string {
     "radial-gradient(40% 42% at 6% 94%, rgb(255 190 150 / 0.38), transparent 70%)",
     "#eef0f6",
   ].join(", ");
+}
+
+/**
+ * The person's picture, covering its box at any size and shape: it is cropped, never stretched, around
+ * the point they chose. A wash evens it out so text and glass read over it: lighter by day, darker at
+ * night, and stronger the further the picture is from that.
+ */
+export function PhotoScene({ night, className }: { night: boolean; className?: string }) {
+  const { photo } = usePhoto();
+  if (!photo) return <div className={className} aria-hidden />;
+  const wash = night ? `rgb(6 8 16 / ${(0.28 + 0.34 * photo.light).toFixed(2)})` : `rgb(255 255 255 / ${(0.08 + 0.3 * (1 - photo.light)).toFixed(2)})`;
+  return (
+    <div className={className} style={{ position: "relative", overflow: "hidden" }} aria-hidden>
+      <img
+        src={photo.url}
+        alt=""
+        decoding="async"
+        draggable={false}
+        style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover", objectPosition: `${photo.focus.x}% ${photo.focus.y}%` }}
+      />
+      <div style={{ position: "absolute", inset: 0, background: wash }} />
+    </div>
+  );
 }

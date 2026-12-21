@@ -23,7 +23,7 @@ there touches real data.
 <table>
 <tr>
 <td width="50%"><img src="docs/screenshots/overview.jpg" alt="Overview: a summary sentence over a mountain scene, metric tabs with trend lines driving one chart, and what needs you"><br><b>Overview.</b> One sentence on how the period went, metric tabs (each with its own trend line) that drive a single chart, then what needs you, what's running, what's coming up on the calendar and recent activity.</td>
-<td width="50%"><img src="docs/screenshots/overview-dark.jpg" alt="Overview in dark mode"><br><b>Scenery and glass.</b> The app floats on frosted glass over an illustrated scene (a ridgeline, dunes or a coast) whose light follows the clock from dawn to dusk. Dark mode is the same scene at night.</td>
+<td width="50%"><img src="docs/screenshots/overview-dark.jpg" alt="Overview in dark mode"><br><b>Scenery and glass.</b> The app floats on frosted glass over an illustrated scene (a ridgeline, dunes or a coast) whose light follows the clock from dawn to dusk, or your own picture, fitted to any screen. Dark mode is the same scene at night.</td>
 </tr>
 <tr>
 <td><img src="docs/screenshots/runs.jpg" alt="Runs: list pane with filters and a run inspector showing its trace"><br><b>Runs.</b> A list pane with search and status filters next to an inspector: the route between agents, duration, cost, tokens and outcome, and the full span trace. <kbd>J</kbd>/<kbd>K</kbd> move through runs.</td>
@@ -43,7 +43,7 @@ there touches real data.
 </tr>
 <tr>
 <td><img src="docs/screenshots/approvals-dark.jpg" alt="Approvals in dark mode"></td>
-<td><img src="docs/screenshots/settings.jpg" alt="Settings: appearance, people, roles and API keys"><br><b>Settings.</b> Appearance (the scene, its light, theme and solid panes for easier reading), people and roles, API keys for the public agent API and the MCP server, and the audit log.</td>
+<td><img src="docs/screenshots/settings.jpg" alt="Settings: appearance, people, roles and API keys"><br><b>Settings.</b> Appearance (the scene or your own uploaded picture, its light, theme and solid panes for easier reading), people and roles, API keys for the public agent API and the MCP server, and the audit log.</td>
 </tr>
 <tr>
 <td><img src="docs/screenshots/runs-dark.jpg" alt="Runs and the run inspector in dark mode"></td>

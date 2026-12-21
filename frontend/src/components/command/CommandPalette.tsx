@@ -73,7 +73,7 @@ export function CommandPalette({
   const { memberships, tenant, setTenant, logout, can } = useAuth();
   const toast = useToast();
   const qc = useQueryClient();
-  const { scene, setScene, glass, setGlass } = useScenery();
+  const { scene, setScene, glass, setGlass, photo } = useScenery();
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const deferred = useDeferredValue(query.trim());
@@ -136,6 +136,8 @@ export function CommandPalette({
     for (const s of SCENES) {
       if (s.value !== scene) base.push({ id: `scene-${s.value}`, group: "Preferences", label: `Show the ${s.label} scene`, hint: s.note, icon: Image, keywords: "background scenery appearance wallpaper", run: () => setScene(s.value) });
     }
+    if (photo && scene !== "photo") base.push({ id: "scene-photo", group: "Preferences", label: "Show your picture", icon: Image, keywords: "background scenery appearance wallpaper photo", run: () => setScene("photo") });
+    base.push({ id: "photo-upload", group: "Preferences", label: photo ? "Change your background picture" : "Use your own background picture", hint: "In Settings", icon: Image, keywords: "upload image photo wallpaper background", run: go("/settings") });
     base.push(
       glass === "solid"
         ? { id: "glass-clear", group: "Preferences", label: "Use glass panes", icon: Layers, keywords: "transparent frosted appearance", run: () => setGlass("clear") }
@@ -143,7 +145,7 @@ export function CommandPalette({
     );
     base.push({ id: "logout", group: "Preferences", label: "Sign out", icon: LogOut, run: logout });
     return base;
-  }, [nav, can, memberships, tenant, setTenant, qc, theme, setTheme, scene, setScene, glass, setGlass, logout, fire]);
+  }, [nav, can, memberships, tenant, setTenant, qc, theme, setTheme, scene, setScene, glass, setGlass, photo, logout, fire]);
 
   const results = useMemo(() => {
     const remote: Command[] = (hits.data ?? []).map((h) => ({

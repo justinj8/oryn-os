@@ -7,6 +7,7 @@ import { useToast } from "@/components/ui/toast";
 import { useScenery, type Sky } from "@/hooks/useScenery";
 import { useTheme, type Theme } from "@/hooks/useTheme";
 import { ago } from "@/lib/format";
+import { PhotoFocus, PhotoTile, usePhotoUpload } from "@/scenery/PhotoControls";
 import { Scene, SCENES } from "@/scenery/Scene";
 
 const ROLES = ["viewer", "operator", "admin", "owner"] as const;
@@ -20,13 +21,18 @@ const SKIES: { value: Sky; label: string }[] = [
 
 /** The scene behind the app, its light, the theme and how see-through the panes are. Kept in this browser. */
 function Appearance() {
-  const { scene, setScene, sky, setSky, glass, setGlass, time } = useScenery();
+  const { scene, setScene, sky, setSky, glass, setGlass, time, photo } = useScenery();
   const { theme, setTheme, dark } = useTheme();
+  const toast = useToast();
+  const upload = usePhotoUpload(() => {
+    setScene("photo");
+    toast("Your picture is now the background");
+  });
   return (
     <Section title="Appearance" aside="Saved in this browser" className="lg:col-span-2">
       <fieldset>
         <legend className="mb-2.5 text-[13px] font-semibold">Scene</legend>
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
           {SCENES.map((s) => (
             <label key={s.value} className="group cursor-pointer">
               <input type="radio" name="scene" value={s.value} checked={scene === s.value} onChange={() => setScene(s.value)} className="peer sr-only" />
@@ -43,8 +49,15 @@ function Appearance() {
               <span className="block text-[12px] text-ink-3">{s.note}</span>
             </label>
           ))}
+          <PhotoTile photo={photo} chosen={scene === "photo"} onChoose={() => setScene("photo")} upload={upload} />
         </div>
+        {upload.error && (
+          <p role="alert" className="mt-3 text-[13px] text-fail">
+            {upload.error}
+          </p>
+        )}
       </fieldset>
+      {photo && scene === "photo" && <PhotoFocus photo={photo} upload={upload} />}
       <div className="mt-5 grid gap-5 border-t border-line pt-5 md:grid-cols-[auto_auto_1fr] md:items-start md:gap-8">
         <div>
           <p className="mb-2 text-[13px] font-semibold">Theme</p>

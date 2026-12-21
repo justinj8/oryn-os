@@ -27,3 +27,12 @@ test("solid panes turn off the glass for the whole app", () => {
   expect(document.documentElement.dataset.glass).toBeUndefined();
   expect(localStorage.getItem("oryn.glass")).toBeNull();
 });
+
+test("a file that isn't an image is turned away with a reason", async () => {
+  mockApi({ "/api/members": [] });
+  renderWithApp(<Settings />, "/settings");
+  const input = screen.getByText("Upload a picture").closest("label")!.querySelector("input[type=file]")!;
+  fireEvent.change(input, { target: { files: [new File(["hi"], "notes.txt", { type: "text/plain" })] } });
+  expect(await screen.findByRole("alert")).toHaveTextContent(/isn't an image/);
+  expect(localStorage.getItem("oryn.scene")).toBeNull();
+});

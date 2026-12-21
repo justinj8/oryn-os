@@ -36,6 +36,34 @@ background and glass like feel to everything".
 - **Changing scenes crossfades.** The scene and its time of day are fixed at `z-index: -1`, under
   everything.
 
+## Your own picture
+
+**Asked for:** "an option to upload any image of their choosing and it auto resize to fit the web app
+perfectly".
+
+**What.**
+- Settings → Appearance has a fifth tile, **Your picture**. Pick a file or drop one on it, and it
+  becomes the background.
+- The picture always fills the window. It's cropped, never stretched (`object-fit: cover`), around a
+  point the person chooses.
+- A preview outlines the part this window shows. Clicking or dragging on it moves that point, and so
+  do the arrow keys. **Center it**, **Replace picture** and **Remove** sit beside it.
+- The command menu can switch to the picture, or open Settings to add or change one.
+
+**Calls made.**
+- **Shrunk in the browser.**
+  - The picture is decoded upright: phone photos carry their rotation as metadata.
+  - It's scaled so the longest side is at most 2560 px, and never enlarged.
+  - It's re-encoded as WebP (JPEG where WebP isn't available).
+  - A 5000×3000 photo becomes 2560×1536 and decodes instantly.
+- **Kept in this browser's IndexedDB**, not localStorage, which is too small for images. It is never
+  sent to the server. Other open tabs follow along through a `BroadcastChannel`.
+- **Refused up front:** files that aren't images, and files over 40 MB. Formats the browser can't
+  decode, such as HEIC in Chrome, get a plain message asking for a JPEG or PNG.
+- **A wash evens out the picture** so text and glass read over it. It is lighter by day and darker at
+  night, and stronger the further the picture's measured lightness is from that.
+- If the picture is removed, the background goes back to Ridgeline.
+
 ## Glass
 
 **What.** The sidebar, toolbars, cards, list panes, inspectors, drawers, menus and dialogs are frosted
