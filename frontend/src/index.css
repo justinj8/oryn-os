@@ -35,6 +35,7 @@
   --color-select: var(--select);
   --color-select-soft: var(--select-soft);
   --color-fill-2: var(--fill-2);
+  --color-field: var(--field);
 
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-spring: cubic-bezier(0.32, 0.72, 0, 1);
@@ -46,17 +47,18 @@
 :root {
   --paper: #f5f5f7;
   --panel: #ffffff;
-  --sunk: #ededf0;
+  /* Fills and hairlines are translucent so they take on the color of the glass they sit on. */
+  --sunk: rgb(118 118 128 / 0.12);
   --ink: #1d1d1f;
-  --ink-2: #48484d;
-  --ink-3: #86868b;
-  --line: #e5e5ea;
-  --line-2: #d2d2d7;
+  --ink-2: #44444a;
+  --ink-3: #6b6b73;
+  --line: rgb(60 60 90 / 0.12);
+  --line-2: rgb(60 60 90 / 0.2);
   --accent: #0071e3;
-  --accent-soft: #e8f1fd;
+  --accent-soft: rgb(0 113 227 / 0.12);
   --flight: #0071e3;
-  --hold: #c26a00;
-  --clear: #1f8a3f;
+  --hold: #b45f00;
+  --clear: #1a7f37;
   --divert: #8944ab;
   --fail: #d70015;
   --idle: #8e8e93;
@@ -64,17 +66,21 @@
   --fill: rgb(0 0 0 / 0.05);
   --fill-2: rgb(0 0 0 / 0.08);
   --series-1: #0071e3; /* validated: chart series on light panel */
-  --material: rgb(245 245 247 / 0.72);
-  --group: rgb(255 255 255 / 0.55);
-  --sidebar: rgb(255 255 255 / 0.38);
+  /*
+   * Glass, in three strengths over the scenery: panes (sidebar, toolbars, list and inspector), cards
+   * raised on the scene, and material for menus and dialogs that must read over anything.
+   */
   --pane: rgb(255 255 255 / 0.5);
-  --edge: rgb(255 255 255 / 0.6);
-  --backdrop:
-    radial-gradient(42% 52% at 10% 6%, rgb(118 168 255 / 0.55), transparent 70%),
-    radial-gradient(38% 46% at 94% 14%, rgb(196 150 255 / 0.45), transparent 70%),
-    radial-gradient(46% 52% at 72% 98%, rgb(110 220 205 / 0.42), transparent 70%),
-    radial-gradient(40% 42% at 6% 94%, rgb(255 190 150 / 0.38), transparent 70%),
-    #eef0f6;
+  --sidebar: rgb(255 255 255 / 0.46);
+  --group: rgb(255 255 255 / 0.56);
+  --material: rgb(249 250 252 / 0.82);
+  --field: rgb(255 255 255 / 0.72);
+  --edge: rgb(255 255 255 / 0.9);
+  --rim: rgb(255 255 255 / 0.55);
+  --hair: rgb(30 40 80 / 0.08);
+  --blur: blur(24px) saturate(180%);
+  --glass-shadow: 0 1px 2px rgb(20 30 60 / 0.05), 0 18px 44px -24px rgb(20 36 80 / 0.45);
+  --scene-ink: rgb(255 255 255 / 0.6);
   --select: #0071e3;
   --select-soft: rgb(0 0 0 / 0.07);
   --card-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.05), 0 1px 2px rgb(0 0 0 / 0.04), 0 4px 16px -4px rgb(0 0 0 / 0.05);
@@ -86,14 +92,14 @@
   :root:not([data-theme="light"]) {
     --paper: #000000;
     --panel: #1e1e20;
-    --sunk: #2c2c2e;
+    --sunk: rgb(118 118 128 / 0.24);
     --ink: #f5f5f7;
     --ink-2: #d1d1d6;
-    --ink-3: #98989d;
-    --line: #38383a;
-    --line-2: #48484a;
+    --ink-3: #9d9da6;
+    --line: rgb(255 255 255 / 0.09);
+    --line-2: rgb(255 255 255 / 0.16);
     --accent: #2997ff;
-    --accent-soft: #0b2a4a;
+    --accent-soft: rgb(41 151 255 / 0.18);
     --flight: #2997ff;
     --hold: #ff9f0a;
     --clear: #30d158;
@@ -104,17 +110,17 @@
     --fill: rgb(255 255 255 / 0.08);
     --fill-2: rgb(255 255 255 / 0.13);
     --series-1: #2997ff; /* validated: chart series on dark panel */
-    --material: rgb(30 30 32 / 0.72);
-    --group: rgb(255 255 255 / 0.06);
-    --sidebar: rgb(28 28 34 / 0.42);
-    --pane: rgb(24 24 30 / 0.62);
-    --edge: rgb(255 255 255 / 0.07);
-    --backdrop:
-      radial-gradient(42% 52% at 10% 6%, rgb(40 92 230 / 0.5), transparent 70%),
-      radial-gradient(38% 46% at 94% 14%, rgb(128 64 210 / 0.42), transparent 70%),
-      radial-gradient(46% 52% at 72% 98%, rgb(16 140 128 / 0.38), transparent 70%),
-      radial-gradient(40% 42% at 6% 94%, rgb(170 80 60 / 0.28), transparent 70%),
-      #08090e;
+    --pane: rgb(14 18 32 / 0.52);
+    --sidebar: rgb(14 18 32 / 0.5);
+    --group: rgb(26 31 50 / 0.46);
+    --material: rgb(26 29 42 / 0.86);
+    --field: rgb(255 255 255 / 0.06);
+    --edge: rgb(255 255 255 / 0.14);
+    --rim: rgb(255 255 255 / 0.07);
+    --hair: rgb(0 0 0 / 0.35);
+    --blur: blur(24px) saturate(150%);
+    --glass-shadow: 0 24px 60px -24px rgb(0 0 0 / 0.8);
+    --scene-ink: rgb(0 0 0 / 0.55);
     --select: #0a64d8;
     --select-soft: rgb(255 255 255 / 0.1);
     --card-shadow: 0 0 0 0.5px rgb(255 255 255 / 0.07);
@@ -126,14 +132,14 @@
 :root[data-theme="dark"] {
   --paper: #000000;
   --panel: #1e1e20;
-  --sunk: #2c2c2e;
+  --sunk: rgb(118 118 128 / 0.24);
   --ink: #f5f5f7;
   --ink-2: #d1d1d6;
-  --ink-3: #98989d;
-  --line: #38383a;
-  --line-2: #48484a;
+  --ink-3: #9d9da6;
+  --line: rgb(255 255 255 / 0.09);
+  --line-2: rgb(255 255 255 / 0.16);
   --accent: #2997ff;
-  --accent-soft: #0b2a4a;
+  --accent-soft: rgb(41 151 255 / 0.18);
   --flight: #2997ff;
   --hold: #ff9f0a;
   --clear: #30d158;
@@ -141,22 +147,22 @@
   --fail: #ff453a;
   --idle: #8e8e93;
   --switch: #30d158;
-    --fill: rgb(255 255 255 / 0.08);
-    --fill-2: rgb(255 255 255 / 0.13);
+  --fill: rgb(255 255 255 / 0.08);
+  --fill-2: rgb(255 255 255 / 0.13);
   --series-1: #2997ff; /* validated: chart series on dark panel */
-  --material: rgb(30 30 32 / 0.72);
-    --group: rgb(255 255 255 / 0.06);
-    --sidebar: rgb(28 28 34 / 0.42);
-    --pane: rgb(24 24 30 / 0.62);
-    --edge: rgb(255 255 255 / 0.07);
-    --backdrop:
-      radial-gradient(42% 52% at 10% 6%, rgb(40 92 230 / 0.5), transparent 70%),
-      radial-gradient(38% 46% at 94% 14%, rgb(128 64 210 / 0.42), transparent 70%),
-      radial-gradient(46% 52% at 72% 98%, rgb(16 140 128 / 0.38), transparent 70%),
-      radial-gradient(40% 42% at 6% 94%, rgb(170 80 60 / 0.28), transparent 70%),
-      #08090e;
-    --select: #0a64d8;
-    --select-soft: rgb(255 255 255 / 0.1);
+  --pane: rgb(14 18 32 / 0.52);
+  --sidebar: rgb(14 18 32 / 0.5);
+  --group: rgb(26 31 50 / 0.46);
+  --material: rgb(26 29 42 / 0.86);
+  --field: rgb(255 255 255 / 0.06);
+  --edge: rgb(255 255 255 / 0.14);
+  --rim: rgb(255 255 255 / 0.07);
+  --hair: rgb(0 0 0 / 0.35);
+  --blur: blur(24px) saturate(150%);
+  --glass-shadow: 0 24px 60px -24px rgb(0 0 0 / 0.8);
+  --scene-ink: rgb(0 0 0 / 0.55);
+  --select: #0a64d8;
+  --select-soft: rgb(255 255 255 / 0.1);
   --card-shadow: 0 0 0 0.5px rgb(255 255 255 / 0.07);
   --pop-shadow: 0 0 0 0.5px rgb(255 255 255 / 0.1), 0 16px 48px -8px rgb(0 0 0 / 0.6);
   color-scheme: dark;
@@ -165,12 +171,26 @@
 html {
   background: var(--paper);
 }
-/* The window glows; panes and cards are frosted glass over it. */
 body {
-  background: var(--backdrop);
-  background-attachment: fixed;
   min-height: 100dvh;
 }
+
+/* The scene behind every page (src/scenery). Panes, cards and menus are glass over it. */
+.scenery {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+}
+/* A whisper of film grain, so large gradients don't band. */
+.scenery-grain {
+  position: absolute;
+  inset: 0;
+  opacity: 0.06;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.5 0 0 0 0 0.5 0 0 0 0 0.5 0 0 0 1 0'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
 html,
 body {
   color: var(--ink);
@@ -206,34 +226,75 @@ body {
   font-feature-settings: "tnum" 1;
 }
 
-/* An inset group on the window's white: a soft gray box with a hairline, like grouped forms in macOS. */
+/* A card: raised glass on the scene, with a bright rim along the top edge where light catches it. */
 @utility card {
   background: var(--group);
-  border-radius: 16px;
-  box-shadow: inset 0 0 0 0.5px var(--edge), 0 0 0 0.5px var(--line), 0 8px 28px -14px rgb(30 40 90 / 0.18);
-  backdrop-filter: blur(24px) saturate(160%);
-  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  border-radius: 18px;
+  box-shadow: inset 0 0 0 1px var(--rim), inset 0 1px 0 var(--edge), 0 0 0 0.5px var(--hair), var(--glass-shadow);
+  backdrop-filter: var(--blur);
+  -webkit-backdrop-filter: var(--blur);
 }
 
-/* A frosted pane: the window content, the sidebar's neighbour, the website's sections. */
+/* A frosted pane: the sidebar, toolbars, list and inspector panes, the website's sections. */
 @utility glass {
   background: var(--pane);
-  backdrop-filter: blur(36px) saturate(170%);
-  -webkit-backdrop-filter: blur(36px) saturate(170%);
+  backdrop-filter: var(--blur);
+  -webkit-backdrop-filter: var(--blur);
 }
 
-/* Translucent chrome (sidebar, toolbar, popovers), like macOS materials. */
+/* A pane that floats over the scene with a gap around it, like a window. Pair with glass. */
+@utility floating {
+  border-radius: 22px;
+  box-shadow: inset 0 0 0 1px var(--rim), inset 0 1px 0 var(--edge), 0 0 0 0.5px var(--hair), var(--glass-shadow);
+}
+
+/* Menus, popovers and dialogs: denser glass that reads over anything. */
 @utility material {
   background: var(--material);
-  backdrop-filter: saturate(180%) blur(20px);
-  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: var(--blur);
+  -webkit-backdrop-filter: var(--blur);
+}
+
+/* Text set straight on the scene, with no glass behind it: a soft halo keeps it legible over any light. */
+@utility on-scene {
+  text-shadow: 0 0 18px var(--scene-ink), 0 1px 2px var(--scene-ink);
+}
+
+/*
+ * Solid panes, for people who find transparency hard to read: chosen in Settings or asked for by the
+ * system. The scene still shows around the panes; nothing is see-through.
+ */
+:root[data-glass="solid"] {
+  --pane: color-mix(in srgb, var(--panel) 96%, var(--paper));
+  --sidebar: color-mix(in srgb, var(--panel) 92%, var(--paper));
+  --group: var(--panel);
+  --material: var(--panel);
+  --field: var(--panel);
+  --blur: none;
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --pane: color-mix(in srgb, var(--panel) 96%, var(--paper));
+    --sidebar: color-mix(in srgb, var(--panel) 92%, var(--paper));
+    --group: var(--panel);
+    --material: var(--panel);
+    --field: var(--panel);
+    --blur: none;
+  }
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root {
+    --pane: color-mix(in srgb, var(--panel) 90%, transparent);
+    --group: color-mix(in srgb, var(--panel) 92%, transparent);
+    --material: var(--panel);
+  }
 }
 
 /* Text inputs, selects and text areas share one look. */
 @utility field {
   border-radius: 10px;
   border: 1px solid var(--line-2);
-  background: var(--panel);
+  background: var(--field);
   color: var(--ink);
   min-height: 2.375rem;
   padding: 0.45rem 0.75rem;
@@ -267,10 +328,13 @@ body {
   box-shadow: 0 0 0 1px var(--line);
 }
 
-:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  border-radius: 6px;
+/* In the base layer so a control that draws its own focus (outline-none plus a ring) can opt out. */
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
 }
 
 @keyframes enter {
@@ -288,6 +352,18 @@ body {
 @keyframes fade {
   from {
     opacity: 0;
+  }
+}
+/* Dimming behind a dialog: the color fades, not the layer, so the glass inside keeps its blur. */
+@keyframes dim {
+  from {
+    background-color: transparent;
+  }
+}
+/* A page arriving: a short lift with no fade, since fading glass would briefly lose its blur. */
+@keyframes settle {
+  from {
+    transform: translateY(6px);
   }
 }
 @keyframes slide-in {

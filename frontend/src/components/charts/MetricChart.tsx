@@ -29,7 +29,7 @@ export function MetricChart({ data, format, label, height = 240 }: { data: Point
           </defs>
           <CartesianGrid vertical={false} stroke="var(--line)" strokeOpacity={0.7} />
           <XAxis dataKey="day" tickFormatter={tick} tick={{ fill: "var(--ink-3)", fontSize: 11 }} axisLine={false} tickLine={false} minTickGap={36} dy={6} />
-          <YAxis tickFormatter={format} tick={{ fill: "var(--ink-3)", fontSize: 11 }} axisLine={false} tickLine={false} width={56} allowDecimals={false} />
+          <YAxis tickFormatter={format} tick={{ fill: "var(--ink-3)", fontSize: 11 }} axisLine={false} tickLine={false} width={64} allowDecimals={false} />
           <Tooltip cursor={{ stroke: "var(--ink-3)", strokeWidth: 1, strokeDasharray: "3 3" }} content={(p) => <Tip {...(p as TooltipContentProps<number, string>)} format={format} />} />
           <Area
             type="monotone"

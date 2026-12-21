@@ -6,6 +6,8 @@ import {
   CornerDownLeft,
   FlaskConical,
   Gauge,
+  Image,
+  Layers,
   LogOut,
   Monitor,
   Moon,
@@ -25,7 +27,9 @@ import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import { cx, Kbd } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
+import { useScenery } from "@/hooks/useScenery";
 import type { Theme } from "@/hooks/useTheme";
+import { SCENES } from "@/scenery/Scene";
 import { PRESETS } from "@/lib/presets";
 
 export type Command = {
@@ -69,6 +73,7 @@ export function CommandPalette({
   const { memberships, tenant, setTenant, logout, can } = useAuth();
   const toast = useToast();
   const qc = useQueryClient();
+  const { scene, setScene, glass, setGlass } = useScenery();
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const deferred = useDeferredValue(query.trim());
@@ -128,9 +133,17 @@ export function CommandPalette({
     for (const [t, label, icon] of themes) {
       if (t !== theme) base.push({ id: `theme-${t}`, group: "Preferences", label, icon, keywords: "appearance mode", run: () => setTheme(t) });
     }
+    for (const s of SCENES) {
+      if (s.value !== scene) base.push({ id: `scene-${s.value}`, group: "Preferences", label: `Show the ${s.label} scene`, hint: s.note, icon: Image, keywords: "background scenery appearance wallpaper", run: () => setScene(s.value) });
+    }
+    base.push(
+      glass === "solid"
+        ? { id: "glass-clear", group: "Preferences", label: "Use glass panes", icon: Layers, keywords: "transparent frosted appearance", run: () => setGlass("clear") }
+        : { id: "glass-solid", group: "Preferences", label: "Use solid panes", icon: Layers, keywords: "opaque transparency contrast appearance", run: () => setGlass("solid") },
+    );
     base.push({ id: "logout", group: "Preferences", label: "Sign out", icon: LogOut, run: logout });
     return base;
-  }, [nav, can, memberships, tenant, setTenant, qc, theme, setTheme, logout, fire]);
+  }, [nav, can, memberships, tenant, setTenant, qc, theme, setTheme, scene, setScene, glass, setGlass, logout, fire]);
 
   const results = useMemo(() => {
     const remote: Command[] = (hits.data ?? []).map((h) => ({
@@ -193,14 +206,14 @@ export function CommandPalette({
 
   const searching = deferred.length >= 2 && hits.isFetching;
   return (
-    <div className="fixed inset-0 z-50 flex animate-[fade_180ms_ease-out] items-start justify-center bg-black/20 px-3 pt-[12vh]" onMouseDown={onClose} role="presentation">
+    <div className="fixed inset-0 z-50 flex animate-[dim_180ms_ease-out] items-start justify-center bg-black/20 px-3 pt-[12vh]" onMouseDown={onClose} role="presentation">
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Command menu"
         onMouseDown={(e) => e.stopPropagation()}
         onKeyDown={onKey}
-        className="w-full max-w-[640px] animate-[pop_260ms_var(--ease-spring)] overflow-hidden rounded-[20px] bg-panel shadow-[var(--pop-shadow)]"
+        className="w-full max-w-[640px] animate-[pop_260ms_var(--ease-spring)] overflow-hidden rounded-[20px] material shadow-[var(--pop-shadow)]"
       >
         <div className="flex items-center gap-3 border-b border-line px-4">
           <Search size={18} className="shrink-0 text-ink-3" aria-hidden />

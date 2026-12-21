@@ -5,7 +5,7 @@ import { useNavigate, useParams } from "react-router-dom";
 import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import { KIND_ICON, RequestDecision } from "@/components/approvals/RequestDecision";
-import { cx, Empty, ErrorNote, Segmented, Skeleton, Toolbar } from "@/components/ui";
+import { cx, Empty, ErrorNote, PANE, Segmented, Skeleton, Toolbar } from "@/components/ui";
 import { ago } from "@/lib/format";
 import { headline, KIND_LABEL, kindOf } from "@/lib/requests";
 
@@ -56,7 +56,7 @@ export default function Approvals() {
 
   return (
     <>
-      <section aria-label="Requests" className={cx("flex min-h-0 w-full shrink-0 flex-col border-r border-line/80 lg:w-[360px]", approvalId && "hidden lg:flex")}>
+      <section aria-label="Requests" className={cx(PANE, "w-full shrink-0 lg:w-[360px]", approvalId && "hidden lg:flex")}>
         <Toolbar title="Approvals" local />
         <div className="border-b border-line/70 px-3 py-2.5">
           <Segmented
@@ -123,7 +123,7 @@ export default function Approvals() {
         // On a phone the list and a decision take turns; the decision shows once one is opened.
         <RequestDecision key={current.id} a={current} onDecided={onDecided} onBack={() => navigate("/approvals")} className={approvalId ? undefined : "hidden lg:flex"} />
       ) : (
-        <div className="hidden min-w-0 flex-1 flex-col lg:flex">
+        <div className={cx(PANE, "hidden min-w-0 flex-1 lg:flex")}>
           <Toolbar />
           <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center">
             <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-clear/12 text-clear">

@@ -1,5 +1,6 @@
 import type { LucideIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { cx } from "./index";
 
 export type MenuItem = { label: string; icon?: LucideIcon; onSelect: () => void; disabled?: boolean; danger?: boolean } | "separator";
@@ -42,7 +43,8 @@ export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose: () =>
     const at = actionable.indexOf(active);
     setActive(actionable[(at + dir + actionable.length) % actionable.length] ?? -1);
   };
-  return (
+  // On <body>, so a menu opened inside a glass pane isn't trapped by it.
+  return createPortal(
     <div className="fixed inset-0 z-50" onMouseDown={onClose} onContextMenu={(e) => (e.preventDefault(), onClose())} role="presentation">
       <div
         ref={box}
@@ -92,6 +94,7 @@ export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose: () =>
           ),
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

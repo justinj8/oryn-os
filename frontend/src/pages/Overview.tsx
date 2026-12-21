@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Hand, Zap } from "lucide-react";
+import { Ban, CalendarClock, ChevronRight, Clock, Hand, Hourglass, Repeat, Video, Zap } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import { MetricChart } from "@/components/charts/MetricChart";
+import { Sparkline } from "@/components/charts/Sparkline";
 import { ActivityList, useActivity } from "@/components/chrome/Popovers";
 import { RunRoute } from "@/components/runs/RouteBoard";
 import { Button, cx, DeltaText, Empty, ErrorNote, PageHeader, Segmented, Skeleton, StatusDot, Tag, type Delta } from "@/components/ui";
@@ -24,24 +25,102 @@ function greeting(now = new Date()) {
 const B = ({ children }: { children: ReactNode }) => <span className="font-semibold text-ink">{children}</span>;
 
 /** A tab that is also a figure: label, value and its change. Picking it puts its series in the chart. */
-function MetricTab({ on, label, value, delta, note, onClick, testId }: { on: boolean; label: string; value: ReactNode; delta?: Delta | null; note?: ReactNode; onClick: () => void; testId?: string }) {
+function MetricTab({ on, label, value, delta, trend, onClick, testId }: { on: boolean; label: string; value: ReactNode; delta?: Delta | null; trend?: number[]; onClick: () => void; testId?: string }) {
   return (
     <button
       role="tab"
       aria-selected={on}
       onClick={onClick}
-      className={cx("relative min-w-0 px-5 py-4 text-left transition-colors", on ? "bg-pane" : "hover:bg-fill")}
+      className={cx("relative min-w-0 px-5 pt-4 pb-3.5 text-left transition-colors", on ? "bg-pane" : "hover:bg-fill")}
     >
       {on && <span className="absolute inset-x-5 top-0 h-[2px] rounded-full bg-accent" aria-hidden />}
       <p className={cx("text-[12px]", on ? "font-semibold text-ink" : "text-ink-3")}>{label}</p>
-      <p className="mt-1 flex items-baseline gap-2">
-        <span className="font-figure text-[26px] text-ink" data-testid={testId}>
-          {value}
-        </span>
-        {note}
+      <p className="mt-1 font-figure text-[26px] text-ink" data-testid={testId}>
+        {value}
       </p>
-      {delta ? <DeltaText delta={delta} className="mt-0.5 text-[12px]" /> : <p className="mt-0.5 text-[12px] text-ink-3">No earlier period</p>}
+      <div className="mt-1 flex items-end justify-between gap-3">
+        {delta ? <DeltaText delta={delta} className="text-[12px]" /> : <p className="text-[12px] text-ink-3">No earlier period</p>}
+        {trend && <Sparkline values={trend} on={on} className="hidden h-7 w-[38%] max-w-[120px] shrink-0 sm:block" />}
+      </div>
     </button>
+  );
+}
+
+const KIND_ICON = { scheduled: Repeat, run: CalendarClock, booking: Video, block: Ban, timer: Hourglass, deadline: Clock } as const;
+const KIND_TINT: Record<S["CalendarItem"]["kind"], string> = {
+  scheduled: "bg-accent/12 text-accent",
+  run: "bg-clear/12 text-clear",
+  booking: "bg-flight/12 text-flight",
+  block: "bg-fill-2 text-ink-3",
+  timer: "bg-fill-2 text-ink-2",
+  deadline: "bg-hold/12 text-hold",
+};
+
+/** "in 12 min", "3:00 PM" today, "Tomorrow 9:00 AM", or a weekday for anything later. */
+function when(at: Date, now: number) {
+  const mins = Math.round((at.getTime() - now) / 60_000);
+  if (mins < 1) return "Now";
+  if (mins < 60) return `in ${mins} min`;
+  const time = at.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((day(at) - day(new Date(now))) / 86_400_000);
+  if (days === 0) return time;
+  if (days === 1) return `Tomorrow ${time}`;
+  return `${at.toLocaleDateString("en-US", { weekday: "short" })} ${time}`;
+}
+
+const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+/** What the calendar holds for the next two days: scheduled tasks, bookings, timers and deadlines. */
+function UpNext() {
+  const { tenant } = useAuth();
+  const now = useNow(60_000);
+  // Re-ask once an hour, not every minute: the window only needs to move forward now and then.
+  const hour = Math.floor(now / 3_600_000) * 3_600_000;
+  const q = useQuery({
+    queryKey: ["calendar", "next", tenant?.tenant_id, hour],
+    queryFn: () => api.get<S["CalendarOut"]>("/api/calendar", { start: new Date(hour).toISOString(), end: new Date(hour + 48 * 3_600_000).toISOString(), tz }),
+    refetchInterval: 5 * 60_000,
+  });
+  const items = (q.data?.items ?? [])
+    .filter((i) => i.kind !== "run" && !i.skipped && new Date(i.starts_at).getTime() >= now - 5 * 60_000)
+    .sort((a, b) => a.starts_at.localeCompare(b.starts_at))
+    .slice(0, 5);
+  return (
+    <Panel
+      title="Up next"
+      aside={
+        <Link to="/calendar" className="text-accent hover:underline">
+          Calendar
+        </Link>
+      }
+    >
+      {q.isLoading ? (
+        <Skeleton className="m-3 h-24" />
+      ) : items.length ? (
+        <ul>
+          {items.map((i) => {
+            const Icon = KIND_ICON[i.kind];
+            return (
+              <li key={i.id}>
+                <Link to={i.href || "/calendar"} className="flex items-center gap-3 rounded-lg px-3 py-2.5 hover:bg-fill">
+                  <span className={cx("flex h-7 w-7 shrink-0 items-center justify-center rounded-full", KIND_TINT[i.kind])}>
+                    <Icon size={13} aria-hidden />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[13px] font-semibold">{i.title}</span>
+                    {i.subtitle && <span className="block truncate text-[12px] text-ink-3">{i.subtitle}</span>}
+                  </span>
+                  <span className="shrink-0 text-[12px] text-ink-2 tabular-nums">{when(new Date(i.starts_at), now)}</span>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <p className="px-3 py-6 text-center text-[13px] text-ink-3">Nothing on the calendar for the next two days.</p>
+      )}
+    </Panel>
   );
 }
 
@@ -108,6 +187,18 @@ export default function Overview() {
     completion: { label: "Completion rate", data: points.map((x) => ({ day: x.day, value: x.runs ? x.completed / x.runs : 0 })), format: (n) => `${Math.round(n * 100)}%` },
     cost: { label: "Model cost", data: points.map((x) => ({ day: x.day, value: x.cost_usd })), format: (n) => cost(n) },
   };
+  // Long ranges are folded into about 24 buckets so the tab's line shows the shape, not daily noise.
+  const trend = (k: Metric) => {
+    const v = series[k].data.map((x) => x.value);
+    if (v.length <= 24) return v;
+    const size = Math.ceil(v.length / 24);
+    const out: number[] = [];
+    for (let i = 0; i < v.length; i += size) {
+      const chunk = v.slice(i, i + size);
+      out.push(chunk.reduce((a, b) => a + b, 0) / chunk.length);
+    }
+    return out;
+  };
 
   return (
     <>
@@ -124,32 +215,32 @@ export default function Overview() {
       />
 
       <div className="mx-auto max-w-[1180px]">
-        <header className="flex flex-wrap items-end justify-between gap-6">
+        <header className="on-scene flex flex-wrap items-end justify-between gap-6 pt-2">
           <div className="max-w-[46rem]">
-            <p className="text-[12px] font-semibold text-ink-3">{today}</p>
-            <p className="mt-2 text-[26px] leading-[1.25] font-semibold tracking-[-0.022em] text-balance">
+            <p className="text-[12px] font-semibold text-ink-2">{today}</p>
+            <p className="mt-2 text-[26px] leading-[1.25] font-semibold tracking-[-0.022em] text-balance md:text-[30px]">
               {greeting()}
               {first ? `, ${first}.` : "."}{" "}
               {d ? (
-                <span className="font-normal text-ink-3">
+                <span className="font-normal text-ink-2">
                   In the last {range} days your agents booked <B>{num(d.meetings_booked)} meetings</B>, created <B>{usd(d.pipeline_usd)}</B> in pipeline and saved{" "}
                   <B>{num(Math.round(d.minutes_saved / 60))} hours</B> of work.
                 </span>
               ) : (
-                <span className="font-normal text-ink-3">Gathering the numbers…</span>
+                <span className="font-normal text-ink-2">Gathering the numbers…</span>
               )}
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
             {waiting.length > 0 && (
-              <Link to="/approvals" className="flex items-center gap-2 rounded-full bg-hold/12 py-1.5 pr-3 pl-1.5 text-[13px] font-medium text-hold hover:bg-hold/18">
+              <Link to="/approvals" className="glass floating flex items-center gap-2 rounded-full py-1.5 pr-3 pl-1.5 text-[13px] font-medium text-hold [text-shadow:none] hover:bg-hold/12">
                 <span className="flex h-5 w-5 items-center justify-center rounded-full bg-hold text-white">
                   <Hand size={11} aria-hidden />
                 </span>
                 {waiting.length} waiting on you
               </Link>
             )}
-            <span className="flex items-center gap-2 rounded-full bg-fill px-3 py-1.5 text-[13px] text-ink-2">
+            <span className="glass floating flex items-center gap-2 rounded-full px-3 py-1.5 text-[13px] text-ink-2 [text-shadow:none]">
               <span className={cx("h-2 w-2 rounded-full", live.length ? "beacon bg-accent" : "bg-idle")} aria-hidden />
               {live.length ? `${live.length} running` : "Nothing running"}
             </span>
@@ -160,16 +251,17 @@ export default function Overview() {
         <section className="card mt-7 overflow-hidden">
           {d ? (
             <div role="tablist" aria-label="Metric" className="grid grid-cols-2 divide-x divide-line/70 border-b border-line/70 lg:grid-cols-4">
-              <MetricTab on={metric === "value"} onClick={() => setMetric("value")} label="Outcome value" value={usd(d.outcomes_value_usd ?? 0)} delta={changeOf(d.outcomes_value_usd, p?.outcomes_value_usd, range)} />
-              <MetricTab on={metric === "runs"} onClick={() => setMetric("runs")} label="Runs" value={num(d.runs_total)} delta={changeOf(d.runs_total, p?.runs_total, range, "none")} />
+              <MetricTab on={metric === "value"} onClick={() => setMetric("value")} label="Outcome value" value={usd(d.outcomes_value_usd ?? 0)} delta={changeOf(d.outcomes_value_usd, p?.outcomes_value_usd, range)} trend={trend("value")} />
+              <MetricTab on={metric === "runs"} onClick={() => setMetric("runs")} label="Runs" value={num(d.runs_total)} delta={changeOf(d.runs_total, p?.runs_total, range, "none")} trend={trend("runs")} />
               <MetricTab
                 on={metric === "completion"}
                 onClick={() => setMetric("completion")}
                 label="Completion rate"
                 value={pct(d.completion_rate)}
                 delta={pointsOf(d.completion_rate, p?.completion_rate, range)}
+                trend={trend("completion")}
               />
-              <MetricTab on={metric === "cost"} onClick={() => setMetric("cost")} label="Model cost" value={cost(d.llm_cost_usd)} delta={changeOf(d.llm_cost_usd, p?.llm_cost_usd, range, "none")} />
+              <MetricTab on={metric === "cost"} onClick={() => setMetric("cost")} label="Model cost" value={cost(d.llm_cost_usd)} delta={changeOf(d.llm_cost_usd, p?.llm_cost_usd, range, "none")} trend={trend("cost")} />
             </div>
           ) : (
             <Skeleton className="m-4 h-20" />
@@ -179,7 +271,7 @@ export default function Overview() {
           </div>
         </section>
 
-        <div className="mt-5 grid gap-5 lg:grid-cols-3">
+        <div className="mt-5 grid gap-5 lg:grid-cols-2">
           <Panel
             title="Needs you"
             aside={
@@ -246,6 +338,8 @@ export default function Overview() {
               </Empty>
             )}
           </Panel>
+
+          <UpNext />
 
           <Panel title="Activity">
             {activity.data?.length ? (

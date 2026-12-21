@@ -40,116 +40,121 @@ export function LoginPage() {
   }
 
   return (
-    <main className="grid min-h-dvh lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-      <div className="flex flex-col px-6 py-6 sm:px-12">
-        <div className="flex items-center justify-between">
-          <Link to="/" aria-label="Oryn OS home">
-            <Logo />
+    <main className="flex min-h-dvh flex-col px-4 py-4 sm:px-8 sm:py-6">
+      <div className="on-scene flex items-center justify-between">
+        <Link to="/" aria-label="Oryn OS home">
+          <Logo />
+        </Link>
+        <span className="flex items-center gap-3">
+          <ThemeToggle />
+          <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-ink-2 hover:text-ink">
+            <ArrowLeft size={15} aria-hidden /> Home
           </Link>
-          <span className="flex items-center gap-3">
-            <ThemeToggle />
-            <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-ink-3 hover:text-ink">
-              <ArrowLeft size={15} aria-hidden /> Home
-            </Link>
-          </span>
-        </div>
-        <div className="mx-auto flex w-full max-w-[400px] flex-1 flex-col justify-center py-12">
-          <h1 className="font-display text-[38px]">Sign in</h1>
-          <p className="mt-2 text-[15px] text-ink-3">Pick a demo account to see the product as that person would.</p>
-          <form onSubmit={submit} className="mt-8">
-            <label className="block text-[13px] font-medium text-ink-2" htmlFor="email">
-              Email
-            </label>
-            <input
-              id="email"
-              className="mt-1.5 h-11 w-full rounded-xl border border-line-2 bg-panel px-3.5 text-[15px] outline-none transition-colors focus:border-accent"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              autoComplete="username"
-            />
-            <label className="mt-4 block text-[13px] font-medium text-ink-2" htmlFor="password">
-              Password
-            </label>
-            <input
-              id="password"
-              type="password"
-              className="mt-1.5 h-11 w-full rounded-xl border border-line-2 bg-panel px-3.5 text-[15px] outline-none transition-colors focus:border-accent"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              autoComplete="current-password"
-            />
-            {error && (
-              <p role="alert" className="mt-3 text-sm text-fail">
-                {error}
-              </p>
-            )}
-            <Button variant="primary" size="lg" type="submit" className="mt-6 w-full" disabled={busy}>
-              {busy ? "Signing in…" : "Sign in"}
-            </Button>
-          </form>
-          <p className="mt-6 text-[13px] text-ink-3">
-            {HOSTED_DEMO
-              ? "This hosted demo runs entirely in your browser on a recording of one business. Any password works. Run it locally to see a second, fully isolated business."
-              : "Every demo account uses the password oryn-demo. This runs on your machine only."}
-          </p>
-          <div className="mt-5 flex flex-wrap gap-2 lg:hidden">
-            {ACCOUNTS.map((d) => (
-              <button
-                key={d.email}
-                type="button"
-                onClick={() => setEmail(d.email)}
-                className={cx(
-                  "rounded-full border px-3 py-1.5 text-[13px] transition-colors",
-                  d.email === email ? "border-ink bg-ink text-paper" : "border-line-2 text-ink-2 hover:border-ink-3/50",
-                )}
-              >
-                {d.who}, {d.where}
-              </button>
-            ))}
-          </div>
-        </div>
+        </span>
       </div>
 
-      <aside className="glass hidden flex-col justify-center border-l border-line/70 px-12 py-12 lg:flex">
-        <div className="mx-auto w-full max-w-[460px]">
-          <p className="text-[13px] font-medium text-ink-3">Demo accounts</p>
-          <ul className="mt-3 divide-y divide-line rounded-2xl border border-line" aria-label="Demo accounts">
-            {ACCOUNTS.map((d) => {
-              const on = d.email === email;
-              return (
-                <li key={d.email}>
-                  <button
-                    type="button"
-                    onClick={() => setEmail(d.email)}
-                    aria-pressed={on}
-                    className={cx("flex w-full items-start gap-3 px-4 py-3.5 text-left transition-colors first:rounded-t-2xl last:rounded-b-2xl", on ? "bg-accent-soft" : "hover:bg-sunk/70")}
-                  >
-                    <span
+      {/* One pane of glass over the scene: the form, and the demo accounts beside it on wide screens. */}
+      <div className="flex flex-1 items-center justify-center py-8">
+        <div className="card grid w-full max-w-[920px] animate-[pop_420ms_var(--ease-spring)] overflow-hidden rounded-[26px] lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)]">
+          <div className="px-6 py-8 sm:px-10 sm:py-10">
+            <h1 className="font-display text-[34px]">Sign in</h1>
+            <p className="mt-2 text-[15px] text-ink-2">Pick a demo account to see the product as that person would.</p>
+            <form onSubmit={submit} className="mt-7">
+              <label className="block text-[13px] font-medium text-ink-2" htmlFor="email">
+                Email
+              </label>
+              <input
+                id="email"
+                className="mt-1.5 h-11 w-full rounded-xl border border-line-2 bg-field px-3.5 text-[15px] outline-none transition-colors focus:border-accent"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                autoComplete="username"
+              />
+              <label className="mt-4 block text-[13px] font-medium text-ink-2" htmlFor="password">
+                Password
+              </label>
+              <input
+                id="password"
+                type="password"
+                className="mt-1.5 h-11 w-full rounded-xl border border-line-2 bg-field px-3.5 text-[15px] outline-none transition-colors focus:border-accent"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                autoComplete="current-password"
+              />
+              {error && (
+                <p role="alert" className="mt-3 text-sm text-fail">
+                  {error}
+                </p>
+              )}
+              <Button variant="primary" size="lg" type="submit" className="mt-6 w-full" disabled={busy}>
+                {busy ? "Signing in…" : "Sign in"}
+              </Button>
+            </form>
+            <p className="mt-6 text-[13px] text-ink-3">
+              {HOSTED_DEMO
+                ? "This hosted demo runs entirely in your browser on a recording of one business. Any password works. Run it locally to see a second, fully isolated business."
+                : "Every demo account uses the password oryn-demo. This runs on your machine only."}
+            </p>
+            <div className="mt-5 flex flex-wrap gap-2 lg:hidden">
+              {ACCOUNTS.map((d) => (
+                <button
+                  key={d.email}
+                  type="button"
+                  onClick={() => setEmail(d.email)}
+                  className={cx(
+                    "rounded-full border px-3 py-1.5 text-[13px] transition-colors",
+                    d.email === email ? "border-ink bg-ink text-paper" : "border-line-2 text-ink-2 hover:border-ink-3/50",
+                  )}
+                >
+                  {d.who}, {d.where}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <aside className="hidden border-l border-line bg-fill px-8 py-10 lg:block">
+            <p className="text-[13px] font-medium text-ink-2">Demo accounts</p>
+            <ul className="mt-3 space-y-1.5" aria-label="Demo accounts">
+              {ACCOUNTS.map((d) => {
+                const on = d.email === email;
+                return (
+                  <li key={d.email}>
+                    <button
+                      type="button"
+                      onClick={() => setEmail(d.email)}
+                      aria-pressed={on}
                       className={cx(
-                        "mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border",
-                        on ? "border-accent bg-accent text-white" : "border-line-2",
+                        "flex w-full items-start gap-3 rounded-2xl px-4 py-3.5 text-left transition-colors",
+                        on ? "bg-accent-soft shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--accent)_35%,transparent)]" : "hover:bg-fill",
                       )}
-                      aria-hidden
                     >
-                      {on && <Check size={12} strokeWidth={3} />}
-                    </span>
-                    <span className="min-w-0">
-                      <span className="block text-[15px] font-medium text-ink">
-                        {d.who} <span className="font-normal text-ink-3">at {d.where}</span>
+                      <span
+                        className={cx(
+                          "mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border",
+                          on ? "border-accent bg-accent text-white" : "border-line-2",
+                        )}
+                        aria-hidden
+                      >
+                        {on && <Check size={12} strokeWidth={3} />}
                       </span>
-                      <span className="block text-[13px] text-ink-3">{d.can}</span>
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-          <p className="mt-6 text-sm leading-relaxed text-ink-3">
-            Try it with two windows: send a lead as the operator, then approve the discount as the admin. People can't approve runs they
-            started themselves.
-          </p>
+                      <span className="min-w-0">
+                        <span className="block text-[15px] font-medium text-ink">
+                          {d.who} <span className="font-normal text-ink-3">at {d.where}</span>
+                        </span>
+                        <span className="block text-[13px] text-ink-3">{d.can}</span>
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+            <p className="mt-6 text-sm leading-relaxed text-ink-3">
+              Try it with two windows: send a lead as the operator, then approve the discount as the admin. People can't approve runs they
+              started themselves.
+            </p>
+          </aside>
         </div>
-      </aside>
+      </div>
     </main>
   );
 }

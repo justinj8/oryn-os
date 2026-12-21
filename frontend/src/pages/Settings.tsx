@@ -2,11 +2,79 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
-import { Button, ErrorNote, PageHeader, Section } from "@/components/ui";
+import { Button, cx, ErrorNote, PageHeader, Section, Segmented } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
+import { useScenery, type Sky } from "@/hooks/useScenery";
+import { useTheme, type Theme } from "@/hooks/useTheme";
 import { ago } from "@/lib/format";
+import { Scene, SCENES } from "@/scenery/Scene";
 
 const ROLES = ["viewer", "operator", "admin", "owner"] as const;
+
+const SKIES: { value: Sky; label: string }[] = [
+  { value: "clock", label: "Follow the clock" },
+  { value: "dawn", label: "Dawn" },
+  { value: "day", label: "Day" },
+  { value: "dusk", label: "Dusk" },
+];
+
+/** The scene behind the app, its light, the theme and how see-through the panes are. Kept in this browser. */
+function Appearance() {
+  const { scene, setScene, sky, setSky, glass, setGlass, time } = useScenery();
+  const { theme, setTheme, dark } = useTheme();
+  return (
+    <Section title="Appearance" aside="Saved in this browser" className="lg:col-span-2">
+      <fieldset>
+        <legend className="mb-2.5 text-[13px] font-semibold">Scene</legend>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {SCENES.map((s) => (
+            <label key={s.value} className="group cursor-pointer">
+              <input type="radio" name="scene" value={s.value} checked={scene === s.value} onChange={() => setScene(s.value)} className="peer sr-only" />
+              <span
+                className={cx(
+                  "relative block aspect-[16/10] overflow-hidden rounded-xl ring-1 ring-line transition-shadow",
+                  "peer-focus-visible:ring-2 peer-focus-visible:ring-accent",
+                  scene === s.value ? "ring-2 ring-accent" : "group-hover:ring-line-2",
+                )}
+              >
+                <Scene scene={s.value} time={time} className="absolute inset-0 h-full w-full" />
+              </span>
+              <span className="mt-2 block text-[13px] font-medium">{s.label}</span>
+              <span className="block text-[12px] text-ink-3">{s.note}</span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      <div className="mt-5 grid gap-5 border-t border-line pt-5 md:grid-cols-[auto_auto_1fr] md:items-start md:gap-8">
+        <div>
+          <p className="mb-2 text-[13px] font-semibold">Theme</p>
+          <Segmented
+            label="Theme"
+            value={theme}
+            onChange={(t: Theme) => setTheme(t)}
+            options={[
+              { value: "light", label: "Light" },
+              { value: "dark", label: "Dark" },
+              { value: "system", label: "System" },
+            ]}
+          />
+        </div>
+        <div>
+          <p className="mb-2 text-[13px] font-semibold">Light</p>
+          <Segmented label="Time of day" value={sky} onChange={setSky} options={SKIES} />
+          <p className="mt-1.5 max-w-[22rem] text-[12px] text-ink-3">{dark ? "Dark theme always shows the scene at night." : "Following the clock changes the light from dawn through day to dusk."}</p>
+        </div>
+        <label className="flex items-start gap-2.5 md:justify-self-end">
+          <input type="checkbox" checked={glass === "solid"} onChange={(e) => setGlass(e.target.checked ? "solid" : "clear")} className="mt-0.5" />
+          <span>
+            <span className="block text-[13px] font-semibold">Solid panes</span>
+            <span className="block max-w-[18rem] text-[12px] text-ink-3">Opaque panels instead of glass, for easier reading.</span>
+          </span>
+        </label>
+      </div>
+    </Section>
+  );
+}
 
 function Members() {
   const { can, tenant, user } = useAuth();
@@ -155,8 +223,9 @@ export default function Settings() {
   const { can } = useAuth();
   return (
     <>
-      <PageHeader title="Settings" sub="Who can do what, and how other systems connect." />
+      <PageHeader title="Settings" sub="How Oryn looks, who can do what, and how other systems connect." />
       <div className="grid gap-4 lg:grid-cols-2">
+        <Appearance />
         <Members />
         {can("owner") && <ApiKeys />}
         {can("admin") && <Audit />}
