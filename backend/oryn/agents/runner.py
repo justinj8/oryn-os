@@ -27,7 +27,17 @@ from oryn.core.config import Settings
 from oryn.llm.types import ChatMessage, LLMProvider, Usage
 from oryn.memory.lessons import load_lessons
 from oryn.memory.store import MemoryStore
-from oryn.models import Agent, AgentThread, AgentVersion, Autonomy, Memory, MemoryScope, SpanKind, Tenant
+from oryn.models import (
+    DEFAULT_TIMEZONE,
+    Agent,
+    AgentThread,
+    AgentVersion,
+    Autonomy,
+    Memory,
+    MemoryScope,
+    SpanKind,
+    Tenant,
+)
 from oryn.observability.clock import OffsetClock
 from oryn.observability.sink import SpanSink
 from oryn.tools.registry import ToolRegistry
@@ -107,9 +117,8 @@ async def _version(s: AsyncSession, agent: Agent) -> int | None:
 
 
 def _local_time(now: datetime, business: Tenant | None) -> str:
-    """The day and time where the business is, by the run's own clock. The zone is the calendar's, so
-    "tomorrow at 9" means the same to the agent and to the slots it's offered."""
-    tz = ((business.settings if business else None) or {}).get("timezone") or "America/New_York"
+    """The day and time where the business is, by the run's own clock."""
+    tz = business.timezone if business else DEFAULT_TIMEZONE
     now = now.astimezone(ZoneInfo(tz))
     return f"{now:%A} {now.day} {now:%B %Y, %H:%M} ({tz})"
 
