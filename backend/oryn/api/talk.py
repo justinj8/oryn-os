@@ -15,7 +15,7 @@ from oryn.core.db import tenant_session
 from oryn.core.logging import log
 from oryn.models import Conversation, Run
 from oryn.orchestration.conversation_workflow import AgentReply, UserMessage
-from oryn.services.conversations import send_message
+from oryn.services.conversations import ConversationUnavailable, send_message
 
 # Shorter than the two minutes the web proxy waits, so the caller gets our answer rather than the proxy's.
 REPLY_WAIT_S = 100.0
@@ -52,6 +52,8 @@ async def talk(
             )
     except (TimeoutError, WorkflowUpdateFailedError, WorkflowUpdateRPCTimeoutOrCancelledError, RPCError) as e:
         why = _why(e)
+    except ConversationUnavailable as e:
+        why = _why(e.__cause__ or e)
     run_id = await _run_of(ctx, channel, external_id, began)
     if reply is None or run_id is None:
         raise HTTPException(
