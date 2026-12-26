@@ -14,9 +14,9 @@ from tests.factories import auth_headers, make_member, make_tenant
 NOW = datetime.now(UTC)
 
 
-async def _run(t, status, dur_s=60, cost="0.01", ago_days=1, simulated=True) -> uuid.UUID:
+async def _run(t, status, dur_s=60, cost="0.01", ago_days=1, simulated=True, at=None) -> uuid.UUID:
     rid = uuid.uuid4()
-    start = NOW - timedelta(days=ago_days)
+    start = at or NOW - timedelta(days=ago_days)
     async with owner_session() as s:
         s.add(
             Run(
@@ -136,6 +136,87 @@ async def test_timeseries_zero_fills() -> None:
     assert len(pts) == 7
     assert sum(p.runs for p in pts) == 1 and sum(p.completed for p in pts) == 1
     assert pts[-1].day == NOW.date()
+
+
+async def test_tile_chart_and_agents_cover_the_same_days() -> None:
+    """The tile used to count a rolling week while the chart began at midnight, so the two disagreed."""
+    t = await make_tenant("a")
+    midnight = datetime.combine(NOW.date(), datetime.min.time(), UTC)
+    first = midnight - timedelta(days=6)
+    async with owner_session() as s:
+        a = Agent(tenant_id=t.id, name="Sales", role=AgentRole.sales)
+        s.add(a)
+    for at in (first, first - timedelta(minutes=1)):  # in the first of the seven days, and just before it
+        rid = await _run(t, RunStatus.completed, at=at)
+        async with owner_session() as s:
+            s.add(Span(tenant_id=t.id, run_id=rid, agent_id=a.id, kind=SpanKind.agent, name="a", started_at=at))
+            s.add(Outcome(tenant_id=t.id, run_id=rid, type=OutcomeType.deal_created, value_usd=100, occurred_at=at))
+    async with tenant_session(t.id) as s:
+        tile, chart, agents = await overview(s, 7), await timeseries(s, 7), await agent_leaderboard(s, 7)
+    assert tile.runs_total == sum(p.runs for p in chart) == agents[0].runs == 1
+    assert tile.outcomes_value_usd == sum(p.outcomes_value_usd for p in chart) == 100
+
+
+async def test_the_change_compares_the_same_stretch_of_time() -> None:
+    """Today isn't over, so the period before stops at the same time of day."""
+    t = await make_tenant("a")
+    noon = datetime(2026, 5, 20, 12, tzinfo=UTC)
+    minute, week = timedelta(minutes=1), timedelta(days=7)
+    first_day = datetime(2026, 5, 14, tzinfo=UTC)
+    for at in (first_day, noon - minute):
+        await _run(t, RunStatus.completed, at=at)
+    for at in (first_day - week, noon - week - minute, first_day - week + minute):
+        await _run(t, RunStatus.completed, at=at)
+    for at in (first_day - week - minute, noon - week + minute):  # in neither
+        await _run(t, RunStatus.completed, at=at)
+    async with tenant_session(t.id) as s:
+        m = await overview(s, 7, until=noon, compare=True)
+    assert m.runs_total == 2 and m.previous is not None and m.previous.runs_total == 3
+
+
+async def test_the_share_of_cost_that_is_simulated() -> None:
+    t = await make_tenant("a")
+    async with tenant_session(t.id) as s:
+        assert (await overview(s, 7)).simulated_share is None  # nothing spent, so there is no share
+    rid = await _run(t, RunStatus.completed, cost="4.00", simulated=False)
+    async with owner_session() as s:
+        for cost, simulated in (("1.00", True), ("3.00", False)):
+            s.add(
+                Span(
+                    tenant_id=t.id,
+                    run_id=rid,
+                    kind=SpanKind.llm_call,
+                    name="m",
+                    cost_usd=Decimal(cost),
+                    simulated=simulated,
+                    started_at=NOW,
+                )
+            )
+    async with tenant_session(t.id) as s:
+        m = await overview(s, 7)
+    assert m.simulated_share == pytest.approx(0.25) and m.simulated_cost is False
+
+
+async def test_hours_saved_say_they_are_an_estimate_and_how_it_is_worked_out() -> None:
+    t = await make_tenant("a", hourly_rate_usd=60)
+    async with tenant_session(t.id) as s:
+        assert (await overview(s, 7)).savings_basis == (
+            "An estimate: each result counts for the minutes it usually takes a person. No results in this period yet."
+        )
+    rid = await _run(t, RunStatus.completed)
+    async with owner_session() as s:
+        for kind, minutes in (
+            (OutcomeType.meeting_booked, 20),
+            (OutcomeType.meeting_booked, 30),  # the workspace changed its setting in between
+            (OutcomeType.report_delivered, 45),
+        ):
+            s.add(Outcome(tenant_id=t.id, run_id=rid, type=kind, minutes_saved=minutes, occurred_at=NOW))
+    async with tenant_session(t.id) as s:
+        m = await overview(s, 7)
+    assert m.savings_basis == (
+        "An estimate, not a measurement: 2 meetings booked at 25 minutes each and 1 report delivered at 45 minutes, "
+        "with an hour of work valued at $60."
+    )
 
 
 async def test_agent_leaderboard() -> None:

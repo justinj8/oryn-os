@@ -125,7 +125,7 @@ async def test_nonsense_paging_is_refused(api, tenant, bad) -> None:
 
 
 async def test_a_slow_reply_is_a_503_that_says_where_to_find_it(api, temporal_env, tenant, acts, monkeypatch) -> None:
-    key_id, key = await make_api_key(tenant)
+    _, key = await make_api_key(tenant)
     aid, real, working = await _agent_id(AgentRole.support), talk_module.send_message, []
 
     async def slow(*args, **kw):
