@@ -19,6 +19,7 @@ from oryn.observability.bus import LiveEvent, get_event_bus
 from oryn.orchestration.models import ApprovalDecisionSignal
 from oryn.policies.approval import ProposedAction, WorkflowPolicies, evaluate_approval
 from oryn.policies.edits import EditError, apply_edits
+from oryn.services.decision_rules import blocked_reason, deciders, is_own_sign_off
 from oryn.tools.registry import ToolArgsError, default_registry
 
 MAX_ANSWER_CHARS = 2000
@@ -139,11 +140,11 @@ async def decide(
         a = await s.get(Approval, approval_id)
         if a is None:
             raise DecisionError(404, "approval not found")
-        if not role_at_least(ctx.role, a.min_role):
-            raise DecisionError(403, f"this approval requires role {a.min_role.value} or higher")
         run = await s.get(Run, a.run_id)
-        if run and ctx.user_id and run.started_by_user_id == ctx.user_id:
-            raise DecisionError(403, "you started this run, so someone else must approve it")
+        if reason := blocked_reason(a, run, user_id=ctx.user_id, role=ctx.role, people=await deciders(s)):
+            raise DecisionError(403, reason)
+        # Only possible when nobody else could have decided (see decision_rules).
+        own = is_own_sign_off(RequestKind(a.kind), run.started_by_user_id if run else None, ctx.user_id)
         if a.status != ApprovalStatus.pending:
             raise DecisionError(409, f"already {a.status.value}")
         approved, response = await _resolve(s, a, run, ctx.role, approved, edited_args, answer, choice)
@@ -172,7 +173,12 @@ async def decide(
             "approval",
             approval_id,
             before={"status": "pending"},
-            after={"status": new.value, "comment": comment, "response": response},
+            after={
+                "status": new.value,
+                "comment": comment,
+                "response": response,
+                **({"approved_own": True} if own and approved else {}),
+            },
         )
         await s.refresh(a)
         workflow_id = run.temporal_workflow_id if run else None
