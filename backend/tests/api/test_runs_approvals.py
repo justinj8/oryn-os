@@ -150,3 +150,20 @@ async def test_api_key_cannot_decide_approvals(api, tenant, temporal_env, acts) 
         assert r.status_code == 403
         await h.signal(wf.cancel)
         await h.result()
+
+
+async def test_cancelling_a_run_whose_workflow_is_gone_ends_it(api, tenant, temporal_env, acts) -> None:
+    """The signal used to fail with a 500, and the run and its request stayed open for good."""
+    async with worker(temporal_env.client, acts):
+        h, approval, _ = await _pending(api, tenant, temporal_env, acts)
+        await h.terminate("lost")
+    op = await make_member(tenant, Role.operator)
+    r = await api.post(f"/api/runs/{approval.run_id}/cancel", headers=auth_headers(op, tenant))
+    assert (r.status_code, r.json()) == (202, {"status": "cancelled"})
+    async with owner_session() as s:
+        run = await s.get(Run, approval.run_id)
+        assert run.status == "cancelled" and run.ended_at is not None
+        assert run.outcome_summary.endswith("nothing more will happen. One deal was already created.")
+        assert (await s.get(Approval, approval.id)).status == "cancelled"
+    again = await api.post(f"/api/runs/{approval.run_id}/cancel", headers=auth_headers(op, tenant))
+    assert again.status_code == 409

@@ -64,6 +64,7 @@ from oryn.orchestration.models import (
     UpdateApprovalInput,
 )
 from oryn.orchestration.templates import notification_scope, render
+from oryn.services.run_records import already_done
 from oryn.tools.registry import ToolArgsError, ToolContext, ToolRegistry, default_registry
 
 DEFAULT_MINUTES_SAVED = {
@@ -470,9 +471,10 @@ class OrynActivities:
             run.total_output_tokens = sum(x.output_tokens for x in llm)
             run.total_cost_usd = sum((x.cost_usd for x in llm), Decimal(0))
             run.simulated_cost = all(x.simulated for x in llm) if llm else True
-            run.status, run.outcome_summary, run.error = inp.status, inp.summary, inp.error
+            summary = inp.summary
+            if inp.status == RunStatus.cancelled:  # stopping doesn't take back what was already done
+                summary = f"{summary} {await already_done(s, inp.run_id)}".strip()
+            run.status, run.outcome_summary, run.error, run.wake_at = inp.status, summary, inp.error, None
             run.blackboard = inp.blackboard
             run.ended_at = OffsetClock(inp.time_offset_seconds).now()
-        await self._publish(
-            "run.updated", inp.tenant_id, inp.run_id, {"status": inp.status.value, "summary": inp.summary}
-        )
+        await self._publish("run.updated", inp.tenant_id, inp.run_id, {"status": inp.status.value, "summary": summary})
