@@ -60,7 +60,7 @@ def next_move(st: ReplayState) -> ReplayMove:
         fact = f"Interested in {need}; budget about ${budget:,.0f}."
         if t.get("preferred_time"):
             fact += f" Prefers {t['preferred_time']} appointments."
-        return move("control.remember", scope="contact", subject_key=f"contact:{email.lower()}", fact=fact)
+        return move("control.remember", fact=fact)
 
     if qualified:
         return move(

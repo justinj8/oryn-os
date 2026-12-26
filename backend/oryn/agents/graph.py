@@ -50,6 +50,8 @@ REPEAT_WARN_AT = 3
 REPEAT_STUCK_AT = 5
 # These reach a customer the moment they run, even if the step around them is rolled back and runs again.
 SENDS = {"messaging.send_email", "messaging.send_sms"}
+# What an agent may write memories about (never an agent, or the whole workspace).
+CUSTOMER_SCOPES = {MemoryScope.contact, MemoryScope.account}
 
 
 def _tool_msg(call: ToolCall, payload: dict[str, Any]) -> ChatMessage:
@@ -255,11 +257,13 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
         out: GraphState = {}
         calls = list(state["queued_calls"])
         turn_calls = [c for c, _ in _calls_with_results(_turn(messages))]
+        ended_by = ""
         for call in calls:
             deps.heartbeat()
             if out.get("status"):  # an earlier call ended the step; answer the rest so history stays valid
-                messages.append(_tool_msg(call, {"skipped": True}))
+                messages.append(_tool_msg(call, {"skipped": True, "reason": f"Not done: {ended_by} came first."}))
                 continue
+            ended_by = call.name  # if it does end the step
             name, args = call.name, call.arguments
             if name not in allowed:
                 messages.append(
@@ -268,20 +272,23 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
                     )
                 )
                 continue
+            if error := _bad_arguments(call):
+                messages.append(_tool_msg(call, {"error": error, "class": "non_retryable"}))
+                continue
             if name == "control.update_blackboard":
                 bb.update(args.get("facts") or {})
                 messages.append(_tool_msg(call, {"ok": True}))
             elif name == "control.remember" and inp.practice:
                 messages.append(_tool_msg(call, {"ok": True, "practice": True, "note": "Practice run: not saved."}))
             elif name == "control.remember":
-                await deps.memory.remember(
-                    deps.session,
-                    inp.tenant_id,
-                    MemoryScope(args.get("scope", "contact")),
-                    str(args.get("subject_key")),
-                    str(args.get("fact")),
-                    inp.run_id,
-                )
+                # The run decides whose record this goes on. Agents read customers' messages, so a model must
+                # not be able to write on another customer's record, or its own or the workspace's memory.
+                about = next((k for k in inp.subject_keys if k[0] in CUSTOMER_SCOPES), None)
+                if about is None:
+                    error = "Not saved: there's no customer on this run to remember it about."
+                    messages.append(_tool_msg(call, {"error": error, "class": "non_retryable"}))
+                    continue
+                await deps.memory.remember(deps.session, inp.tenant_id, *about, args["fact"], inp.run_id)
                 messages.append(_tool_msg(call, {"ok": True}))
             elif name == "control.finish":
                 out |= {
@@ -328,7 +335,8 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
                             "status": "escalated",
                             "summary": f"Stuck: called {name} {repeats} times with the same arguments.",
                         }
-                        messages.append(_tool_msg(call, {"skipped": True}))
+                        reason = "Not done: the same call was made too many times."
+                        messages.append(_tool_msg(call, {"skipped": True, "reason": reason}))
                         continue
                     messages.append(
                         _tool_msg(
@@ -351,6 +359,18 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
                     executed.append(executed_action)
                 messages.append(_tool_msg(call, payload))
         return out | {"messages": messages, "blackboard_updates": bb, "executed": executed, "queued_calls": []}
+
+    def _bad_arguments(call: ToolCall) -> str | None:
+        """What's wrong with a call before anything acts on it, in words the model can fix it from.
+        Business tools check their own; a question is only trimmed, since asking matters more than its shape."""
+        if "_unparsed" in call.arguments:
+            return f"The arguments for {call.name} weren't complete, valid JSON. Make the call again."
+        if deps.registry.get(call.name).spec.is_control and call.name != "control.ask_human":
+            try:
+                deps.registry.validate_args(call.name, call.arguments)
+            except ToolArgsError as e:
+                return str(e)
+        return None
 
     async def _ask_human(call: ToolCall, messages: list[ChatMessage]) -> PendingAction | dict[str, Any]:
         question = str(call.arguments.get("question") or "").strip()
