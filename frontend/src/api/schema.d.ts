@@ -2353,6 +2353,8 @@ export interface components {
             created_at: string;
             /** Source Run Id */
             source_run_id: string | null;
+            /** Can Change */
+            can_change: boolean;
         };
         /** LessonPatch */
         LessonPatch: {

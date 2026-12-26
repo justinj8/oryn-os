@@ -9600,6 +9600,10 @@
               }
             ],
             "title": "Source Run Id"
+          },
+          "can_change": {
+            "type": "boolean",
+            "title": "Can Change"
           }
         },
         "type": "object",
@@ -9608,7 +9612,8 @@
           "content",
           "created_by_name",
           "created_at",
-          "source_run_id"
+          "source_run_id",
+          "can_change"
         ],
         "title": "LessonOut"
       },
