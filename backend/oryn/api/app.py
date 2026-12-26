@@ -29,6 +29,7 @@ from oryn.core.logging import configure_logging
 
 def create_app() -> FastAPI:
     configure_logging()
+    get_settings()  # refuses to start in production with the published secrets
     app = FastAPI(title="Oryn OS", version=__version__)
 
     @app.get("/api/health", tags=["system"])
