@@ -3,7 +3,7 @@
 import contextlib
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, Field
@@ -18,6 +18,7 @@ from oryn.models import Agent, Schedule, Workflow
 from oryn.orchestration.client import get_task_queue, temporal_client
 from oryn.scheduling.cadence import Cadence, CadenceError, describe, occurrences, validate
 from oryn.services import schedules as svc
+from oryn.services.inputs import Moment, Plain
 
 router = APIRouter(prefix="/api/schedules", tags=["schedules"])
 
@@ -100,9 +101,9 @@ class SchedulePatch(BaseModel):
     on_failure: dict[str, Any] | None = None
     cadence: Cadence | None = None
     timezone: str | None = None
-    starts_at: datetime | None = None
-    ends_at: datetime | None = None
-    max_runs: int | None = Field(None, ge=1)
+    starts_at: Moment | None = None
+    ends_at: Moment | None = None
+    max_runs: int | None = Field(None, ge=1, le=1_000_000)
     overlap: str | None = None
     catch_up: bool | None = None
     jitter_seconds: int | None = Field(None, ge=0, le=3600)
@@ -113,8 +114,8 @@ class SchedulePatch(BaseModel):
 class PreviewIn(BaseModel):
     cadence: Cadence
     timezone: str = "UTC"
-    starts_at: datetime | None = None
-    ends_at: datetime | None = None
+    starts_at: Moment | None = None
+    ends_at: Moment | None = None
     count: int = Field(5, ge=1, le=20)
 
 
@@ -192,7 +193,7 @@ async def preview(body: PreviewIn, ctx: TenantContext = Depends(require_role(Rol
 
 @router.post("", response_model=ScheduleOut, status_code=201)
 async def create_schedule(
-    body: svc.ScheduleSpec,
+    body: Annotated[svc.ScheduleSpec, Plain],
     ctx: TenantContext = Depends(require_role(Role.admin)),
     client: Client = Depends(temporal_client),
 ) -> ScheduleOut:
@@ -235,7 +236,7 @@ async def get_schedule(schedule_id: uuid.UUID, ctx: TenantContext = Depends(requ
 @router.patch("/{schedule_id}", response_model=ScheduleOut)
 async def update_schedule(
     schedule_id: uuid.UUID,
-    body: SchedulePatch,
+    body: Annotated[SchedulePatch, Plain],
     ctx: TenantContext = Depends(require_role(Role.admin)),
     client: Client = Depends(temporal_client),
 ) -> ScheduleOut:

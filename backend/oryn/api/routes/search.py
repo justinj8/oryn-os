@@ -1,6 +1,6 @@
 """One search box for the whole workspace: what the dashboard's command palette queries."""
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
@@ -11,6 +11,7 @@ from oryn.api.routes.runs import title_matches
 from oryn.core.db import tenant_session
 from oryn.core.tenancy import Role
 from oryn.models import Agent, Approval, ApprovalStatus, Run, Workflow
+from oryn.services.inputs import Plain
 
 router = APIRouter(prefix="/api", tags=["search"])
 
@@ -25,7 +26,7 @@ class SearchHit(BaseModel):
 
 @router.get("/search", response_model=list[SearchHit])
 async def search(
-    q: str = Query("", max_length=200),
+    q: Annotated[str, Query(max_length=200), Plain] = "",
     limit: int = Query(5, ge=1, le=20, description="Maximum hits per kind"),
     ctx: TenantContext = Depends(require_role(Role.viewer)),
 ) -> list[SearchHit]:

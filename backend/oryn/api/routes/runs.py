@@ -2,7 +2,7 @@ import uuid
 from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from pydantic import BaseModel
@@ -20,6 +20,7 @@ from oryn.orchestration.client import temporal_client
 from oryn.policies.edits import editable_fields
 from oryn.services.decision_rules import blocked_reason, deciders
 from oryn.services.ingest import ingest_event
+from oryn.services.inputs import Moment, Plain
 from oryn.services.request_context import CustomerOut, RequestContext, request_contexts
 
 router = APIRouter(prefix="/api", tags=["runs"])
@@ -183,9 +184,11 @@ class SpanOut(BaseModel):
 async def list_runs(
     status_: RunStatus | None = Query(None, alias="status"),
     workflow_id: uuid.UUID | None = None,
-    q: str | None = Query(None, max_length=200, description="Case-insensitive match on the run title"),
+    q: Annotated[
+        str | None, Query(max_length=200, description="Case-insensitive match on the run title"), Plain
+    ] = None,
     limit: int = Query(50, ge=1),
-    before: datetime | None = None,
+    before: Moment | None = None,
     ctx: TenantContext = Depends(require_role(Role.viewer)),
 ) -> RunPage:
     limit = min(limit, 200)
@@ -213,7 +216,7 @@ def title_matches(column: Any, text: str) -> Any:
 
 @router.get("/runs/counts", response_model=dict[str, int])
 async def run_counts(
-    q: str | None = Query(None, max_length=200),
+    q: Annotated[str | None, Query(max_length=200), Plain] = None,
     ctx: TenantContext = Depends(require_role(Role.viewer)),
 ) -> dict[str, int]:
     """Runs per status (every status present, zero included) plus ``all``, for filter chips."""

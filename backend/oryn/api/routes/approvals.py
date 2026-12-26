@@ -1,5 +1,5 @@
 import uuid
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -13,6 +13,7 @@ from oryn.core.tenancy import Role
 from oryn.models import Approval, ApprovalStatus, Run
 from oryn.orchestration.client import temporal_client
 from oryn.services.approvals import DecisionError, decide
+from oryn.services.inputs import Plain
 
 router = APIRouter(prefix="/api", tags=["approvals"])
 
@@ -22,8 +23,8 @@ class DecisionIn(BaseModel):
     comment: str | None = Field(None, max_length=2000)
     # Per request kind (see services/approvals.py): approve-with-edits, an answer, or a chosen option.
     edited_args: dict[str, Any] | None = None
-    answer: str | None = None
-    choice: str | None = None
+    answer: str | None = Field(None, max_length=5000)
+    choice: str | None = Field(None, max_length=100)
 
 
 @router.get("/approvals", response_model=list[ApprovalOut])
@@ -62,7 +63,7 @@ async def _one(ctx: TenantContext, approval_id: uuid.UUID) -> ApprovalOut:
 @router.post("/approvals/{approval_id}/decision", response_model=ApprovalOut)
 async def decide_route(
     approval_id: uuid.UUID,
-    body: DecisionIn,
+    body: Annotated[DecisionIn, Plain],
     ctx: TenantContext = Depends(require_role(Role.operator)),
     client: Client = Depends(temporal_client),
 ) -> ApprovalOut:

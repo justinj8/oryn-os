@@ -15,6 +15,7 @@ from oryn.api.deps import TenantContext, require_role
 from oryn.core.db import tenant_session
 from oryn.core.tenancy import Role
 from oryn.models import Approval, ApprovalStatus, Outcome, Run, RunStatus
+from oryn.services.inputs import Moment
 
 router = APIRouter(prefix="/api", tags=["activity"])
 
@@ -35,7 +36,7 @@ class ActivityItem(BaseModel):
 @router.get("/activity", response_model=list[ActivityItem])
 async def activity(
     limit: int = Query(30, ge=1, le=100),
-    before: datetime | None = Query(None, description="Only items strictly older than this (for paging)"),
+    before: Moment | None = Query(None, description="Only items strictly older than this (for paging)"),
     ctx: TenantContext = Depends(require_role(Role.viewer)),
 ) -> list[ActivityItem]:
     items: list[ActivityItem] = []
