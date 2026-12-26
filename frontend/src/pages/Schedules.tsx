@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, CirclePlay, Pause, Play, Plus, Trash2 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { api, type S } from "@/api/client";
+import { api, ApiError, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import { useAgents } from "@/components/agents/form";
 import { CadencePicker, defaultsFor, formatIn, fromLocalInput, TIMEZONES, toLocalInput, type Cadence } from "@/components/schedules/CadencePicker";
@@ -29,7 +29,11 @@ const OUTCOME: Record<string, string> = {
   missed: "missed during downtime",
   finished: "reached its last run",
   no_target: "couldn't run: its workflow is gone",
+  workflow_off: "didn't run: its workflow is turned off",
 };
+
+/** Set when the schedule's workflow is off or archived: until that changes, nothing runs whatever the schedule says. */
+const stoppedBy = (s: Schedule) => (s.workflow_state === "off" || s.workflow_state === "archived" ? s.workflow_state : null);
 
 function failureKey(p: Record<string, unknown> | null | undefined): FailureKey {
   if (!p || p.then === "stop") return "stop";
@@ -87,6 +91,8 @@ function DayToDay({ schedule }: { schedule: Schedule }) {
   const qc = useQueryClient();
   const nav = useNavigate();
   const operator = can("operator");
+  const stopped = stoppedBy(schedule);
+  const why = useId();
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ["schedules"] });
     qc.invalidateQueries({ queryKey: ["calendar"] });
@@ -127,9 +133,19 @@ function DayToDay({ schedule }: { schedule: Schedule }) {
   return (
     <Section title={schedule.name}>
       <p className="text-[13px] text-ink-2">{schedule.description}</p>
+      {stopped && (
+        <p className="mt-3 rounded-xl bg-hold/12 px-4 py-3 text-[13px] text-ink">
+          <span id={why}>
+            Nothing runs while the workflow “{schedule.workflow_name}” is {stopped}.
+          </span>{" "}
+          <Link className="text-accent" to={`/workflows/${schedule.workflow_id}`}>
+            Open the workflow
+          </Link>
+        </p>
+      )}
       {operator && (
         <div className="mt-3 flex flex-wrap gap-1.5">
-          <Button onClick={() => runNow.mutate()} disabled={runNow.isPending}>
+          <Button onClick={() => runNow.mutate()} disabled={runNow.isPending || !!stopped} aria-describedby={stopped ? why : undefined}>
             <Play size={14} aria-hidden /> Run now
           </Button>
           <Button onClick={() => turn.mutate(schedule.enabled ? "pause" : "resume")} disabled={turn.isPending}>
@@ -142,8 +158,8 @@ function DayToDay({ schedule }: { schedule: Schedule }) {
           )}
         </div>
       )}
-      <h3 className="mt-4 mb-1.5 text-[12.5px] text-ink-2">Coming up</h3>
-      {schedule.next_runs.length ? (
+      {!stopped && <h3 className="mt-4 mb-1.5 text-[12.5px] text-ink-2">Coming up</h3>}
+      {stopped ? null : schedule.next_runs.length ? (
         <ul className="space-y-1.5">
           {schedule.next_runs.map((t) => (
             <li key={t} className="flex items-center justify-between gap-3 text-[13px]">
@@ -159,7 +175,7 @@ function DayToDay({ schedule }: { schedule: Schedule }) {
       ) : (
         <p className="text-[13px] text-ink-3">{schedule.enabled ? "No more runs." : "Paused. Nothing runs until someone resumes it."}</p>
       )}
-      {schedule.skip_occurrences.length > 0 && (
+      {!stopped && schedule.skip_occurrences.length > 0 && (
         <ul className="mt-3 space-y-1.5 border-t border-line/70 pt-3">
           {schedule.skip_occurrences.map((t) => (
             <li key={t} className="flex items-center justify-between gap-3 text-[13px] text-ink-3">
@@ -222,7 +238,8 @@ function Editor({ existing, tenantTz }: { existing?: Schedule; tenantTz: string 
       return api.patch<Schedule>(`/api/schedules/${existing.id}`, patch);
     },
     onSuccess: (s) => {
-      toast(existing ? `Saved — next run ${s.next_runs[0] ? formatIn(s.next_runs[0], s.timezone) : "none"}` : `Scheduled “${s.name}”`);
+      const next = s.next_runs[0] ? `Next run ${formatIn(s.next_runs[0], s.timezone)}.` : stoppedBy(s) ? "It runs once its workflow is on." : "No runs are coming up.";
+      toast(existing ? `Saved. ${next}` : `Scheduled “${s.name}”. ${next}`);
       qc.invalidateQueries({ queryKey: ["schedules"] });
       qc.invalidateQueries({ queryKey: ["calendar"] });
       nav(`/schedules/${s.id}`, { replace: true });
@@ -275,7 +292,7 @@ function Editor({ existing, tenantTz }: { existing?: Schedule; tenantTz: string 
                   <option value="">Choose a workflow…</option>
                   {workflows.data?.map((w) => (
                     <option key={w.id} value={w.id}>
-                      {w.name} ({w.trigger_event})
+                      {w.name} ({w.trigger_event}){w.enabled ? "" : " (turned off)"}
                     </option>
                   ))}
                 </select>
@@ -412,7 +429,15 @@ export default function Schedules() {
   const isNew = !scheduleId && pathname.endsWith("/new");
   const q = useQuery({ queryKey: ["schedules", tenant?.tenant_id], queryFn: () => api.get<Schedule[]>("/api/schedules") });
   const tz = useQuery({ queryKey: ["schedule-defaults", tenant?.tenant_id], queryFn: () => api.get<S["DefaultsOut"]>("/api/schedules/defaults") });
-  const current = q.data?.find((s) => s.id === scheduleId);
+  const listed = q.data?.find((s) => s.id === scheduleId);
+  // The list leaves out schedules put away with their workflow; their address still works.
+  const one = useQuery({
+    queryKey: ["schedules", tenant?.tenant_id, scheduleId],
+    queryFn: () => api.get<Schedule>(`/api/schedules/${scheduleId}`),
+    enabled: !!scheduleId && !!q.data && !listed,
+    retry: false,
+  });
+  const current = listed ?? (scheduleId ? one.data : undefined);
   usePageTitle("Schedules");
   const tenantTz = tz.data?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC";
 
@@ -443,13 +468,13 @@ export default function Schedules() {
                 <li key={s.id}>
                   <Link to={`/schedules/${s.id}`} className={cx("block border-b border-line/70 px-4 py-3 hover:bg-fill", s.id === scheduleId && "bg-fill")} aria-current={s.id === scheduleId ? "page" : undefined}>
                     <div className="flex items-baseline gap-2">
-                      <span className={cx("h-2 w-2 shrink-0 rounded-full", s.enabled ? "bg-clear" : "bg-idle")} aria-hidden />
+                      <span className={cx("h-2 w-2 shrink-0 rounded-full", s.enabled && !stoppedBy(s) ? "bg-clear" : "bg-idle")} aria-hidden />
                       <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold">{s.name}</span>
                       <span className="shrink-0 text-[12px] text-ink-3">{s.target === "workflow" ? "Workflow" : humanize(s.agent_role ?? "agent")}</span>
                     </div>
                     <p className="mt-0.5 pl-4 text-[12.5px] text-ink-3">
                       {s.description}
-                      {s.enabled ? (s.next_runs[0] ? ` · next ${formatIn(s.next_runs[0], s.timezone)}` : " · no more runs") : " · paused"}
+                      {stoppedBy(s) ? " · its workflow is off" : s.enabled ? (s.next_runs[0] ? ` · next ${formatIn(s.next_runs[0], s.timezone)}` : " · no more runs") : " · paused"}
                     </p>
                   </Link>
                 </li>
@@ -476,6 +501,14 @@ export default function Schedules() {
               <DayToDay key={current.id} schedule={current} />
               <Editor key={`${current.id}:${current.cadence ? JSON.stringify(current.cadence) : ""}`} existing={current} tenantTz={tenantTz} />
             </>
+          ) : scheduleId && one.error ? (
+            one.error instanceof ApiError && one.error.status === 404 ? (
+              <Empty title="This scheduled task doesn't exist any more.">Someone may have deleted it. Runs it started are still under Runs.</Empty>
+            ) : (
+              <ErrorNote error={one.error} what="This scheduled task" onRetry={one.refetch} />
+            )
+          ) : scheduleId && !q.error ? (
+            <Skeleton className="h-64" />
           ) : (
             <p className="hidden px-2 py-8 text-center text-[13px] text-ink-3 lg:block">Pick a task to see and change when it runs.</p>
           )}

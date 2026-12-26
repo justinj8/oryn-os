@@ -1,7 +1,7 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Route, Routes } from "react-router-dom";
-import { setAuth } from "@/api/client";
+import { setAuth, type S } from "@/api/client";
 import Runs from "@/pages/Runs";
 import Schedules from "@/pages/Schedules";
 import { renderWithApp } from "@/test/render";
@@ -47,7 +47,7 @@ const sweep = {
 };
 
 /** A little server: the schedule can be paused, resumed, and refuses to be deleted when told to. */
-function serve(over: Partial<typeof sweep> = {}, refuse?: string) {
+function serve(over: Partial<S["ScheduleOut"]> = {}, refuse?: string) {
   let s = { ...sweep, ...over };
   return vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
     const { pathname } = new URL(String(input), "http://t");
@@ -97,6 +97,37 @@ test("an operator can pause a schedule and resume it", async () => {
   await act(async () => userEvent.click(await screen.findByRole("button", { name: "Resume" })));
   expect(await screen.findByRole("button", { name: "Pause" })).toBeInTheDocument();
   expect(sent(spy, "/s1/resume")).toHaveLength(1);
+});
+
+test("a schedule whose workflow is off says so, links to it, and can't be run", async () => {
+  signInAs("operator");
+  const spy = serve({ target: "workflow", workflow_id: "w1", workflow_name: "Monday sweep", workflow_state: "off", next_runs: [], last_fired_at: new Date().toISOString(), last_outcome: "workflow_off" });
+  openSchedule();
+  const run = await screen.findByRole("button", { name: "Run now" });
+  expect(run).toBeDisabled();
+  expect(run).toHaveAccessibleDescription("Nothing runs while the workflow “Monday sweep” is off.");
+  expect(screen.getByRole("link", { name: "Open the workflow" })).toHaveAttribute("href", "/workflows/w1");
+  expect(screen.getByText(/didn't run: its workflow is turned off/)).toBeInTheDocument();
+  expect(screen.queryByText("No more runs.")).not.toBeInTheDocument();
+  await act(() => userEvent.click(run));
+  expect(sent(spy, "/run-now")).toHaveLength(0);
+});
+
+test("a schedule put away with its workflow still opens from its address, and one that is gone says so", async () => {
+  signInAs("operator");
+  serve({ id: "s1x", target: "workflow", workflow_id: "w1", workflow_name: "Monday sweep", workflow_state: "archived", next_runs: [] });
+  openSchedule();
+  expect(await screen.findByText(/Nothing runs while the workflow “Monday sweep” is archived\./)).toBeInTheDocument();
+  vi.mocked(globalThis.fetch).mockImplementation((input) =>
+    Promise.resolve(String(input).endsWith("/s2") ? new Response(JSON.stringify({ detail: "scheduled task not found" }), { status: 404 }) : new Response("[]", { status: 200 })),
+  );
+  renderWithApp(
+    <Routes>
+      <Route path="/schedules/:scheduleId" element={<Schedules />} />
+    </Routes>,
+    "/schedules/s2",
+  );
+  expect(await screen.findByText("This scheduled task doesn't exist any more.")).toBeInTheDocument();
 });
 
 test("saving a schedule never undoes someone else's pause", async () => {

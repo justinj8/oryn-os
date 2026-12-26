@@ -163,7 +163,11 @@ export function Segmented<T extends string | number>({
   useLayoutEffect(() => {
     const el = refs.current[index];
     // Measure the chosen option so the thumb follows the real layout.
-    if (el) setThumb({ x: el.offsetLeft, w: el.offsetWidth });
+    if (!el) return;
+    setThumb({ x: el.offsetLeft, w: el.offsetWidth });
+    // On a phone the row can be wider than the screen and scrolls; keep the chosen option where it can be seen.
+    const row = el.parentElement;
+    if (row && row.scrollWidth > row.clientWidth) row.scrollLeft = el.offsetLeft - (row.clientWidth - el.offsetWidth) / 2;
   }, [index, labels]);
   const move = (i: number) => {
     const n = (i + options.length) % options.length;
@@ -171,7 +175,7 @@ export function Segmented<T extends string | number>({
     refs.current[n]?.focus();
   };
   return (
-    <div role="radiogroup" aria-label={label} className="relative inline-flex rounded-[10px] bg-sunk p-0.5">
+    <div role="radiogroup" aria-label={label} className="relative inline-flex max-w-full rounded-[10px] bg-sunk p-0.5 [scrollbar-width:none] max-sm:overflow-x-auto">
       {thumb && (
         <span
           aria-hidden
@@ -202,7 +206,7 @@ export function Segmented<T extends string | number>({
               }
             }}
             className={cx(
-              "relative z-10 h-7 rounded-[8px] px-3.5 text-[13px] font-medium transition-colors",
+              "relative z-10 h-7 shrink-0 rounded-[8px] px-3.5 text-[13px] font-medium whitespace-nowrap transition-colors focus-visible:-outline-offset-2",
               on ? "text-ink" : "text-ink-3 hover:text-ink",
               !thumb && on && "bg-panel",
             )}
