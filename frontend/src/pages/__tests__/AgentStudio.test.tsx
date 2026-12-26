@@ -131,6 +131,17 @@ test("a template or a copy fills the form, and a taken key blocks creating", asy
   expect(screen.getByRole("button", { name: "Create agent" })).toBeDisabled();
 });
 
+test("a copy says which agent it came from, so it starts with the same lessons", async () => {
+  signInAs("admin");
+  const spy = respond((url) => common(url));
+  renderWithApp(<Routes><Route path="/agents/new" element={<AgentNew />} /></Routes>, "/agents/new");
+  await act(() => userEvent.click(screen.getByRole("radio", { name: "Copy an agent" })));
+  await screen.findByRole("option", { name: "Sales" });
+  await act(() => userEvent.selectOptions(screen.getByLabelText("Agent to copy"), "a1"));
+  await act(() => userEvent.click(screen.getByRole("button", { name: "Create agent" })));
+  await waitFor(() => expect(sent(spy, "POST", "/api/agents")[0]).toMatchObject({ copied_from: "a1", note: "Copied from Sales" }));
+});
+
 test("an agent's page shows its scorecard, history and users, and a practice run shows what it would do", async () => {
   signInAs("admin");
   let polls = 0;

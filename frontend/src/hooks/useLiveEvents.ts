@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { DEMO } from "@/api/client";
+import { api, DEMO } from "@/api/client";
 import { useEffect, useRef, useState } from "react";
 
 export type LiveEvent = { type: string; tenant_id: string; run_id: string | null; data: Record<string, unknown>; ts: string };
@@ -92,19 +92,28 @@ export function useLiveEvents({
       apply(ev);
     };
 
-    const connect = () => {
+    const again = () => {
+      setConnected(false);
+      dropped = true;
+      es?.close();
       if (stopped) return;
-      es = new EventSource(`/api/events/stream?tenant_id=${encodeURIComponent(tenantId)}&token=${encodeURIComponent(token)}`);
+      timer = setTimeout(connect, retry);
+      retry = Math.min(retry * 2, 30000);
+    };
+
+    const connect = async () => {
+      let ticket: string;
+      try {
+        // Each connection needs its own: a ticket works once. The sign-in token never goes in an address.
+        ticket = (await api.post<{ ticket: string }>("/api/events/ticket")).ticket;
+      } catch {
+        return again();
+      }
+      if (stopped) return;
+      es = new EventSource(`/api/events/stream?ticket=${encodeURIComponent(ticket)}`);
       TYPES.forEach((t) => es!.addEventListener(t, handle as EventListener));
       es.addEventListener("ready", ready);
-      es.addEventListener("error", () => {
-        setConnected(false);
-        dropped = true;
-        es?.close();
-        if (stopped) return;
-        timer = setTimeout(connect, retry);
-        retry = Math.min(retry * 2, 30000);
-      });
+      es.addEventListener("error", again);
     };
     connect();
     return () => {

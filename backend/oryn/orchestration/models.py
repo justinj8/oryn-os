@@ -83,6 +83,7 @@ class RequestApprovalInput(_TenantRun):
     min_role: Role
     expires_in_s: int
     agent_id: uuid.UUID | None = None
+    agent_note: str | None = None
 
 
 class UpdateApprovalInput(_TenantRun):
@@ -137,6 +138,7 @@ class FinalizeInput(_TenantRun):
 class FlagForHumanInput(_TenantRun):
     conversation_id: uuid.UUID
     reason: str
+    not_resolved: str | None = None  # key of the "ticket resolved" outcome this takes back, if there is one
 
 
 class SpanEventInput(_TenantRun):
@@ -176,6 +178,6 @@ class PrepareScheduledRunInput(BaseModel):
 
 
 class PreparedRun(BaseModel):
-    outcome: str  # started | skipped | skipped_overlap | missed | finished | no_target | stale
+    outcome: str  # started | skipped | skipped_overlap | missed | finished | no_target | workflow_off | stale
     workflow_id: str | None = None
     run_input: RunInput | None = None

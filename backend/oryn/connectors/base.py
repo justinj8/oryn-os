@@ -93,7 +93,7 @@ class QueryResult(BaseModel):
 class DocHit(BaseModel):
     id: uuid.UUID
     title: str
-    snippet: str
+    snippet: str  # the part of the article that matches
     score: float
 
 

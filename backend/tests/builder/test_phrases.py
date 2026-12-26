@@ -1,0 +1,404 @@
+"""What people actually type, and what the offline compiler makes of it.
+
+The rule under test: every part of a sentence is either in the workflow or in ``left_out``."""
+
+import time
+
+import pytest
+
+from oryn.builder.grammar import DraftResult, compile_offline
+from oryn.scheduling.cadence import describe
+
+TEAM = [("sales", "Sales"), ("support", "Support"), ("scheduler", "Scheduler"), ("reporting", "Reporting")]
+ME = "dana@northwind.test"
+LEAD = "When a new lead arrives, "
+TICKET = "When a new ticket comes in, have the support agent answer. "
+
+
+def draft(text: str) -> DraftResult:
+    return compile_offline(text, TEAM, ME)
+
+
+def steps(text: str) -> list[str]:
+    """Each step in a few words, for the tests that care about what was drafted and in what order."""
+    r = draft(text)
+    assert r.definition is not None and r.errors == [], (text, r.errors, r.left_out)
+    out = []
+    for s in r.definition.model_dump(mode="json", by_alias=True)["steps"]:
+        match s["type"]:
+            case "agent":
+                out.append(f"{s['role']}: {s['goal']}")
+            case "wait":
+                out.append(f"wait {s['seconds']}")
+            case "notify":
+                out.append(f"{s['channel']} {s['to'] or 'customer'}: {s.get('message') or s['template']}")
+            case "approval":
+                out.append(f"{s['min_role']}: {s['description']}")
+            case "condition":
+                out.append(f"if {s['if']} → {s['then']} | {s['else']}")
+            case "parallel":
+                out.append(" + ".join(f"{b['role']}: {b['goal']}" for b in s["branches"]))
+    return out
+
+
+def left_out(text: str) -> list[str]:
+    return [x.text for x in draft(text).left_out]
+
+
+# ---------------------------------------------------------------- when it runs
+
+
+@pytest.mark.parametrize(
+    ("words", "means"),
+    [
+        ("Every Tuesday", "Every Tuesday at 09:00"),
+        ("Every Friday at 4pm", "Every Friday at 16:00"),
+        ("Every Monday and Thursday", "Mondays and Thursdays at 09:00"),
+        ("Every Monday morning", "Every Monday at 09:00"),
+        ("On Mondays at 9:30", "Every Monday at 09:30"),
+        ("Every weekday", "Weekdays at 08:00"),
+        ("Every weekday at 7:30am", "Weekdays at 07:30"),
+        ("Every weekend at noon", "Weekends at 12:00"),
+        ("Every morning", "Every day at 08:00"),
+        ("Every day at 9 a.m.", "Every day at 09:00"),
+        ("Every day at 9am and 5pm", "Every day at 09:00 and 17:00"),
+        ("At 4pm every Friday", "Every Friday at 16:00"),
+        ("Every month", "Monthly on the 1st at 09:00"),
+        ("Every month on the 15th at 10am", "Monthly on the 15th at 10:00"),
+        ("On the first of the month", "Monthly on the 1st at 09:00"),
+        ("On the last day of every month at 5pm", "Monthly on the last day at 17:00"),
+        ("Every 2 hours", "Every 2 hours"),
+        ("Every other week", "Every 2 weeks"),
+        ("Every week", "Every Monday at 09:00"),
+    ],
+)
+def test_a_timetable_runs_when_it_says(words: str, means: str) -> None:
+    r = draft(f"{words}, have the reporting agent send the weekly KPI report to the owner.")
+    assert r.errors == [] and r.left_out == [] and r.definition is not None
+    assert r.definition.trigger.cadence is not None and describe(r.definition.trigger.cadence) == means
+
+
+@pytest.mark.parametrize("said", ["at 4", "at 25:00"])
+def test_a_time_it_cannot_read_is_left_out_and_said(said: str) -> None:
+    r = draft(f"Every Friday {said}, have the reporting agent send the report.")
+    assert [x.text for x in r.left_out] == [said] and "at 4pm" in r.left_out[0].reason
+
+
+@pytest.mark.parametrize(
+    ("words", "event"),
+    [
+        ("When a customer texts us", "message.received"),
+        ("When we get a new lead", "lead.created"),
+        ("When someone calls", "call.received"),
+        ("When an invoice becomes overdue", "invoice.overdue"),
+    ],
+)
+def test_other_ways_to_say_when_it_starts(words: str, event: str) -> None:
+    r = draft(f"{words}, have the support agent answer.")
+    assert r.definition is not None and r.definition.trigger.event == event and r.left_out == []
+
+
+def test_a_new_invoice_is_not_an_overdue_one() -> None:
+    r = draft("When a new invoice is created, email them a thank you.")
+    assert r.definition is None and "when an invoice is overdue" in r.errors[0]
+
+
+def test_words_that_narrow_the_start_are_kept_or_said() -> None:
+    assert steps("When a lead comes in and the budget is over $10,000, have the sales agent propose a quote.") == [
+        "if trigger.budget_usd > 10000 → sales | end",
+        "sales: Propose a quote",
+    ]
+    assert left_out("When a new lead arrives from our website, have the sales agent qualify it.") == [
+        "from our website"
+    ]
+    assert left_out("When an invoice is more than 30 days overdue, have the ops agent chase it.") == [
+        "more than 30 days"
+    ]
+
+
+def test_a_second_trigger_is_never_mixed_into_the_first_workflow() -> None:
+    text = "When an invoice is overdue, email them a payment reminder. When a new lead arrives, wait 1 day. Email them."
+    assert steps(text) == ["email customer: payment_reminder"]
+    assert left_out(text) == ["When a new lead arrives, wait 1 day. Email them"]
+
+
+# ---------------------------------------------------------------- messages
+
+
+@pytest.mark.parametrize(
+    ("words", "means"),
+    [
+        ("email the owner a summary", "email role:owner: team_update"),
+        ("let the owner know", "email role:owner: team_update"),
+        ("text the owner a heads up", "sms role:owner: team_update"),
+        ("email the managers a summary", "email role:operator: team_update"),
+        ("email me a summary", f"email {ME}: team_update"),
+        ("send a summary to sam@example.com", "email sam@example.com: team_update"),
+        ("tell the owner that a big lead came in", "email role:owner: A big lead came in."),
+        ("send them a text saying we got your request", "sms customer: We got your request"),
+        ('text them "Got it. We\'ll call today."', "sms customer: Got it. We'll call today."),
+        (
+            "send them an email saying thanks for contacting us, we'll call you today",
+            "email customer: Thanks for contacting us, we'll call you today",
+        ),
+        ("send a thank you email to the customer", "email customer: thank_you"),
+        ("text the customer a follow-up", "sms customer: follow_up"),
+    ],
+)
+def test_a_message_goes_to_who_and_says_what_was_asked(words: str, means: str) -> None:
+    assert steps(LEAD + words) == [means]
+    assert left_out(LEAD + words) == []
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "send them a contract to sign",
+        "send them a text",
+        "email them a summary",
+        "email the owner a follow up",
+        "send the sales team an email",
+        "email the owner and the admin a summary",
+        "text them an appointment reminder the day before",
+        "text them a follow up if they haven't replied",
+    ],
+)
+def test_a_message_it_cannot_send_as_asked_is_left_out_whole(words: str) -> None:
+    text = f"{LEAD}have the sales agent qualify the lead. {words}."
+    assert steps(text) == ["sales: Qualify the lead"]
+    assert left_out(text) == [words]
+
+
+def test_words_a_ready_made_message_wont_say_are_listed() -> None:
+    assert left_out(LEAD + "email them a nurture email with our price list.") == ["with our price list"]
+
+
+# ---------------------------------------------------------------- waits, rules and approvals
+
+
+@pytest.mark.parametrize("words", ["wait 6 weeks", "wait 45 days", "wait 0 days", "wait 2 business days"])
+def test_a_wait_it_cannot_do_says_what_happens_without_it(words: str) -> None:
+    r = draft(f"{LEAD}{words}, then email them a follow up.")
+    assert r.errors == [] and [x.text for x in r.left_out] == [words]
+    assert r.left_out[0].reason.endswith("Without it, 'email them a follow up' happens straight away.")
+
+
+@pytest.mark.parametrize(
+    ("words", "seconds"),
+    [("wait two days", 172800), ("wait a week", 604800), ("wait 90 minutes", 5400), ("wait half an hour", 1800)],
+)
+def test_waits_in_words(words: str, seconds: int) -> None:
+    assert steps(f"{LEAD}{words}, then text them a follow up.")[0] == f"wait {seconds}"
+
+
+@pytest.mark.parametrize("words", ["After 2 days, text them a follow up", "Text them a follow up in 2 days"])
+def test_a_delay_said_another_way(words: str) -> None:
+    assert steps(f"{LEAD}{words}.") == ["wait 172800", "sms customer: follow_up"]
+
+
+def test_no_limit_of_zero_dollars() -> None:
+    assert left_out(LEAD + "have the sales agent qualify it. Spend at most $0 per run.") == ["Spend at most $0 per run"]
+
+
+@pytest.mark.parametrize(
+    ("words", "policy"),
+    [
+        ("Ask an owner before issuing refunds over $250", {"refund_usd_over": 250, "refund_role": "owner"}),
+        ("Ask a manager before issuing refunds over $250", {"refund_usd_over": 250}),
+        ("Ask the owner before offering discounts over 5%", {"discount_pct_over": 5, "discount_role": "owner"}),
+        ("Ask a manager before offering any discounts", {"discount_pct_over": 0}),
+        ("Never issue refunds over $1k without asking an admin", {"refund_usd_over": 1000, "refund_role": "admin"}),
+        ("Ask a manager before issuing refunds of $100 or more", {"refund_usd_over": 99.99}),
+        (
+            "Ask a manager before issuing refunds over $50. Ask an admin before issuing refunds over $400",
+            {"refund_usd_over": 50, "admin_refund_usd_over": 400},
+        ),
+    ],
+)
+def test_who_decides_a_discount_or_refund_is_kept(words: str, policy: dict) -> None:
+    r = draft(f"{TICKET}{words}.")
+    assert r.definition is not None and r.left_out == []
+    defaults = {"discount_pct_over": 10, "refund_usd_over": 200, "admin_refund_usd_over": 500}
+    got = r.definition.policies.approval.model_dump(mode="json")
+    assert {k: v for k, v in got.items() if v != defaults.get(k, 5000)} == policy
+
+
+def test_a_rule_inside_an_if_is_left_out_rather_than_applied_to_everyone() -> None:
+    text = TICKET + "If the customer is a VIP, get a manager's approval before issuing a refund."
+    assert steps(text) == ["support: Answer"]
+    assert left_out(text) == ["get a manager's approval before issuing a refund"]
+
+
+@pytest.mark.parametrize(
+    ("words", "means"),
+    [
+        ("get approval from the owner", "owner: Owner approval"),
+        ("get a manager's approval before sending it", "operator: Manager approval before sending it"),
+        ("ask the owner to approve the quote", "owner: Owner approval for the quote"),
+        ("the owner must approve the quote", "owner: Owner approval for the quote"),
+        ("require admin approval", "admin: Admin approval"),
+    ],
+)
+def test_who_approves_is_kept(words: str, means: str) -> None:
+    assert steps(f"{LEAD}{words}, then have the sales agent send a quote.") == [means, "sales: Send a quote"]
+
+
+@pytest.mark.parametrize("who", ["Dana's", "a supervisor's", "my"])
+def test_an_approval_by_one_person_is_left_out_loudly(who: str) -> None:
+    r = draft(f"{LEAD}get {who} approval, then have the sales agent send a quote.")
+    assert [x.text for x in r.left_out] == [f"get {who} approval"]
+    assert "go to a role" in r.left_out[0].reason and "happens straight away" in r.left_out[0].reason
+
+
+# ---------------------------------------------------------------- sentences with several parts
+
+
+def test_two_agents_in_one_sentence_are_two_steps() -> None:
+    assert steps(LEAD + "have the sales agent qualify the lead and have the scheduling agent book a visit.") == [
+        "sales: Qualify the lead",
+        "scheduler: Book a visit",
+    ]
+
+
+def test_an_approval_hidden_in_a_goal_is_a_step() -> None:
+    assert steps(
+        "When a new ticket comes in, have the support agent draft a reply and get a manager's approval before sending."
+    ) == ["support: Draft a reply", "operator: Manager approval before sending"]
+
+
+def test_a_goal_with_and_in_it_stays_whole() -> None:
+    assert steps(LEAD + "have the sales agent qualify the lead, call them, and send them a quote.") == [
+        "sales: Qualify the lead, call them, and send them a quote"
+    ]
+
+
+def test_two_agents_at_the_same_time() -> None:
+    assert steps(LEAD + "have the sales agent and the support agent work on it at the same time.") == [
+        "sales: Work on it + support: Work on it"
+    ]
+
+
+def test_agents_can_be_named_without_the_word_agent() -> None:
+    assert steps(LEAD + "have sales qualify the lead, then have scheduling book a visit.") == [
+        "sales: Qualify the lead",
+        "scheduler: Book a visit",
+    ]
+    assert left_out(LEAD + "have our sales rep call them. Wait 1 day.") == ["have our sales rep call them"]
+
+
+def test_lists_are_steps() -> None:
+    for marks in (("-", "-", "-"), ("1.", "2.", "3."), ("•", "•", "•")):
+        items = ["have the sales agent qualify the lead", "wait 1 day", "email them a follow up"]
+        text = "When a new lead arrives:\n" + "\n".join(f"{m} {i}" for m, i in zip(marks, items, strict=True))
+        assert steps(text) == ["sales: Qualify the lead", "wait 86400", "email customer: follow_up"]
+        assert left_out(text) == []
+
+
+def test_otherwise_as_its_own_sentence() -> None:
+    assert steps(
+        LEAD + "have the sales agent qualify it. If the lead is not qualified, send them a nurture email. "
+        "Otherwise have the scheduling agent book a visit. Email the owner a summary."
+    ) == [
+        "sales: Qualify it",
+        "if blackboard.qualified == false → notify_email | scheduler",
+        "email customer: nurture",
+        "scheduler: Book a visit",
+        "email role:owner: team_update",
+    ]
+
+
+def test_every_step_of_an_if_sentence_hangs_on_it() -> None:
+    r = draft(
+        LEAD + "have the sales agent qualify it. If the lead is qualified, get a manager's approval, then have the "
+        "scheduling agent book a visit, otherwise send them a nurture email. Email the owner a summary."
+    )
+    d = r.definition
+    assert d is not None and r.left_out == []
+    check = d.step("check_qualified")
+    assert (check.then, check.else_) == ("approval", "notify_email")
+    assert d.next_of("approval") == "scheduler"
+    assert d.next_of("scheduler") == d.next_of("notify_email") == "notify_email_2"
+
+
+@pytest.mark.parametrize(
+    ("words", "expr"),
+    [
+        ("the budget is $5,000 or more", "trigger.budget_usd >= 5000"),
+        ("the budget is at least $5k", "trigger.budget_usd >= 5000"),
+        ("the budget is between $5,000 and $10,000", "trigger.budget_usd >= 5000 and trigger.budget_usd <= 10000"),
+        (
+            "the lead is qualified and the budget is over $5,000",
+            "blackboard.qualified == true and trigger.budget_usd > 5000",
+        ),
+        ("the lead isn't qualified", "blackboard.qualified == false"),
+        ("they're not a VIP", "blackboard.vip != true"),
+    ],
+)
+def test_conditions(words: str, expr: str) -> None:
+    text = f"{LEAD}have the sales agent qualify it. If {words}, email the owner a summary."
+    assert steps(text)[1] == f"if {expr} → notify_email | end"
+
+
+def test_a_condition_at_the_end_of_a_step() -> None:
+    assert steps(LEAD + "have the sales agent qualify the lead unless the budget is under $500.") == [
+        "if trigger.budget_usd < 500 → end | sales",
+        "sales: Qualify the lead",
+    ]
+    assert steps(
+        LEAD + "have the sales agent qualify it, then if the budget is over $5,000, get an owner's approval."
+    ) == [
+        "sales: Qualify it",
+        "if trigger.budget_usd > 5000 → approval | end",
+        "owner: Owner approval",
+    ]
+
+
+# ---------------------------------------------------------------- not understood
+
+
+def test_it_suggests_the_closest_phrase_it_knows() -> None:
+    r = draft(LEAD + "wiat 2 days, then have the sales agent qualify it.")
+    assert "The closest I know is 'wait 2 days'." in r.left_out[0].reason
+    r = draft("When a new leed arrives, have the sales agent qualify it.")
+    assert r.errors == ["Missing trigger — did you mean 'When a new lead arrives'?"]
+    r = draft(LEAD + "have the slaes agent qualify the lead.")
+    assert "Did you mean the sales agent?" in r.warnings[0]
+
+
+def test_it_never_suggests_what_was_ruled_out() -> None:
+    r = draft(LEAD + "have the sales agent qualify it. Do not email them a follow up.")
+    assert steps(LEAD + "have the sales agent qualify it. Do not email them a follow up.") == ["sales: Qualify it"]
+    assert "closest" not in r.left_out[0].reason and "agent's instructions" in r.left_out[0].reason
+
+
+def test_an_agent_told_to_write_to_me_knows_who_that_is() -> None:
+    assert steps("Every morning, have the reporting agent email me yesterday's numbers.") == [
+        f"reporting: Email me yesterday's numbers (me: {ME})"
+    ]
+    r = compile_offline(LEAD + "have the sales agent qualify it. Email me a summary.")
+    assert [x.text for x in r.left_out] == ["Email me a summary"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "«0»",
+        LEAD + "text them «7»",
+        LEAD + '"" then',
+        "when " * 800,
+        LEAD + "and " * 900,
+        LEAD + "have the sales agent call them and " * 100,
+        LEAD + "have the " + "a " * 1900,
+        LEAD + "have the sales agent, the " * 150,
+        LEAD + "wait " + "1 " * 1900,
+        "every monday and " * 230,
+        "every " + "monday, " * 480,
+        LEAD + "if the budget is over $1 and " * 60 + "wait 1 day",
+        LEAD + "text them a " + "reminder " * 440,
+        LEAD + "get " + "approval " * 440,
+    ],
+)
+def test_odd_input_is_read_quickly_and_never_raises(text: str) -> None:
+    began = time.perf_counter()
+    compile_offline(text, TEAM, ME)
+    assert time.perf_counter() - began < 2

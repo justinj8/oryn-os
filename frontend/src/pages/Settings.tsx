@@ -1,16 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
 import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
-import { Button, cx, ErrorNote, PageHeader, Section, Segmented } from "@/components/ui";
+import { Button, cx, PageHeader, Section, Segmented } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 import { useScenery, type Sky } from "@/hooks/useScenery";
 import { useTheme, type Theme } from "@/hooks/useTheme";
 import { ago } from "@/lib/format";
+import { AuditLog } from "@/pages/settings/AuditLog";
+import { Password } from "@/pages/settings/Password";
+import { People } from "@/pages/settings/People";
 import { PhotoFocus, PhotoTile, usePhotoUpload } from "@/scenery/PhotoControls";
 import { Scene, SCENES } from "@/scenery/Scene";
-
-const ROLES = ["viewer", "operator", "admin", "owner"] as const;
 
 const SKIES: { value: Sky; label: string }[] = [
   { value: "clock", label: "Follow the clock" },
@@ -89,74 +90,6 @@ function Appearance() {
   );
 }
 
-function Members() {
-  const { can, tenant, user } = useAuth();
-  const toast = useToast();
-  const qc = useQueryClient();
-  const q = useQuery({ queryKey: ["members", tenant?.tenant_id], queryFn: () => api.get<S["MemberOut"][]>("/api/members") });
-  const [form, setForm] = useState({ email: "", name: "", role: "operator", password: "" });
-  const invite = useMutation({
-    mutationFn: () => api.post("/api/members", { ...form, password: form.password || null }),
-    onSuccess: () => {
-      toast(`Added ${form.email}`);
-      setForm({ email: "", name: "", role: "operator", password: "" });
-      qc.invalidateQueries({ queryKey: ["members"] });
-    },
-    onError: (e) => toast((e as Error).message, "error"),
-  });
-  const change = useMutation({
-    mutationFn: (v: { id: string; role: string }) => api.patch(`/api/members/${v.id}`, { role: v.role }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["members"] }),
-    onError: (e) => toast((e as Error).message, "error"),
-  });
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    invite.mutate();
-  };
-  return (
-    <Section title="People">
-      <table className="w-full text-sm">
-        <tbody>
-          {q.data?.map((m) => (
-            <tr key={m.user_id} className="border-b border-line last:border-0">
-              <td className="py-2">
-                <span className="font-medium">{m.name}</span>
-                <span className="block text-ink-3">{m.email}</span>
-              </td>
-              <td className="py-2 text-right">
-                {can("owner") && m.user_id !== user?.id ? (
-                  <select value={m.role} onChange={(e) => change.mutate({ id: m.user_id, role: e.target.value })} aria-label={`Role for ${m.name}`} className="field capitalize">
-                    {ROLES.map((r) => (
-                      <option key={r}>{r}</option>
-                    ))}
-                  </select>
-                ) : (
-                  <span className="capitalize">{m.role}</span>
-                )}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {can("owner") && (
-        <form onSubmit={submit} className="mt-4 grid gap-2 border-t border-line pt-4 text-sm sm:grid-cols-2">
-          <input required placeholder="Email" aria-label="Email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className="field" />
-          <input required placeholder="Name" aria-label="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="field" />
-          <select aria-label="Role" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })} className="field capitalize">
-            {ROLES.map((r) => (
-              <option key={r}>{r}</option>
-            ))}
-          </select>
-          <input placeholder="Temporary password (optional)" aria-label="Temporary password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} className="field" />
-          <Button type="submit" variant="primary" disabled={invite.isPending} className="sm:col-span-2">
-            Add person
-          </Button>
-        </form>
-      )}
-    </Section>
-  );
-}
-
 function ApiKeys() {
   const { tenant } = useAuth();
   const toast = useToast();
@@ -179,7 +112,7 @@ function ApiKeys() {
       <p className="mb-3 text-sm text-ink-3">For your own systems, webhooks, the public agent API (/v1) and the MCP server.</p>
       {created && (
         <div className="mb-3 rounded-md border border-hold/40 bg-hold/10 p-3 text-sm">
-          <p className="font-medium">Copy this key now — it won't be shown again.</p>
+          <p className="font-medium">Copy this key now. You won't see it again.</p>
           <code className="mt-1 block break-all">{created}</code>
         </div>
       )}
@@ -214,24 +147,6 @@ function ApiKeys() {
   );
 }
 
-function Audit() {
-  const { tenant } = useAuth();
-  const q = useQuery({ queryKey: ["audit", tenant?.tenant_id], queryFn: () => api.get<S["AuditOut"][]>("/api/audit", { limit: 50 }) });
-  return (
-    <Section title="Audit log">
-      <ErrorNote error={q.error} />
-      <ul className="text-sm">
-        {q.data?.map((a) => (
-          <li key={a.id} className="flex justify-between gap-3 border-b border-line py-1.5 last:border-0">
-            <code>{a.action}</code>
-            <span className="text-ink-3">{ago(a.created_at)}</span>
-          </li>
-        ))}
-      </ul>
-    </Section>
-  );
-}
-
 export default function Settings() {
   const { can } = useAuth();
   return (
@@ -239,9 +154,10 @@ export default function Settings() {
       <PageHeader title="Settings" sub="How Oryn looks, who can do what, and how other systems connect." />
       <div className="grid gap-4 lg:grid-cols-2">
         <Appearance />
-        <Members />
+        <People />
+        <Password />
         {can("owner") && <ApiKeys />}
-        {can("admin") && <Audit />}
+        {can("admin") && <AuditLog />}
       </div>
     </>
   );

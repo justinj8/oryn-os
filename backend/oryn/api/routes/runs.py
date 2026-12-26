@@ -9,11 +9,13 @@ from pydantic import BaseModel
 from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio.client import Client
+from temporalio.service import RPCError, RPCStatusCode
 
 from oryn.api.deps import TenantContext, require_role
 from oryn.api.routes.webhooks import IngestOut
 from oryn.core.audit import record_audit
 from oryn.core.db import tenant_session
+from oryn.core.logging import log
 from oryn.core.tenancy import Role
 from oryn.models import Approval, ApprovalStatus, Event, Outcome, RequestKind, Run, RunStatus, Span
 from oryn.orchestration.client import temporal_client
@@ -22,6 +24,7 @@ from oryn.services.decision_rules import blocked_reason, deciders
 from oryn.services.ingest import ingest_event
 from oryn.services.inputs import MOMENT, Plain
 from oryn.services.request_context import CustomerOut, RequestContext, request_contexts
+from oryn.services.run_records import OPEN, end_run
 from oryn.services.run_search import run_matches
 
 router = APIRouter(prefix="/api", tags=["runs"])
@@ -329,11 +332,23 @@ async def cancel_run(
 ) -> dict[str, str]:
     async with tenant_session(ctx.tenant_id) as s:
         run = await _get_run(s, run_id)
-        if run.status not in (RunStatus.running, RunStatus.waiting_approval):
+        if run.status not in OPEN or run.ended_at is not None:
             raise HTTPException(status.HTTP_409_CONFLICT, f"run is already {run.status.value}")
         await record_audit(s, ctx, "run.cancel_requested", "run", run_id)
         wf_id = run.temporal_workflow_id
-    await client.get_workflow_handle(wf_id).signal("cancel")
+    try:
+        await client.get_workflow_handle(wf_id).signal("cancel")
+    except RPCError as e:
+        if e.status != RPCStatusCode.NOT_FOUND:
+            log.warning("run.cancel_failed", run_id=str(run_id), error=str(e))
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE, "the run could not be reached; try again in a minute"
+            ) from e
+        # Nothing is running it any more, so nobody would ever act on the signal: end it here.
+        summary = "Cancelled. It had already stopped working, so nothing more will happen."
+        if not await end_run(ctx.tenant_id, run_id, RunStatus.cancelled, summary):
+            raise HTTPException(status.HTTP_409_CONFLICT, "run has already ended") from e
+        return {"status": "cancelled"}
     return {"status": "cancel_requested"}
 
 

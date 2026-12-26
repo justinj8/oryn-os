@@ -11,8 +11,9 @@ from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
@@ -37,7 +38,6 @@ from oryn.models import (
     SbActionLog,
     SbMessage,
     Schedule,
-    Span,
     SpanKind,
     Tenant,
 )
@@ -63,8 +63,11 @@ from oryn.orchestration.models import (
     SpanEventInput,
     UpdateApprovalInput,
 )
-from oryn.orchestration.templates import notification_scope, render
+from oryn.orchestration.templates import TEAM_TEMPLATES, is_known, notification_scope, render
+from oryn.services.run_records import add_up, already_done
 from oryn.tools.registry import ToolArgsError, ToolContext, ToolRegistry, default_registry
+from oryn.workflows.dsl import CUSTOMER, recipient_role
+from oryn.workflows.recipients import ROLE_WORDS, members_with, team_scope
 
 DEFAULT_MINUTES_SAVED = {
     "meeting_booked": 20,
@@ -125,7 +128,9 @@ class OrynActivities:
                 run.status = inp.status
                 run.wake_at = inp.wake_at  # every step start clears it; a wait step sets it
                 if inp.reopen:
-                    run.ended_at = None
+                    run.ended_at = run.error = None
+                    if inp.status == RunStatus.running:  # how the last episode ended says nothing about this one
+                        run.outcome_summary = None
         await self._publish(
             "run.updated", inp.tenant_id, inp.run_id, {"status": inp.status.value, "current_step": inp.current_step}
         )
@@ -169,12 +174,28 @@ class OrynActivities:
                     settings=self.settings,
                     heartbeat=activity.heartbeat if activity.in_activity() else (lambda: None),
                 )
-                return await run_agent(inp, deps)
+                out = await run_agent(inp, deps)
         except ApplicationError:
             raise
         except Exception as e:
             log.warning("activity.run_agent_step.failed", error=str(e), step=inp.step_key)
+            await self._add_up_so_far(inp.tenant_id, inp.run_id)  # a failed attempt spent something too
             raise _to_application_error(e) from e
+        await self._add_up_so_far(inp.tenant_id, inp.run_id)
+        return out
+
+    async def _add_up_so_far(self, tenant_id: uuid.UUID, run_id: uuid.UUID) -> None:
+        """Show what a run has cost while it is still going. Its own transaction, after the step's: the step
+        is done by now, and must not be redone because of this."""
+        try:
+            async with tenant_session(tenant_id) as s:
+                # Parallel steps add up one at a time, so the last one counts everything. The weaker lock, because
+                # a step still going holds a share of the row, and nobody should wait for that.
+                run = await s.get(Run, run_id, with_for_update={"key_share": True})
+                if run is not None:
+                    await add_up(s, run)
+        except Exception as e:
+            log.warning("run.add_up_failed", run_id=str(run_id), error=str(e))
 
     # ------------------------------------------------------------------ approvals
     @activity.defn(name="request_approval")
@@ -201,6 +222,7 @@ class OrynActivities:
                 min_role=inp.min_role,
                 status=ApprovalStatus.pending,
                 requested_by_agent_id=inp.agent_id,
+                context={"agent_note": inp.agent_note} if inp.agent_note else {},
                 requested_at=now,
                 expires_at=now + timedelta(seconds=inp.expires_in_s),
                 escalation_level=0,
@@ -296,36 +318,62 @@ class OrynActivities:
 
     @activity.defn(name="send_notification")
     async def send_notification(self, inp: NotifyInput) -> None:
-        scope = notification_scope(inp.trigger, inp.blackboard)
-        subject, body = render(inp.step.template, scope)
-        if inp.step.channel == "email":
-            to = (
-                render(inp.step.to, scope)[1]
-                if inp.step.to
-                else (inp.trigger.get("email") or inp.blackboard.get("contact_email"))
-            )
-        else:
-            to = (
-                render(inp.step.to, scope)[1]
-                if inp.step.to
-                else (inp.trigger.get("phone") or inp.blackboard.get("contact_phone"))
-            )
+        step, scope = inp.step, notification_scope(inp.trigger, inp.blackboard)
         sink = self._sink(inp.tenant_id, inp.run_id, inp.time_offset_seconds)
-        if not to:
-            await sink.event(SpanKind.notify, f"notify skipped: no {inp.step.channel} address", status="error")
-            return
-        key = f"{inp.run_id}:{inp.step.id}:notify"
+        kind, role = "email" if step.channel == "email" else "text", recipient_role(step.to)
+
+        async def not_sent(why: str) -> None:
+            await sink.event(SpanKind.notify, f"{kind} not sent: {why}", {"to": step.to}, status="error")
+
+        if step.message is None and not is_known(step.template):
+            return await not_sent(f"'{step.template}' isn't a ready-made message")
+        key = f"{inp.run_id}:{step.id}:notify"
         async with tenant_session(inp.tenant_id) as s:
+            if step.message is None and step.template in TEAM_TEMPLATES:
+                scope |= await team_scope(s, inp.run_id, inp.trigger)
+            to: list[tuple[str, str]]  # (address, idempotency key)
+            if role is not None:
+                people = await members_with(s, role)
+                if step.channel == "sms":
+                    return await not_sent("people in the workspace have no phone number on file")
+                if not people:
+                    return await not_sent(f"no one in the workspace is {ROLE_WORDS[role]}")
+                to = [(u.email, f"{key}:{u.id}") for u in people]
+            else:
+                field = "email" if step.channel == "email" else "phone"
+                address = (
+                    render(step.to, scope)[1]
+                    if step.to and step.to != CUSTOMER
+                    else (inp.trigger.get(field) or await self._contact_address(s, inp, field))
+                )
+                if not address:
+                    await sink.event(SpanKind.notify, f"notify skipped: no {step.channel} address", status="error")
+                    return
+                to = [(address, key)]
+            subject, body = render(step.template, scope, step.message)
             connectors = await build_connector_set(
                 s, inp.tenant_id, self.settings, now=OffsetClock(inp.time_offset_seconds).now
             )
-            if inp.step.channel == "email":
-                await connectors.messaging.send_email(to, subject, body, key)
-            else:
-                await connectors.messaging.send_sms(to, body, key)
+            for address, k in to:
+                if step.channel == "email":
+                    await connectors.messaging.send_email(address, subject, body, k)
+                else:
+                    await connectors.messaging.send_sms(address, body, k)
         await sink.event(
-            SpanKind.notify, f"{inp.step.channel} → {to}", {"subject": subject, "template": inp.step.template}
+            SpanKind.notify,
+            f"{step.channel} → {', '.join(a for a, _ in to)}"[:200],
+            {"subject": subject, "template": None if step.message else step.template, "body": body},
         )
+
+    async def _contact_address(self, s: AsyncSession, inp: NotifyInput, field: str) -> str | None:
+        """The address an agent looked up, if the event had none. A model writes it down, and it reads what
+        strangers write, so it only counts when it belongs to a contact the business already has."""
+        noted = inp.blackboard.get(f"contact_{field}")
+        if not isinstance(noted, str) or not noted:
+            return None
+        crm = (await build_connector_set(s, inp.tenant_id, self.settings)).crm
+        known = await (crm.find_contact(email=noted) if field == "email" else crm.find_contact(phone=noted))
+        return noted if known else None
 
     @activity.defn(name="channel_message")
     async def channel_message(self, inp: ChannelMessageInput) -> None:
@@ -377,6 +425,8 @@ class OrynActivities:
             conv = await s.get(Conversation, inp.conversation_id)
             if conv:
                 conv.status = "needs_human"
+            if inp.not_resolved:
+                await s.execute(delete(Outcome).where(Outcome.idempotency_key == inp.not_resolved))
         await self._sink(inp.tenant_id, inp.run_id, inp.time_offset_seconds).event(
             SpanKind.decision,
             f"conversation needs a person: {inp.reason}"[:200],
@@ -464,15 +514,11 @@ class OrynActivities:
             run = await s.get(Run, inp.run_id)
             if run is None:
                 return
-            spans = (await s.execute(select(Span).where(Span.run_id == inp.run_id))).scalars().all()
-            llm = [x for x in spans if x.kind == SpanKind.llm_call]
-            run.total_input_tokens = sum(x.input_tokens for x in llm)
-            run.total_output_tokens = sum(x.output_tokens for x in llm)
-            run.total_cost_usd = sum((x.cost_usd for x in llm), Decimal(0))
-            run.simulated_cost = all(x.simulated for x in llm) if llm else True
-            run.status, run.outcome_summary, run.error = inp.status, inp.summary, inp.error
+            await add_up(s, run)
+            summary = inp.summary
+            if inp.status == RunStatus.cancelled:  # stopping doesn't take back what was already done
+                summary = f"{summary} {await already_done(s, inp.run_id)}".strip()
+            run.status, run.outcome_summary, run.error, run.wake_at = inp.status, summary, inp.error, None
             run.blackboard = inp.blackboard
             run.ended_at = OffsetClock(inp.time_offset_seconds).now()
-        await self._publish(
-            "run.updated", inp.tenant_id, inp.run_id, {"status": inp.status.value, "summary": inp.summary}
-        )
+        await self._publish("run.updated", inp.tenant_id, inp.run_id, {"status": inp.status.value, "summary": summary})

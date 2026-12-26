@@ -66,6 +66,51 @@ async def test_draft_includes_findings(client, tenant) -> None:
     assert any("also starts on lead.created" in f["message"] for f in draft["findings"])
 
 
+async def test_draft_and_check_read_the_workflow_back(client, tenant) -> None:
+    h = await _admin(tenant)
+    text = "When a new lead arrives, have the sales agent qualify it. Then email me a summary. Do a backflip."
+    draft = (await client.post("/api/workflows/draft", headers=h, json={"text": text})).json()
+    assert draft["explanation"][0] == "When a new lead comes in, Sales is asked to qualify it."
+    assert "is emailed a summary" in draft["explanation"][1] and "@" in draft["explanation"][1]  # "me" is an address
+    assert [x["text"] for x in draft["left_out"]] == ["Do a backflip"]
+    checked = await client.post("/api/workflows/check", headers=h, json={"definition": draft["definition"]})
+    assert checked.json()["explanation"] == draft["explanation"]
+    broken = await client.post(
+        "/api/workflows/check", headers=h, json={"definition": {**draft["definition"], "steps": []}}
+    )
+    assert broken.json()["explanation"] == []
+
+
+async def test_a_very_long_request_is_refused_not_read(client, tenant) -> None:
+    r = await client.post("/api/workflows/draft", headers=await _admin(tenant), json={"text": "When " * 1000})
+    assert r.status_code == 422
+
+
+async def test_check_uses_recent_events_and_who_is_in_the_workspace(client, tenant) -> None:
+    h = await _admin(tenant)
+    for i in range(3):
+        await _event(tenant, {"name": str(i)}, None)
+    steps = [
+        {"id": "big", "type": "condition", "if": "trigger.budget_usd > 100", "then": "tell", "else": "end"},
+        {"id": "tell", "type": "notify", "channel": "email", "to": "role:owner", "message": "A big one"},
+    ]
+    body = {"definition": {"name": "x", "trigger": {"event": "lead.created"}, "steps": steps}}
+    found = {
+        f["step_id"]: f["message"]
+        for f in (await client.post("/api/workflows/check", headers=h, json=body)).json()["findings"]
+    }
+    assert "None of the last 3 lead.created events had 'budget_usd'" in found["big"]
+    assert found["tell"] == "No one in this workspace is an owner, so this email has no one to go to."
+
+
+async def test_two_schedules_are_not_reported_as_the_same_trigger(client, tenant) -> None:
+    h = await _admin(tenant)
+    weekly = {**LEAD, "trigger": {"event": "schedule.weekly"}}
+    await make_workflow(tenant, weekly)
+    r = await client.post("/api/workflows/check", headers=h, json={"definition": weekly})
+    assert not any("also starts" in f["message"] for f in r.json()["findings"])
+
+
 async def _event(tenant, payload: dict, blackboard: dict | None) -> uuid.UUID:
     eid = uuid.uuid4()
     async with owner_session() as s:

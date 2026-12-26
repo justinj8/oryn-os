@@ -16,6 +16,7 @@ from oryn.core.config import get_settings
 from oryn.core.db import tenant_session
 from oryn.core.tenancy import Role
 from oryn.llm.catalog import CATALOG, PROVIDER_LABEL, PROVIDER_SETTING, UnknownModel, require
+from oryn.memory.lessons import copy_lessons
 from oryn.models import (
     Agent,
     AgentKey,
@@ -103,6 +104,7 @@ class AgentIn(BaseModel):
     role: AgentRole  # what it's built on
     description: str = Field("", max_length=300)
     note: str = Field("", max_length=200)  # for the history: "From the Collections template", …
+    copied_from: uuid.UUID | None = None  # the agent this is a copy of: it starts with the same lessons
     channels: list[str] = []
     model: str | None = None
     fallback_models: list[str] = []
@@ -272,7 +274,7 @@ async def create_agent(body: AgentIn, ctx: TenantContext = Depends(require_role(
             raise HTTPException(status.HTTP_409_CONFLICT, f"there's already an agent called '{key}'")
         a = Agent(
             tenant_id=ctx.tenant_id,
-            **body.model_dump(exclude={"model", "key", "note"}),
+            **body.model_dump(exclude={"model", "key", "note", "copied_from"}),
             key=key,
             model=body.model or get_settings().default_model,
             enabled=True,
@@ -281,6 +283,8 @@ async def create_agent(body: AgentIn, ctx: TenantContext = Depends(require_role(
         await s.flush()
         await s.refresh(a)
         await svc.record_version(s, a, ctx.user_id, body.note or "Created")
+        if body.copied_from:
+            await copy_lessons(s, (await _agent(s, body.copied_from)).key, a.key)
         after = {"name": a.name, "key": a.key, "role": a.role.value}
         await record_audit(s, ctx, "agent.created", "agent", a.id, after=after)
         return AgentOut.of(a)
@@ -318,7 +322,9 @@ async def delete_agent(agent_id: uuid.UUID, ctx: TenantContext = Depends(require
                     "used_by": [u.model_dump(mode="json") for u in used],
                 },
             )
-        await s.execute(delete(Memory).where(Memory.scope == MemoryScope.agent, Memory.subject_key == f"agent:{a.key}"))
+        # What it noted and what it was taught: a new agent with the same key starts from nothing.
+        own = Memory.subject_key.in_([f"agent:{a.key}", a.key])
+        await s.execute(delete(Memory).where(Memory.scope == MemoryScope.agent, own))
         await s.delete(a)
         await record_audit(s, ctx, "agent.deleted", "agent", agent_id, before={"name": a.name, "key": a.key})
     return Response(status_code=204)
@@ -431,7 +437,7 @@ async def list_tools(ctx: TenantContext = Depends(require_role(Role.viewer))) ->
     return [
         ToolOut(
             name=t.name,
-            description=t.description,
+            description=t.description.partition("\n")[0],  # the rest is how-to for the model
             risk=t.risk.value,
             side_effect=t.side_effect,
             connector=t.connector.value if t.connector else None,
@@ -445,7 +451,8 @@ async def list_tools(ctx: TenantContext = Depends(require_role(Role.viewer))) ->
 async def list_memories(
     subject_key: str | None = None, limit: int = 200, ctx: TenantContext = Depends(require_role(Role.viewer))
 ) -> list[MemoryOut]:
-    q = select(Memory).order_by(Memory.created_at.desc()).limit(min(limit, 500))
+    # What agents noted; what people taught them is on the agent (routes/lessons.py).
+    q = select(Memory).where(Memory.kind == "fact").order_by(Memory.created_at.desc()).limit(min(limit, 500))
     if subject_key:
         q = q.where(Memory.subject_key == subject_key)
     async with tenant_session(ctx.tenant_id) as s:

@@ -1,7 +1,7 @@
 """Inputs, outputs and graph state for one agent step. All Temporal-serializable (pydantic)."""
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Literal, TypedDict
 
@@ -46,6 +46,7 @@ class PendingAction(BaseModel):
     kind: PendingKind = "action"
     question: str | None = None
     options: list[str] = []
+    note: str | None = None  # what the agent wrote next to the call, for the person deciding
 
 
 class BudgetUsage(BaseModel):
@@ -155,11 +156,13 @@ class StepScope:
     max_tokens: int
     max_cost: Decimal
     agent_span: uuid.UUID
-    # Caps measure from here: 0 for a workflow step (including after an approval resume), the thread's
-    # running totals for a new conversation turn, so caps apply per turn rather than per conversation.
+    # Caps measure from here: 0 for a workflow step, the thread's totals when the turn began for a
+    # conversation (approval resumes included), so caps apply per turn rather than per conversation.
     base_iterations: int = 0
     base_tokens: int = 0
     base_cost: Decimal = Decimal(0)
     budget_multiplier: int = 1  # 1 + the budget extensions a person granted
     # Who it can hand off to (key -> name), or None to not check.
     teammates: dict[str, str] | None = None
+    # The conversations of earlier attempts at this step (a failure policy starts a fresh one each time).
+    earlier_attempts: list[list[ChatMessage]] = field(default_factory=list)

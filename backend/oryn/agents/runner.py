@@ -1,15 +1,17 @@
 """Runs one agent step: load the thread, run the graph, persist the thread, return the result."""
 
-import json
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from oryn.agents.graph import MAX_AGENT_ITERATIONS, build_agent_graph, initial_state
+from oryn.agents.graph import MAX_AGENT_ITERATIONS, build_agent_graph, initial_state, step_without_attempt
+from oryn.agents.pairing import close_open_calls, customer_text, deliver_decision, said_with, undecided
 from oryn.agents.prompts import system_prompt, task_message
 from oryn.agents.state import (
     ActionOutcome,
@@ -23,8 +25,22 @@ from oryn.agents.state import (
 from oryn.connectors.registry import ConnectorSet
 from oryn.core.config import Settings
 from oryn.llm.types import ChatMessage, LLMProvider, Usage
+from oryn.memory.lessons import load_lessons
 from oryn.memory.store import MemoryStore
-from oryn.models import Agent, AgentThread, Autonomy, MemoryScope, SpanKind, Tenant
+from oryn.models import (
+    DEFAULT_TIMEZONE,
+    Agent,
+    AgentThread,
+    AgentVersion,
+    Approval,
+    ApprovalStatus,
+    Autonomy,
+    Memory,
+    MemoryScope,
+    SpanKind,
+    Tenant,
+)
+from oryn.observability.clock import OffsetClock
 from oryn.observability.sink import SpanSink
 from oryn.tools.registry import ToolRegistry
 
@@ -98,6 +114,29 @@ async def _teammates(s: AsyncSession, agent: Agent) -> list[Agent]:
     return list((await s.execute(q)).scalars())
 
 
+async def _version(s: AsyncSession, agent: Agent) -> int | None:
+    return await s.scalar(select(func.max(AgentVersion.version)).where(AgentVersion.agent_id == agent.id))
+
+
+def _local_time(now: datetime, business: Tenant | None) -> str:
+    """The day and time where the business is, by the run's own clock."""
+    tz = business.timezone if business else DEFAULT_TIMEZONE
+    now = now.astimezone(ZoneInfo(tz))
+    return f"{now:%A} {now.day} {now:%B %Y, %H:%M} ({tz})"
+
+
+async def _earlier_attempts(s: AsyncSession, inp: AgentStepInput) -> list[list[ChatMessage]]:
+    if "#" not in inp.step_key:
+        return []
+    threads = (await s.execute(select(AgentThread).where(AgentThread.run_id == inp.run_id))).scalars()
+    step = step_without_attempt(inp.step_key)
+    return [
+        [ChatMessage.model_validate(m) for m in t.messages]
+        for t in threads
+        if t.step_key != inp.step_key and step_without_attempt(t.step_key) == step
+    ]
+
+
 def _models(primary: str, fallbacks: list[str]) -> list[str]:
     return [primary, *(m for m in dict.fromkeys(fallbacks) if m != primary)]
 
@@ -123,6 +162,33 @@ def resume_payload(r: ActionOutcome) -> dict:
     return payload
 
 
+def _turn_base(thread: AgentThread, new_turn: bool, conversation: bool) -> tuple[int, int, Decimal]:
+    """The thread's totals (iterations, tokens, cost) when the current turn began: limits count from there.
+
+    A conversation turn starts with a message and includes everything a person was asked during it, however
+    long they took. A workflow step is one turn from start to finish, so it counts from zero."""
+    if new_turn or (conversation and thread.turn_base is None):
+        thread.turn_base = {
+            "iterations": thread.iterations,
+            "tokens": thread.input_tokens + thread.output_tokens,
+            "cost_usd": str(thread.cost_usd),
+        }
+    base = thread.turn_base or {}
+    return base.get("iterations", 0), base.get("tokens", 0), Decimal(base.get("cost_usd", "0"))
+
+
+async def _withdrawn(s: AsyncSession, inp: AgentStepInput, calls: set[str]) -> list[ActionOutcome]:
+    """Decisions that will never come: these calls' requests were withdrawn when the chat was cancelled."""
+    if not calls:
+        return []
+    q = select(Approval.idempotency_key).where(
+        Approval.run_id == inp.run_id, Approval.step_id == inp.step_key, Approval.status == ApprovalStatus.cancelled
+    )
+    gone = {key.rsplit(":", 1)[-1] for key in (await s.execute(q)).scalars()}
+    why = "withdrawn when the conversation was closed, before anyone decided"
+    return [ActionOutcome(approved=False, comment=why, tool_call_id=c) for c in sorted(calls & gone)]
+
+
 async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
     s = deps.session
     agent = await _load_agent(s, inp)
@@ -134,6 +200,7 @@ async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
             select(AgentThread).where(AgentThread.run_id == inp.run_id, AgentThread.step_key == inp.step_key)
         )
     ).scalar_one_or_none()
+    memories: list[Memory] | None = None  # recalled once, when the step starts; then they're in its messages
     if thread is None:
         tenant = await s.get(Tenant, inp.tenant_id)
         subjects = [*inp.subject_keys, (MemoryScope.agent, f"agent:{agent.key}")]
@@ -156,43 +223,62 @@ async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
     else:
         messages = [ChatMessage.model_validate(m) for m in thread.messages]
         tenant_name = ""
+    new_turn = bool(inp.inbound_message)
     if inp.resume_with:
-        r = inp.resume_with
-        messages.append(
-            ChatMessage(role="tool", tool_call_id=r.tool_call_id, content=json.dumps(resume_payload(r), default=str))
-        )
+        messages, late = deliver_decision(messages, inp.resume_with, resume_payload(inp.resume_with))
+        new_turn = new_turn or late
     if inp.inbound_message:
-        messages.append(ChatMessage(role="user", content=inp.inbound_message))
+        for gone in await _withdrawn(s, inp, undecided(messages)):
+            messages, _ = deliver_decision(messages, gone, resume_payload(gone))
+        # Whatever this thread is still waiting on a person for is answered as waiting first.
+        messages = [*close_open_calls(messages), ChatMessage(role="user", content=customer_text(inp.inbound_message))]
+    base_iterations, base_tokens, base_cost = _turn_base(thread, new_turn, inp.conversation_id is not None)
 
+    business = await s.get(Tenant, inp.tenant_id)
+    messages[-1].now = _local_time(OffsetClock(inp.time_offset_seconds).now(), business)
+    team = await _teammates(s, agent)
+    lessons = await load_lessons(s, agent.key)  # read every turn, so a new one counts from the next turn on
+    models = _models(inp.model or agent.model or deps.settings.default_model, agent.fallback_models or [])
     agent_span = await deps.spans.start(
         SpanKind.agent,
         f"{agent.name} · {inp.step_key}",
-        {"goal": inp.goal, "resume": inp.resume_with is not None, "inbound": inp.inbound_message},
+        {
+            "goal": inp.goal,
+            "resume": inp.resume_with is not None,
+            "inbound": inp.inbound_message,
+            "knew": {
+                "instructions": agent.system_prompt,
+                "lessons": [m.content for m in lessons],
+                "memories": None if memories is None else [m.content for m in memories],
+                "agent_version": await _version(s, agent),
+                "unsaved_changes": inp.practice and bool(inp.agent_overrides),
+                "model": models[0],
+            },
+        },
         None,
         agent.id,
     )
-    team = await _teammates(s, agent)
     scope = StepScope(
         inp=inp,
         agent_id=agent.id,
-        models=_models(inp.model or agent.model or deps.settings.default_model, agent.fallback_models or []),
-        system=system_prompt(agent, tenant_name or "the business", team),
+        models=models,
+        system=system_prompt(agent, tenant_name or (business.name if business else "the business"), team, lessons),
         teammates={t.key: t.name for t in team},
         max_tokens=agent.max_tokens_per_run,
         max_cost=Decimal(agent.max_cost_usd_per_run),
         agent_span=agent_span,
-        # A new conversation turn measures caps from the thread's running totals; a workflow step from zero.
-        base_iterations=thread.iterations if inp.inbound_message else 0,
-        base_tokens=(thread.input_tokens + thread.output_tokens) if inp.inbound_message else 0,
-        base_cost=Decimal(thread.cost_usd) if inp.inbound_message else Decimal(0),
+        base_iterations=base_iterations,
+        base_tokens=base_tokens,
+        base_cost=base_cost,
         budget_multiplier=1 + max(0, inp.budget_extensions),
+        earlier_attempts=await _earlier_attempts(s, inp),
     )
     graph = build_agent_graph(deps, agent, scope)
     prior_usage = Usage(input_tokens=thread.input_tokens, output_tokens=thread.output_tokens)
     try:
         final = await graph.ainvoke(
             initial_state(messages, thread.iterations, prior_usage, Decimal(thread.cost_usd)),
-            {"recursion_limit": 4 * MAX_AGENT_ITERATIONS + 4},
+            {"recursion_limit": 4 * MAX_AGENT_ITERATIONS * scope.budget_multiplier + 4},
         )
     except Exception as e:
         await deps.spans.end(agent_span, {"error": str(e)}, status="error")
@@ -209,6 +295,9 @@ async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
     thread.cost_usd = final["cost"]
     await s.flush()
 
+    pending = final.get("pending")
+    if pending is not None:
+        pending = pending.model_copy(update={"note": said_with(final["messages"], pending.tool_call_id)})
     out = AgentStepOutput(
         status=final["status"] or "finished",
         summary=final["summary"],
@@ -216,7 +305,7 @@ async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
         blackboard_updates=final["blackboard_updates"],
         executed_actions=final["executed"],
         handoff=final.get("handoff"),
-        pending_action=final.get("pending"),
+        pending_action=pending,
         outcome=final.get("outcome"),
         outcome_value_usd=final.get("outcome_value"),
         usage=step_usage,

@@ -334,3 +334,81 @@ async def test_handoff_only_satisfies_the_immediately_following_step(isolated_te
             (await s.execute(select(Span.name).where(Span.run_id == rid, Span.kind == SpanKind.agent))).scalars().all()
         )
     assert sorted({n for n in names if n.startswith("Scheduler")}) == ["Scheduler · remind", "Scheduler · sales.h1"]
+
+
+def _book_then_refund(on_failure: dict | None = None) -> dict:
+    return {
+        "name": "x",
+        "trigger": {"event": "e"},
+        "steps": [
+            {"id": "book", "type": "agent", "role": "scheduler", "goal": "Book a consult"},
+            {
+                "id": "refund",
+                "type": "agent",
+                "role": "support",
+                "goal": "Refund it",
+                **({"on_failure": on_failure} if on_failure else {}),
+            },
+        ],
+    }
+
+
+async def test_a_failed_approved_action_goes_back_to_the_agent(env, tenant, acts, invoice) -> None:
+    """An approved refund the billing system turns down used to fail the run and cancel its bookings."""
+    from oryn.models import AgentThread
+
+    trigger = {"body": "Please refund $900 on INV-1001", "email": "ann@example.com"}
+    async with worker(env.client, acts):
+        h, rid = await start(env.client, tenant, _book_then_refund(), trigger)
+        await _approve(h)
+        res = await h.result()
+    assert res.status == RunStatus.escalated
+    assert "exceeds refundable balance" in res.summary
+    async with owner_session() as s:
+        assert (await s.execute(select(SbCalendarEvent.status))).scalar_one() == "confirmed"
+        thread = (
+            await s.execute(select(AgentThread).where(AgentThread.run_id == rid, AgentThread.step_key == "refund"))
+        ).scalar_one()
+        tries = (
+            await s.execute(
+                select(func.count())
+                .select_from(Span)
+                .where(Span.run_id == rid, Span.name == "billing.issue_refund (approved)")
+            )
+        ).scalar_one()
+    told = [m["content"] for m in thread.messages if m["role"] == "tool" and "exceeds refundable" in m["content"]]
+    assert len(told) == 1 and '"approved": true' in told[0]
+    assert tries == 1  # a permanent error is never retried by the orchestration
+
+
+async def test_a_failed_approved_action_follows_the_steps_failure_policy(env, tenant, acts, invoice) -> None:
+    trigger = {"body": "Please refund $900 on INV-1001", "email": "ann@example.com"}
+    async with worker(env.client, acts):
+        h, _ = await start(env.client, tenant, _book_then_refund({"then": "skip"}), trigger)
+        await _approve(h)
+        res = await h.result()
+    assert res.status == RunStatus.completed and "Skipped 'refund'" in res.summary
+
+
+async def test_cancel_ends_a_wait_at_once(isolated_temporal_env, tenant, acts) -> None:
+    """A cancelled run used to sleep to the end of its wait, and then count as completed."""
+    import asyncio
+
+    env = isolated_temporal_env
+    definition = {
+        "name": "x",
+        "trigger": {"event": "e"},
+        "steps": [{"id": "pause", "type": "wait", "seconds": 86400}],
+    }
+    async with worker(env.client, acts):
+        h, rid = await start(env.client, tenant, definition)
+        for _ in range(100):
+            async with owner_session() as s:
+                if (await s.get(Run, rid)).wake_at:
+                    break
+            await asyncio.sleep(0.05)
+        await h.signal(OrynRunWorkflow.cancel)
+        res = await h.result()
+        d = await h.describe()
+    assert res.status == RunStatus.cancelled
+    assert (d.close_time - d.start_time).total_seconds() < 3600

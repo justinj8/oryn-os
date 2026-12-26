@@ -57,3 +57,29 @@ test("login failure surfaces the API message", async () => {
   const { result } = renderHook(() => useAuth(), { wrapper });
   await expect(act(() => result.current.login("x@y.z", "nope"))).rejects.toThrow("invalid email or password");
 });
+
+test("a token refused here is replaced by the one another tab saved, instead of signing everyone out", async () => {
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(() => json(session));
+  const { result } = renderHook(() => useAuth(), { wrapper });
+  await act(() => result.current.login("owner@northwind.test", "oryn-demo"));
+  localStorage.setItem("oryn.token", "from-the-other-tab");
+  fetchMock.mockImplementation(() => json({ detail: "your password was changed, so sign in again" }, 401));
+  await expect(api.get("/api/agents")).rejects.toThrow();
+  await waitFor(() => expect(result.current.token).toBe("from-the-other-tab"));
+  expect(result.current.user?.name).toBe("Olivia Owner");
+  await expect(api.get("/api/agents")).rejects.toThrow();
+  await waitFor(() => expect(result.current.user).toBeNull());
+});
+
+test("a role changed since the last visit shows as soon as the app loads", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(() => json(session));
+  const first = renderHook(() => useAuth(), { wrapper });
+  await act(() => first.result.current.login("owner@northwind.test", "oryn-demo"));
+  first.unmount();
+  const fewer = { ...session, access_token: "", memberships: [{ ...session.memberships[1], role: "admin" }] };
+  vi.spyOn(globalThis, "fetch").mockImplementation(() => json(fewer));
+  const { result } = renderHook(() => useAuth(), { wrapper });
+  await waitFor(() => expect(result.current.tenant?.slug).toBe("brightsmile"));
+  expect(result.current.role).toBe("admin");
+  expect(localStorage.getItem("oryn.token")).toBe("tok-123");
+});

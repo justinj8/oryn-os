@@ -8,6 +8,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 from oryn.core.tenancy import Role
 from oryn.models.base import Base, TenantScoped, Timestamps, str_enum
 
+DEFAULT_TIMEZONE = "America/New_York"
+
 
 class Tenant(Base, Timestamps):
     __tablename__ = "tenants"
@@ -15,6 +17,12 @@ class Tenant(Base, Timestamps):
     slug: Mapped[str] = mapped_column(String(64), unique=True)
     name: Mapped[str] = mapped_column(String(200))
     settings: Mapped[dict[str, Any]] = mapped_column(default=dict)
+
+    @property
+    def timezone(self) -> str:
+        """Where the business is. The calendar, the agents and the schedules all read it here, so "9am" is the
+        same moment to each of them."""
+        return (self.settings or {}).get("timezone") or DEFAULT_TIMEZONE
 
 
 class User(Base, Timestamps):

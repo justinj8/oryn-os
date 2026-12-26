@@ -44,6 +44,20 @@ class EmptyIn(BaseModel):
     pass
 
 
+# What db.query can read, and the columns worth knowing. A test checks it against the database's own grants.
+WAREHOUSE = {
+    "sb_contacts": "id, name, email, phone, company, status, source, created_at",
+    "sb_deals": "id, contact_id, title, amount_usd, stage, discount_pct, created_at",
+    "sb_calendar_events": "id, contact_id, title, starts_at, ends_at, status (confirmed or cancelled), "
+    "kind (booking or block)",
+    "sb_messages": "id, conversation_id, channel (email, sms, voice, chat or api), direction (in or out), to_addr, "
+    "from_addr, subject, body, sent_at",
+    "sb_invoices": "id, contact_id, number, amount_usd, status (open, paid or refunded), due_date, refunded_usd",
+    "sb_tickets": "id, contact_id, subject, body, status, priority, created_at",
+    "sb_documents": "id, title, body",
+}
+
+
 class QueryIn(BaseModel):
     sql: str
     params: dict[str, Any] = {}
@@ -214,7 +228,9 @@ def register_catalog(reg: ToolRegistry) -> None:
     add("billing.list_overdue", "List overdue open invoices.", EmptyIn, list_overdue, R.low, False, K.billing)
     add(
         "db.query",
-        "Run a read-only SQL query against the internal data warehouse.",
+        "Look things up in the business's own records with a read-only SQL query.\n"
+        "One Postgres SELECT; write values as :name and put them in params. The tables:\n"
+        + "\n".join(f"- {table}: {columns}" for table, columns in WAREHOUSE.items()),
         QueryIn,
         db_query,
         R.low,
@@ -226,7 +242,16 @@ def register_catalog(reg: ToolRegistry) -> None:
     add("crm.upsert_contact", "Create or update a contact.", ContactIn, upsert_contact, R.medium, True, K.crm)
     add("crm.add_note", "Add a note to a contact.", AddNoteIn, add_note, R.medium, True, K.crm)
     add("crm.create_deal", "Create a sales deal for a contact.", CreateDealIn, create_deal, R.medium, True, K.crm)
-    add("calendar.book", "Book an appointment in an open slot.", BookIn, book, R.medium, True, K.calendar)
+    add(
+        "calendar.book",
+        "Book an appointment in an open slot. If the slot is no longer available, someone else just took it: "
+        "look for slots again and offer or book another time.",
+        BookIn,
+        book,
+        R.medium,
+        True,
+        K.calendar,
+    )
     add("calendar.cancel", "Cancel a booked appointment.", CancelIn, cancel, R.medium, True, K.calendar)
     add("messaging.send_email", "Send an email.", SendEmailIn, send_email, R.medium, True, K.email)
     add("messaging.send_sms", "Send an SMS.", SendSmsIn, send_sms, R.medium, True, K.sms)

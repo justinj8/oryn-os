@@ -103,7 +103,11 @@ GOLDENS = [
         "Every Monday, have the reporting agent send the weekly KPI report to the owner.",
         {
             "name": "Weekly schedule workflow",
-            "trigger": {"event": "schedule.weekly", "filter": {}},
+            "trigger": {
+                "event": "schedule.weekly",
+                "filter": {},
+                "cadence": {"kind": "weekly", "times": ["09:00"], "weekdays": [0]},
+            },
             "steps": [
                 {
                     "id": "reporting",

@@ -5,6 +5,7 @@ import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
 import { api, DEMO, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import { AgentForm, AUTONOMY_SHORT, BUILT_ON, fieldsOf, useAgents, useTools, type AgentFields } from "@/components/agents/form";
+import { LessonsPanel } from "@/components/agents/lessons";
 import { History, PracticePanel, Scorecard, UsedBy } from "@/components/agents/panels";
 import { SuiteSummary, TestsPanel, useAgentTests, type TestPrefill } from "@/components/agents/tests";
 import { useModels } from "@/components/models/ModelSelect";
@@ -204,6 +205,7 @@ export default function Agents() {
               <div id="agent-tests">
                 <TestsPanel key={`tests:${shown.id}`} agent={shown} prefill={prefill?.agentId === shown.id ? prefill.test : null} onPrefillUsed={() => setPrefill(null)} />
               </div>
+              <LessonsPanel key={`lessons:${shown.id}`} agent={shown} />
               {tools.data && <Settings key={`${shown.id}:${shown.updated_at}`} agent={shown} tools={tools.data} />}
               <div className="grid gap-4 xl:grid-cols-2">
                 <History agent={shown} />
