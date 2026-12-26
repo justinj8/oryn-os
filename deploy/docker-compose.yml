@@ -140,10 +140,12 @@ services:
     profiles: [mcp]
     build: ../backend
     command: [mcp]
-    environment:
-      <<: *app-env
-      ORYN_API_KEY: ${ORYN_API_KEY:-}
-    ports: ["8765:8765"]
+    environment: *app-env
+    env_file:
+      - path: ../.env
+        required: false
+    # This computer only. Every request needs "Authorization: Bearer oryn_…" (an API key from Settings).
+    ports: ["127.0.0.1:${ORYN_MCP_PORT:-8765}:8765"]
     depends_on:
       api: { condition: service_healthy }
     mem_limit: 256m
