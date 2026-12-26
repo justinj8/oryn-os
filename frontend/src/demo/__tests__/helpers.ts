@@ -1,11 +1,13 @@
 import type { S } from "@/api/client";
 import { demoRequest, resetDemo } from "@/demo/server";
 
-/** Answers a request at once, whatever the pretend clock says. */
+/** Sends a request and moves the clock until it's answered. */
 async function ask<T>(method: string, path: string, body?: unknown, query?: Record<string, string | number>): Promise<T> {
-  const answer = demoRequest(method, path, query, body);
+  let done = false;
+  const answer = demoRequest(method, path, query, body).finally(() => (done = true));
   answer.catch(() => {}); // it may fail while the clock is still moving
-  await vi.advanceTimersByTimeAsync(300);
+  for (let i = 0; i < 100 && !done; i++) await vi.advanceTimersByTimeAsync(200);
+  if (!done) throw new Error(`${method} ${path} was never answered`);
   return (await answer) as T;
 }
 export const get = <T>(path: string, query?: Record<string, string | number>) => ask<T>("GET", path, undefined, query);

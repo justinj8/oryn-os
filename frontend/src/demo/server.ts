@@ -7,6 +7,7 @@
  * it answers, and a request nobody answers fails: it must never look as if something was saved when it wasn't.
  */
 import { agentRoutes } from "./agents";
+import { channelRoutes } from "./channels";
 import { open } from "./engine";
 import { metricRoutes } from "./metrics";
 import { practiceRoutes } from "./practice";
@@ -20,7 +21,7 @@ import { DemoError, forget, need, settle, type Json } from "./world";
 
 export { DemoError, onDemoEvent, type DemoEvent } from "./world";
 
-const routes: Route[] = [...workspaceRoutes, ...runRoutes(settle), ...metricRoutes, ...practiceRoutes, ...agentRoutes, ...workflowRoutes, ...scheduleRoutes];
+const routes: Route[] = [...workspaceRoutes, ...runRoutes(settle), ...metricRoutes, ...practiceRoutes, ...agentRoutes, ...workflowRoutes, ...scheduleRoutes, ...channelRoutes];
 
 let ready = false;
 function begin() {

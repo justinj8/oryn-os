@@ -1,11 +1,11 @@
+import { useQuery } from "@tanstack/react-query";
 import { Send } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { api, type S } from "@/api/client";
 import { Button, cx } from "@/components/ui";
+import { withLater, type Line } from "./lines";
 
-type Line = { who: "you" | "agent"; text: string; status?: string };
-
-export function Thread({ lines }: { lines: Line[] }) {
+export function Thread({ lines }: { lines: Omit<Line, "at">[] }) {
   return (
     <ol className="flex h-72 flex-col gap-2 overflow-y-auto rounded-xl bg-fill p-3" aria-live="polite">
       {lines.map((l, i) => (
@@ -40,23 +40,30 @@ export function ChatSim({ slug }: { slug: string }) {
   const [session, setSession] = useState<string | null>(null);
   const [lines, setLines] = useState<Line[]>([]);
   const [busy, setBusy] = useState(false);
+  const add = (line: Omit<Line, "at">) => setLines((l) => [...l, { ...line, at: Date.now() }]);
+  const transcript = useQuery({
+    queryKey: ["sandbox", "chat", slug, session],
+    queryFn: () => api.get<S["TranscriptItem"][]>(`/api/chat/${slug}/sessions/${session}/messages`),
+    enabled: !!session && lines.some((l) => l.status),
+  });
   async function send(text: string) {
     setBusy(true);
-    setLines((l) => [...l, { who: "you", text }]);
+    add({ who: "you", text });
     try {
       const sid = session ?? (await api.post<{ session_id: string }>(`/api/chat/${slug}/sessions`)).session_id;
       setSession(sid);
       const r = await api.post<S["AgentReply"]>(`/api/chat/${slug}/sessions/${sid}/messages`, { text });
-      setLines((l) => [...l, { who: "agent", text: r.text, status: r.status }]);
+      add({ who: "agent", text: r.text, status: r.status });
     } catch (e) {
-      setLines((l) => [...l, { who: "agent", text: (e as Error).message, status: "error" }]);
+      add({ who: "agent", text: (e as Error).message, status: "error" });
     } finally {
       setBusy(false);
     }
   }
+  const all = withLater(lines, (transcript.data ?? []).filter((m) => m.direction === "out"));
   return (
     <div>
-      <Thread lines={lines.length ? lines : [{ who: "agent", text: "Try “I'd like to book an appointment” or “What is your refund policy?”" }]} />
+      <Thread lines={all.length ? all : [{ who: "agent", text: "Try “I'd like to book an appointment” or “What is your refund policy?”" }]} />
       <Composer onSend={send} busy={busy} placeholder="Message as a website visitor" />
     </div>
   );

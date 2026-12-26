@@ -44,8 +44,9 @@ export const intentOf = (text: string): Intent => INTENTS.find(([, re]) => re.te
 
 function choice(text: string): number | null {
   const t = text.toLowerCase();
-  const i = [/\b(first|1|one)\b/, /\b(second|2|two)\b/, /\b(third|3|three)\b/].findIndex((re) => re.test(t));
-  if (i >= 0) return i;
+  if (/\b(second|2|two)\b/.test(t)) return 1;
+  if (/\b(third|3|three)\b/.test(t)) return 2;
+  if (/\b(first|1|one)\b/.test(t)) return 0; // last: "the second one" also says "one"
   return /that works|works for me|\byes\b|sounds good|perfect/.test(t) ? 0 : null;
 }
 
