@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from oryn.core.db import owner_session
 from oryn.core.tenancy import Role
-from oryn.models import Approval, ApprovalStatus, AuditLog, Event, Outcome, OutcomeType, Run, RunStatus
+from oryn.models import Approval, ApprovalStatus, AuditLog, Event, Outcome, OutcomeType, Run, RunStatus, User
 from tests.factories import auth_headers, make_member
 from tests.orchestration.wf_helpers import GOLDEN, LEAD, worker
 from tests.workflow_factory import make_workflow
@@ -188,6 +188,51 @@ async def test_activity_lists_what_needs_attention_newest_first(api, tenant) -> 
     assert items[3]["title"] == "Meeting booked" and items[3]["value_usd"] == 8200
     times = [i["at"] for i in items]
     assert times == sorted(times, reverse=True)
+
+
+async def test_activity_opens_the_request_itself_and_says_who_decided(api, tenant) -> None:
+    run = await _run(tenant, title="Ticket for Ann", status=RunStatus.waiting_approval)
+    maria = await make_member(tenant, Role.admin, email="maria@acme.test")
+    now = datetime.now(UTC)
+    shared = {"tenant_id": tenant.id, "run_id": run, "action_args": {}, "risk_reasons": [], "min_role": Role.operator}
+    async with owner_session() as s:
+        (await s.get(User, maria.id)).name = "Maria Lopez"
+        waiting = Approval(
+            **shared, step_id="a", description="Refund", idempotency_key="a", status="pending", requested_at=now
+        )
+        s.add(waiting)
+        s.add(
+            Approval(
+                **shared,
+                step_id="b",
+                description="Discount",
+                idempotency_key="b",
+                status="rejected",
+                requested_at=now - timedelta(minutes=5),
+                decided_at=now - timedelta(minutes=4),
+                decided_by=maria.id,
+                comment="Too much",
+            )
+        )
+        s.add(
+            Approval(
+                **shared,
+                step_id="c",
+                description="Credit",
+                idempotency_key="c",
+                status="rejected",
+                requested_at=now - timedelta(minutes=9),
+                decided_at=now - timedelta(minutes=8),
+                comment="no decision within the time limit",
+            )
+        )
+        await s.flush()
+        href = f"/approvals/{waiting.id}"
+    items = (await api.get("/api/activity", headers=auth_headers(maria, tenant))).json()
+    by = {(i["kind"], i["title"]): i for i in items}
+    assert by[("approval_requested", "Refund")]["href"] == href
+    assert by[("approval_decided", "Rejected: Discount")]["detail"] == "Maria Lopez: Too much"
+    assert by[("approval_decided", "Rejected: Credit")]["detail"] == "Nobody decided in time"
 
 
 async def test_activity_is_paged_by_time(api, tenant) -> None:
