@@ -150,11 +150,15 @@ follow-up is delivered over the channel when the decision comes in.
 ## Security
 
 - Tenant isolation is enforced by Postgres RLS (`FORCE ROW LEVEL SECURITY`); the runtime role has no
-  `BYPASSRLS`. The two legitimate cross-tenant lookups (a user's memberships at login, API key
+  `BYPASSRLS`. The legitimate cross-tenant lookups (a user's memberships at login, API key and invite
   resolution) are narrow `SECURITY DEFINER` functions.
-- Passwords use argon2; API keys are stored as SHA-256 hashes and shown once.
+- Passwords use argon2; API keys and invite links are stored as SHA-256 hashes and shown once. Wrong passwords are
+  counted in Redis per person and place; if Redis is down, sign-in still works and the log says the limit is off.
+- A signed-in token stops working when its password changes. Membership is read on every request, so a removed
+  person is out at once. The live stream takes a short-lived ticket, so no token appears in an address.
+- Everything that starts a run needs an operator or an API key; the run and the audit log name which.
 - Approvals are role-gated, and nobody can approve a run they started.
-- Twilio webhooks verify request signatures when an auth token is configured.
+- Twilio webhooks verify request signatures when an auth token is configured, and refuse unsigned requests in production.
 - The internal-database tool accepts a single `SELECT`, wrapped in a subquery (which rejects
   data-modifying CTEs), under the tenant's RLS context.
 - Connector secrets are stored encrypted and never returned by the API.
