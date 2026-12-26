@@ -28,6 +28,7 @@ import {
   Kbd,
   PANE,
   Segmented,
+  Skeleton,
   Toolbar,
 } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
@@ -675,9 +676,11 @@ function MonthView({
 
 function AgendaView({
   items,
+  loading,
   onItem,
 }: {
   items: Item[];
+  loading: boolean;
   onItem: (e: React.MouseEvent, i: Item) => void;
 }) {
   const byDay = new Map<string, Item[]>();
@@ -686,6 +689,7 @@ function AgendaView({
       ...(byDay.get(dayKey(new Date(i.starts_at))) ?? []),
       i,
     ]);
+  if (loading) return <Skeleton className="m-4 h-40" />;
   if (!items.length)
     return (
       <p className="p-8 text-center text-[13px] text-ink-3">
@@ -874,7 +878,11 @@ export default function Calendar() {
         )}
       </div>
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-        <ErrorNote error={q.error} />
+        {q.error && (
+          <div className="px-4 py-3">
+            <ErrorNote error={q.error} what="The calendar" onRetry={q.refetch} />
+          </div>
+        )}
         {view === "week" && (
           <WeekView
             start={start}
@@ -898,7 +906,9 @@ export default function Calendar() {
             }}
           />
         )}
-        {view === "agenda" && <AgendaView items={items} onItem={openItem} />}
+        {view === "agenda" && !(q.error && !items.length) && (
+          <AgendaView items={items} loading={q.isLoading} onItem={openItem} />
+        )}
       </div>
       {pop && <Popover pop={pop} close={() => setPop(null)} />}
     </section>

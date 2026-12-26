@@ -409,11 +409,14 @@ export default function Schedules() {
           )
         }
       />
-      <ErrorNote error={q.error} />
       <div className="grid gap-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
         <div className="card overflow-hidden">
           {q.isLoading ? (
             <Skeleton className="m-4 h-40" />
+          ) : q.error && !q.data ? (
+            <div className="p-4">
+              <ErrorNote error={q.error} what="The scheduled tasks" onRetry={q.refetch} />
+            </div>
           ) : q.data?.length ? (
             <ul aria-label="Scheduled tasks">
               {q.data.map((s) => (

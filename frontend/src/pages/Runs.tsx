@@ -228,7 +228,11 @@ export default function Runs() {
           </div>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto py-1.5">
-          <ErrorNote error={runs.error} />
+          {runs.error && (
+            <div className="px-3 pb-2">
+              <ErrorNote error={runs.error} what={items.length ? "More runs" : "The runs"} onRetry={items.length ? runs.fetchNextPage : runs.refetch} />
+            </div>
+          )}
           {runs.isLoading ? (
             <div className="space-y-2 px-3">
               {[0, 1, 2, 3, 4, 5].map((i) => (
@@ -241,7 +245,7 @@ export default function Runs() {
                 <RunRow key={r.id} run={r} selected={r.id === runId} fresh={fresh.has(r.id)} onOpen={() => open(r)} onMenu={(e) => showMenu(e, r)} />
               ))}
             </ul>
-          ) : (
+          ) : runs.error ? null : (
             <Empty title={q ? `No runs match “${q}”` : "No runs with this status"}>Runs appear here the moment an event starts a workflow.</Empty>
           )}
           <div ref={sentinel} className="h-px" />
