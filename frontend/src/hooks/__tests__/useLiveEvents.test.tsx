@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { renderHook } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { useLiveEvents } from "@/hooks/useLiveEvents";
 
@@ -48,4 +48,27 @@ test("does nothing without a tenant", () => {
   renderHook(() => useLiveEvents({ tenantId: null, token: "tok" }), { wrapper });
   expect(FakeEventSource.last).toBeNull();
   vi.unstubAllGlobals();
+});
+
+test("after a dropped connection comes back, what's on screen is fetched again", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("EventSource", FakeEventSource);
+  const qc = new QueryClient();
+  const spy = vi.spyOn(qc, "invalidateQueries");
+  const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
+  const { result } = renderHook(() => useLiveEvents({ tenantId: "t1", token: "tok" }), { wrapper });
+  await act(async () => {}); // the address may be fetched before connecting
+  act(() => FakeEventSource.last!.emit("ready", {}));
+  expect(result.current.connected).toBe(true);
+  expect(spy).not.toHaveBeenCalled(); // the page has only just loaded
+  const dropped = FakeEventSource.last!;
+  act(() => dropped.emit("error", {}));
+  expect(result.current.connected).toBe(false);
+  await act(() => vi.advanceTimersByTimeAsync(1500));
+  expect(FakeEventSource.last).not.toBe(dropped);
+  act(() => FakeEventSource.last!.emit("ready", {}));
+  expect(result.current.connected).toBe(true);
+  expect(spy).toHaveBeenCalledWith(); // everything on screen, since anything may have happened meanwhile
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
 });

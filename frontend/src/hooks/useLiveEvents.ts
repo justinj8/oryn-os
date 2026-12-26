@@ -72,7 +72,15 @@ export function useLiveEvents({
     let retry = 1000;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let stopped = false;
+    let dropped = false;
 
+    // The server is listening. After a gap, anything on screen may have changed without us hearing about it.
+    const ready = () => {
+      retry = 1000;
+      setConnected(true);
+      if (dropped) qc.invalidateQueries();
+      dropped = false;
+    };
     const handle = (raw: MessageEvent) => {
       let ev: LiveEvent;
       try {
@@ -88,9 +96,10 @@ export function useLiveEvents({
       if (stopped) return;
       es = new EventSource(`/api/events/stream?tenant_id=${encodeURIComponent(tenantId)}&token=${encodeURIComponent(token)}`);
       TYPES.forEach((t) => es!.addEventListener(t, handle as EventListener));
-      es.addEventListener("open", () => setConnected(true));
+      es.addEventListener("ready", ready);
       es.addEventListener("error", () => {
         setConnected(false);
+        dropped = true;
         es?.close();
         if (stopped) return;
         timer = setTimeout(connect, retry);
