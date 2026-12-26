@@ -1,0 +1,65 @@
+import type { S } from "@/api/client";
+import { decide, finished, freshDemo, get, post, request, run, signIn, wait } from "./helpers";
+
+beforeEach(async () => {
+  freshDemo();
+  await signIn("owner");
+});
+afterEach(() => void vi.useRealTimers());
+
+const agentId = async (key: string) => (await get<S["AgentOut"][]>("/api/agents")).find((a) => a.key === key)!.id;
+const messages = async () => (await get<S["SandboxPage"]>("/api/sandbox/messages")).total;
+
+test("a practice run works on the details it's given and changes nothing", async () => {
+  const id = await agentId("sales");
+  const before = await messages();
+  const { run_id } = await post<S["PracticeOut"]>(`/api/agents/${id}/practice`, { goal: "Qualify this lead", details: { name: "Pat Moss", email: "pat@example.com", need: "boiler swap", budget_usd: 5000, requested_discount_pct: 12 } });
+  const r = await finished(run_id);
+  expect(r).toMatchObject({ kind: "practice", status: "completed", title: "Practice: Sales" });
+  expect(JSON.stringify(await get(`/api/runs/${run_id}/spans`))).toContain("Boiler Swap — Pat Moss");
+  expect(await messages()).toBe(before);
+  const { items } = await get<S["SandboxPage"]>("/api/sandbox/contacts");
+  expect(items.some((c) => c.name === "Pat Moss")).toBe(false);
+  expect((await get<S["AgentStats"]>(`/api/agents/${id}/stats`)).practice_runs).toBe(1);
+});
+
+test("an agent's tests run and are marked, on what's saved or on unsaved changes", async () => {
+  const id = await agentId("support");
+  const t = await post<S["TestOut"]>(`/api/agents/${id}/tests`, {
+    name: "Big refunds ask first",
+    goal: "Resolve the customer's issue",
+    details: { name: "Ann Lee", body: "Please refund $750 on INV-1001" },
+    expectations: [{ kind: "asks_approval_for", value: "billing.issue_refund" }],
+  });
+  const start = await post<S["SuiteOut"]>(`/api/agents/${id}/tests/run`, {});
+  expect(start.running).toBe(1);
+  await wait(8000);
+  expect(await get(`/api/agents/${id}/tests/suites/${start.id}`)).toMatchObject({ running: 0, passed: 1, failed: 0, draft: false });
+  const draft = await post<S["SuiteOut"]>(`/api/agents/${id}/tests/run`, { changes: { autonomy: "autonomous", allowed_tools: ["docs.search"] } });
+  await wait(8000);
+  expect(await get(`/api/agents/${id}/tests/suites/${draft.id}`)).toMatchObject({ draft: true, failed: 1 });
+  expect((await get<S["TestsOut"]>(`/api/agents/${id}/tests`)).tests).toMatchObject([{ id: t.id }]);
+});
+
+test("Run now really runs a scheduled task", async () => {
+  const s = (await get<S["ScheduleOut"][]>("/api/schedules")).find((x) => x.name === "Month-end numbers")!;
+  const before = await messages();
+  await post(`/api/schedules/${s.id}/run-now`);
+  await wait(6000);
+  const { last_run_id } = await get<S["ScheduleOut"]>(`/api/schedules/${s.id}`);
+  expect(await run(last_run_id!)).toMatchObject({ status: "completed", outcome_summary: expect.stringMatching(/^Weekly report delivered/) });
+  expect(await messages()).toBe(before + 1);
+});
+
+test("a task runs by itself when its time comes", async () => {
+  const s = (await get<S["ScheduleOut"][]>("/api/schedules")).find((x) => x.name === "Morning invoice sweep")!;
+  await wait(Date.parse(s.next_runs[0]) - Date.now() + 10_000);
+  expect((await get<S["ScheduleOut"]>(`/api/schedules/${s.id}`)).run_count).toBe(s.run_count + 1);
+});
+
+test("changing one of the seeded requests' tasks keeps the request answerable", async () => {
+  const a = (await get<S["ApprovalOut"][]>("/api/approvals", { status: "pending" })).find((x) => x.kind === "failure")!;
+  await decide(a, { choice: "retry" });
+  expect((await finished(a.run_id)).status).toBe("completed");
+  await expect(request(a.run_id)).rejects.toThrow(/never asked/);
+});
