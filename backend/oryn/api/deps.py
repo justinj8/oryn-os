@@ -26,6 +26,7 @@ class TenantContext:
     user_id: uuid.UUID | None
     role: Role
     via: Literal["user", "api_key"]
+    api_key_id: uuid.UUID | None = None  # set when a key made the request, for the record of who did what
 
 
 def _unauthorized(detail: str = "not authenticated") -> HTTPException:
@@ -61,7 +62,9 @@ async def api_key_context(full_key: str) -> TenantContext:
         raise _unauthorized("invalid api key")
     async with tenant_session(row["tenant_id"]) as s:
         await s.execute(update(ApiKey).where(ApiKey.id == row["id"]).values(last_used_at=datetime.now(UTC)))
-    return TenantContext(tenant_id=row["tenant_id"], user_id=None, role=Role.operator, via="api_key")
+    return TenantContext(
+        tenant_id=row["tenant_id"], user_id=None, role=Role.operator, via="api_key", api_key_id=row["id"]
+    )
 
 
 async def tenant_ctx(

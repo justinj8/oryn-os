@@ -42,7 +42,7 @@ async def fire_event(
         f"sim:{uuid.uuid4()}",
         started_by_user_id=ctx.user_id,
     )
-    return IngestOut(event_id=str(r.event_id), created=r.created, run_ids=[str(x) for x in r.run_ids])
+    return IngestOut.of(r)
 
 
 @router.get("/traffic")

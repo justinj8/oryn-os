@@ -9,11 +9,13 @@ from pydantic import BaseModel, Field
 from temporalio.client import Client
 from twilio.request_validator import RequestValidator
 
-from oryn.api.deps import TenantContext, tenant_ctx
+from oryn.api.deps import TenantContext, require_role
 from oryn.api.routes.webhooks import tenant_by_slug
+from oryn.api.talk import talk
 from oryn.channels import twiml
 from oryn.core.config import get_settings
 from oryn.core.logging import log
+from oryn.core.tenancy import Role
 from oryn.orchestration.client import temporal_client
 from oryn.orchestration.conversation_workflow import AgentReply, UserMessage
 from oryn.services.conversations import send_message
@@ -92,18 +94,18 @@ async def twilio_voice(
 
 
 class InboundEmail(BaseModel):
-    from_: str = Field(alias="from")
+    from_: str = Field(alias="from", max_length=200)
     to: str
     subject: str = ""
     text: str
-    message_id: str
+    message_id: str = Field(max_length=1000)
 
 
 @router.post("/{tenant_slug}/email/inbound", response_model=AgentReply)
 async def inbound_email(
     tenant_slug: str,
     body: InboundEmail,
-    ctx: TenantContext = Depends(tenant_ctx),
+    ctx: TenantContext = Depends(require_role(Role.operator)),
     client: Client = Depends(temporal_client),
 ) -> Any:
     """Inbound email (e.g. from a mail provider's inbound-parse webhook, authenticated by API key)."""
@@ -111,16 +113,17 @@ async def inbound_email(
     if tenant.id != ctx.tenant_id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "credentials do not belong to this tenant")
     text = f"{body.subject}\n\n{body.text}".strip() if body.subject else body.text
-    return await send_message(
+    sender = body.from_.lower()
+    reply, _ = await talk(
         client,
-        tenant.id,
+        ctx,
         "email",
-        body.from_.lower(),
+        sender,
         UserMessage(text=text, message_id=body.message_id),
-        contact={"email": body.from_.lower()},
-        address=body.from_.lower(),
-        started_by_user_id=ctx.user_id,
+        contact={"email": sender},
+        address=sender,
     )
+    return reply
 
 
 def _digest(*parts: str) -> str:
