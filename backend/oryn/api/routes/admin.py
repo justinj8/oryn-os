@@ -2,18 +2,34 @@
 
 import uuid
 from datetime import UTC, datetime, timedelta
+from enum import StrEnum
+from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oryn.api.deps import TenantContext, require_role
 from oryn.core.audit import record_audit
+from oryn.core.audit_words import describe
 from oryn.core.db import tenant_session
 from oryn.core.security import generate_api_key, generate_invite_token
 from oryn.core.tenancy import Role, role_at_least
-from oryn.models import ApiKey, AuditLog, Invite, Membership, User
+from oryn.models import (
+    Agent,
+    AgentTest,
+    ApiKey,
+    Approval,
+    AuditLog,
+    Connector,
+    Invite,
+    Membership,
+    Run,
+    Schedule,
+    User,
+    Workflow,
+)
 
 router = APIRouter(prefix="/api", tags=["admin"])
 INVITE_LIFE = timedelta(days=7)
@@ -268,10 +284,44 @@ async def revoke_key(key_id: uuid.UUID, ctx: TenantContext = Depends(require_rol
     return Response(status_code=204)
 
 
+class AuditAbout(StrEnum):
+    people = "people"
+    approvals = "approvals"
+    agents = "agents"
+    workflows = "workflows"
+    runs = "runs"
+    connections = "connections"
+
+
+_ABOUT = {
+    AuditAbout.people: ("member", "invite", "password"),
+    AuditAbout.approvals: ("approval",),
+    AuditAbout.agents: ("agent", "agent_test", "memory"),
+    AuditAbout.workflows: ("workflow", "schedule", "calendar"),
+    AuditAbout.runs: ("run",),
+    AuditAbout.connections: ("api_key", "mcp", "connector"),
+}
+# Where to find what the thing an entry is about is called.
+_NAMES: dict[str, Any] = {
+    "agent": Agent.name,
+    "agent_test": AgentTest.name,
+    "api_key": ApiKey.name,
+    "approval": Approval.description,
+    "connector": Connector.name,
+    "run": Run.title,
+    "schedule": Schedule.name,
+    "user": User.name,
+    "workflow": Workflow.name,
+}
+
+
 class AuditOut(BaseModel):
     id: str
-    actor_user_id: str | None
+    who: str
+    what: str  # completes the sentence that starts with ``who``
     action: str
+    actor_user_id: str | None
+    actor_api_key_id: str | None
     target_type: str
     target_id: str | None
     before: dict | None
@@ -279,19 +329,59 @@ class AuditOut(BaseModel):
     created_at: datetime
 
 
-@router.get("/audit", response_model=list[AuditOut])
-async def list_audit(limit: int = 100, ctx: TenantContext = Depends(require_role(Role.admin))) -> list[AuditOut]:
+class AuditPage(BaseModel):
+    items: list[AuditOut]
+    next_cursor: str | None
+
+
+def _after_cursor(cursor: str) -> tuple[datetime, uuid.UUID]:
+    at, _, last = cursor.partition("_")
+    try:
+        return datetime.fromisoformat(at), uuid.UUID(last)
+    except ValueError as e:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "cursor must be a next_cursor from an earlier page"
+        ) from e
+
+
+@router.get("/audit", response_model=AuditPage)
+async def list_audit(
+    about: AuditAbout | None = None,
+    who: uuid.UUID | None = Query(None, description="A person's id or an API key's"),
+    cursor: str | None = None,
+    limit: int = Query(50, ge=1, le=200),
+    ctx: TenantContext = Depends(require_role(Role.admin)),
+) -> AuditPage:
+    """Who did what, newest first."""
+    q = select(AuditLog).order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(limit + 1)
+    if about:
+        q = q.where(or_(*(AuditLog.action.startswith(f"{thing}.", autoescape=True) for thing in _ABOUT[about])))
+    if who:
+        q = q.where(or_(AuditLog.actor_user_id == who, AuditLog.actor_api_key_id == who))
+    if cursor:
+        q = q.where(tuple_(AuditLog.created_at, AuditLog.id) < _after_cursor(cursor))
     async with tenant_session(ctx.tenant_id) as s:
-        rows = (
-            (await s.execute(select(AuditLog).order_by(AuditLog.created_at.desc()).limit(min(limit, 500))))
-            .scalars()
-            .all()
-        )
-        return [
+        found = list((await s.execute(q)).scalars())
+        rows = found[:limit]
+        wanted: dict[str, set[uuid.UUID]] = {}
+        for a in rows:
+            for kind, id_ in ((a.target_type, a.target_id), ("user", a.actor_user_id), ("api_key", a.actor_api_key_id)):
+                if id_ and kind in _NAMES:
+                    wanted.setdefault(kind, set()).add(id_)
+        names: dict[uuid.UUID | None, str] = {}
+        for kind, ids in wanted.items():
+            name = _NAMES[kind]
+            for id_, called in await s.execute(select(name.class_.id, name).where(name.class_.id.in_(ids))):
+                names[id_] = called
+    return AuditPage(
+        items=[
             AuditOut(
                 id=str(a.id),
-                actor_user_id=str(a.actor_user_id) if a.actor_user_id else None,
+                who=_actor(a, names),
+                what=describe(a.action, names.get(a.target_id), a.before, a.after),
                 action=a.action,
+                actor_user_id=str(a.actor_user_id) if a.actor_user_id else None,
+                actor_api_key_id=str(a.actor_api_key_id) if a.actor_api_key_id else None,
                 target_type=a.target_type,
                 target_id=str(a.target_id) if a.target_id else None,
                 before=a.before,
@@ -299,4 +389,14 @@ async def list_audit(limit: int = 100, ctx: TenantContext = Depends(require_role
                 created_at=a.created_at,
             )
             for a in rows
-        ]
+        ],
+        next_cursor=f"{rows[-1].created_at.isoformat()}_{rows[-1].id}" if len(found) > limit else None,
+    )
+
+
+def _actor(a: AuditLog, names: dict[uuid.UUID | None, str]) -> str:
+    if a.actor_user_id:
+        return names.get(a.actor_user_id, "Someone")
+    if a.actor_api_key_id:
+        return f"{names.get(a.actor_api_key_id, 'Unknown')} (API key)"
+    return "Another system"
