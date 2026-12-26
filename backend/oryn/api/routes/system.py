@@ -93,7 +93,7 @@ async def system_status(
             _check("Database", database, "Not answering. Nothing can be read or saved until it's back."),
             _check("Redis", redis, "Not answering. Pages won't update by themselves until it's back."),
             _check("Temporal", temporal, "Not answering. Runs can't start or continue until it's back."),
-            _check("Workers", workers, "Can't tell whether any are working while Temporal isn't answering."),
+            _check("Workers", workers, "Can't tell whether any worker is picking up runs."),
         )
     )
     return SystemStatus(
