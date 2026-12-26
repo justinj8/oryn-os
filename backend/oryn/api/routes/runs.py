@@ -19,7 +19,7 @@ from oryn.models import Approval, Event, Outcome, RequestKind, Run, RunStatus, S
 from oryn.orchestration.client import temporal_client
 from oryn.policies.edits import editable_fields
 from oryn.services.ingest import ingest_event
-from oryn.services.run_records import end_run
+from oryn.services.run_records import OPEN, end_run
 
 router = APIRouter(prefix="/api", tags=["runs"])
 
@@ -291,7 +291,7 @@ async def cancel_run(
 ) -> dict[str, str]:
     async with tenant_session(ctx.tenant_id) as s:
         run = await _get_run(s, run_id)
-        if run.status not in (RunStatus.running, RunStatus.waiting_approval):
+        if run.status not in OPEN or run.ended_at is not None:
             raise HTTPException(status.HTTP_409_CONFLICT, f"run is already {run.status.value}")
         await record_audit(s, ctx, "run.cancel_requested", "run", run_id)
         wf_id = run.temporal_workflow_id

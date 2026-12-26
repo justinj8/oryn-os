@@ -18,7 +18,7 @@ from oryn.core.logging import log
 from oryn.core.tenancy import Role
 from oryn.orchestration.client import temporal_client
 from oryn.orchestration.conversation_workflow import AgentReply, UserMessage
-from oryn.services.conversations import send_message
+from oryn.services.conversations import ConversationUnavailable, send_message
 
 router = APIRouter(prefix="/api/webhooks", tags=["channels"])
 GREETING = "Hi, thanks for calling. How can I help you today?"
@@ -58,15 +58,18 @@ async def twilio_sms(
     phone, body = form.get("From", ""), form.get("Body", "").strip()
     if not phone or not body:
         return _xml(twiml.message("Sorry, we couldn't read that message."))
-    reply = await send_message(
-        client,
-        tenant.id,
-        "sms",
-        phone,
-        UserMessage(text=body, message_id=form.get("MessageSid") or _digest(phone, body)),
-        contact={"phone": phone},
-        address=phone,
-    )
+    try:
+        reply = await send_message(
+            client,
+            tenant.id,
+            "sms",
+            phone,
+            UserMessage(text=body, message_id=form.get("MessageSid") or _digest(phone, body)),
+            contact={"phone": phone},
+            address=phone,
+        )
+    except ConversationUnavailable as e:  # an error here would be silence to the person texting
+        return _xml(twiml.message(str(e)))
     return _xml(twiml.message(reply.text))
 
 
@@ -86,15 +89,18 @@ async def twilio_voice(
     call_sid, phone, speech = form.get("CallSid", ""), form.get("From", ""), form.get("SpeechResult", "").strip()
     if not speech:
         return _xml(twiml.gather(GREETING, action))
-    reply: AgentReply = await send_message(
-        client,
-        tenant.id,
-        "voice",
-        call_sid,
-        UserMessage(text=speech, message_id=f"{call_sid}:turn-{turn}"),
-        contact={"phone": phone},
-        address=phone,
-    )
+    try:
+        reply: AgentReply = await send_message(
+            client,
+            tenant.id,
+            "voice",
+            call_sid,
+            UserMessage(text=speech, message_id=f"{call_sid}:turn-{turn}"),
+            contact={"phone": phone},
+            address=phone,
+        )
+    except ConversationUnavailable as e:  # an error here would end the call with Twilio's own error message
+        return _xml(twiml.hangup(str(e)))
     if reply.status == "ended":
         return _xml(twiml.hangup(reply.text))
     return _xml(twiml.say_and_gather(reply.text, action))

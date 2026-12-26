@@ -317,18 +317,10 @@ class OrynActivities:
     async def send_notification(self, inp: NotifyInput) -> None:
         scope = notification_scope(inp.trigger, inp.blackboard)
         subject, body = render(inp.step.template, scope)
-        if inp.step.channel == "email":
-            to = (
-                render(inp.step.to, scope)[1]
-                if inp.step.to
-                else (inp.trigger.get("email") or inp.blackboard.get("contact_email"))
-            )
-        else:
-            to = (
-                render(inp.step.to, scope)[1]
-                if inp.step.to
-                else (inp.trigger.get("phone") or inp.blackboard.get("contact_phone"))
-            )
+        field = "email" if inp.step.channel == "email" else "phone"
+        to = render(inp.step.to, scope)[1] if inp.step.to else inp.trigger.get(field)
+        if not to and not inp.step.to:
+            to = await self._contact_address(inp, field)
         sink = self._sink(inp.tenant_id, inp.run_id, inp.time_offset_seconds)
         if not to:
             await sink.event(SpanKind.notify, f"notify skipped: no {inp.step.channel} address", status="error")
@@ -345,6 +337,17 @@ class OrynActivities:
         await sink.event(
             SpanKind.notify, f"{inp.step.channel} → {to}", {"subject": subject, "template": inp.step.template}
         )
+
+    async def _contact_address(self, inp: NotifyInput, field: str) -> str | None:
+        """The address an agent looked up, if the event had none. A model writes it down, and it reads what
+        strangers write, so it only counts when it belongs to a contact the business already has."""
+        noted = inp.blackboard.get(f"contact_{field}")
+        if not isinstance(noted, str) or not noted:
+            return None
+        async with tenant_session(inp.tenant_id) as s:
+            crm = (await build_connector_set(s, inp.tenant_id, self.settings)).crm
+            known = await (crm.find_contact(email=noted) if field == "email" else crm.find_contact(phone=noted))
+        return noted if known else None
 
     @activity.defn(name="channel_message")
     async def channel_message(self, inp: ChannelMessageInput) -> None:

@@ -125,6 +125,38 @@ async def test_send_notification_renders_template(acts, tenant, run_row) -> None
     assert msg.to_addr == "dana@example.com" and "Dana" in msg.body
 
 
+async def _notify_whoever_was_noted(acts, tenant, run_row, noted: dict[str, str], channel: str) -> list[SbMessage]:
+    step = NotifyStep(id="n", channel=channel, template="nurture")
+    await ENV.run(
+        acts.send_notification,
+        NotifyInput(tenant_id=tenant.id, run_id=run_row, step=step, trigger={"name": "Ann"}, blackboard=noted),
+    )
+    async with owner_session() as s:
+        return list((await s.execute(select(SbMessage))).scalars())
+
+
+@pytest.mark.parametrize(
+    ("channel", "noted"),
+    [("email", {"contact_email": "ann@example.com"}), ("sms", {"contact_phone": "+15550199"})],
+)
+async def test_a_message_can_go_to_the_contact_an_agent_looked_up(
+    acts, tenant, run_row, invoice, channel, noted
+) -> None:
+    [msg] = await _notify_whoever_was_noted(acts, tenant, run_row, noted, channel)
+    assert msg.to_addr in noted.values()
+
+
+@pytest.mark.parametrize(
+    ("channel", "noted"),
+    [("email", {"contact_email": "stranger@example.net"}), ("sms", {"contact_phone": "+15550666"})],
+)
+async def test_a_message_never_goes_to_an_address_only_the_model_knows(
+    acts, tenant, run_row, invoice, channel, noted
+) -> None:
+    """What a customer writes could talk an agent into noting down somebody else's address."""
+    assert await _notify_whoever_was_noted(acts, tenant, run_row, noted, channel) == []
+
+
 async def test_record_outcome_uses_minutes_saved(acts, tenant, run_row) -> None:
     await ENV.run(
         acts.record_outcome,

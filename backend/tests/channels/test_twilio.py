@@ -6,11 +6,13 @@ from pydantic import SecretStr
 from sqlalchemy import select
 from twilio.request_validator import RequestValidator
 
+from oryn.api.routes import channels
 from oryn.channels import twiml
 from oryn.connectors.registry import build_connector_set
 from oryn.core.config import Settings, get_settings
 from oryn.core.db import owner_session, tenant_session
 from oryn.models import SbMessage
+from oryn.services.conversations import ConversationUnavailable
 from tests.orchestration.wf_helpers import worker
 
 SMS = {"From": "+15550123", "To": "+15550000", "Body": "hello there", "MessageSid": "SM123"}
@@ -169,3 +171,21 @@ async def test_production_accepts_a_signed_twilio_request(api, tenant, in_produc
 async def test_a_nonsense_turn_starts_from_the_beginning(api, tenant, turn) -> None:
     r = await api.post(f"/api/webhooks/{tenant.slug}/twilio/voice?turn={turn}", data={"CallSid": "CA1"})
     assert r.status_code == 200 and "?turn=1" in r.text
+
+
+@pytest.mark.parametrize(
+    ("path", "form", "ends"),
+    [
+        ("sms", SMS, "</Message>"),
+        ("voice", {"CallSid": "CA1", "From": "+15550123", "SpeechResult": "hello"}, "<Hangup"),
+    ],
+)
+async def test_no_answer_is_said_in_words(api, tenant, monkeypatch, path, form, ends) -> None:
+    """It used to be a server error: silence for a text, Twilio's own error message for a call."""
+
+    async def nobody(*_: object, **__: object) -> None:
+        raise ConversationUnavailable()
+
+    monkeypatch.setattr(channels, "send_message", nobody)
+    r = await api.post(f"/api/webhooks/{tenant.slug}/twilio/{path}", data=form)
+    assert r.status_code == 200 and "try again in a minute" in r.text and ends in r.text

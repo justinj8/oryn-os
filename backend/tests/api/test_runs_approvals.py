@@ -1,5 +1,6 @@
 import uuid
 
+import pytest
 from sqlalchemy import select
 
 from oryn.core.db import owner_session
@@ -167,3 +168,15 @@ async def test_cancelling_a_run_whose_workflow_is_gone_ends_it(api, tenant, temp
         assert (await s.get(Approval, approval.id)).status == "cancelled"
     again = await api.post(f"/api/runs/{approval.run_id}/cancel", headers=auth_headers(op, tenant))
     assert again.status_code == 409
+
+
+@pytest.mark.parametrize(("ended", "expected"), [(False, 202), (True, 409)])
+async def test_a_chat_handed_to_a_person_can_be_cancelled_until_it_ends(
+    api, tenant, temporal_env, run_row, ended, expected
+) -> None:
+    async with owner_session() as s:
+        run = await s.get(Run, run_row)
+        run.kind, run.status, run.ended_at = "conversation", RunStatus.escalated, run.started_at if ended else None
+    op = await make_member(tenant, Role.operator)
+    r = await api.post(f"/api/runs/{run_row}/cancel", headers=auth_headers(op, tenant))
+    assert r.status_code == expected, r.text
