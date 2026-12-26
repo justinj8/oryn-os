@@ -1,0 +1,97 @@
+"""Puts an audit entry into words, so the log reads as a list of what people did."""
+
+from collections.abc import Callable
+from typing import Any
+
+Facts = dict[str, Any]
+
+# What to call something whose name is gone.
+_THINGS = {
+    "agent": "an agent",
+    "agent_test": "a test",
+    "api_key": "an API key",
+    "approval": "a request",
+    "connector": "a connection",
+    "member": "someone",
+    "schedule": "a schedule",
+    "workflow": "a workflow",
+}
+_FIELDS = {
+    "system_prompt": "instructions",
+    "tool_globs": "tools",
+    "min_role": "minimum role",
+    "monthly_budget": "budget",
+}
+
+
+def _role(facts: Facts) -> str:
+    role = str(facts.get("role", "member"))
+    return f"{'an' if role[0] in 'aeiou' else 'a'} {role}"
+
+
+def _changed(name: str, after: Facts) -> str:
+    fields = [_FIELDS.get(f, f.replace("_", " ")) for f in after]
+    if not fields:
+        return f"changed {name}"
+    listed = fields[0] if len(fields) == 1 else f"{', '.join(fields[:-1])} and {fields[-1]}"
+    return f"changed {name}'s {listed}"
+
+
+def _said(facts: Facts) -> str:
+    return f", saying “{facts['comment']}”" if facts.get("comment") else ""
+
+
+_WORDS: dict[str, Callable[[str, Facts, Facts], str]] = {
+    "agent.created": lambda n, b, a: f"created the agent {n}",
+    "agent.updated": lambda n, b, a: _changed(n, a),
+    "agent.deleted": lambda n, b, a: f"deleted the agent {n}",
+    "agent.restored": lambda n, b, a: f"put {n} back to version {a.get('version')}",
+    "agent.practiced": lambda n, b, a: f"asked {n} to practice: “{a.get('goal')}”",
+    "agent.taught": lambda n, b, a: f"taught {n}: “{a.get('lesson')}”",
+    "agent.lesson_changed": lambda n, b, a: f"reworded something {n} was taught: “{a.get('lesson')}”",
+    "agent.lesson_removed": lambda n, b, a: f"removed something {n} was taught: “{b.get('lesson')}”",
+    "agent_test.created": lambda n, b, a: f"added the test {n}",
+    "agent_test.updated": lambda n, b, a: f"changed the test {n}",
+    "agent_test.deleted": lambda n, b, a: f"deleted the test {n}",
+    "agent_test.ran": lambda n, b, a: f"ran {n}'s tests ({a.get('tests')})",
+    "api_key.created": lambda n, b, a: f"created the API key {n}",
+    "api_key.revoked": lambda n, b, a: f"revoked the API key {n}",
+    "approval.approved": lambda n, b, a: f"approved “{n}”{_said(a)}",
+    "approval.rejected": lambda n, b, a: f"turned down “{n}”{_said(a)}",
+    "calendar.blocked": lambda n, b, a: f"blocked out time: {a.get('title')}",
+    "calendar.unblocked": lambda n, b, a: f"freed up time: {b.get('title')}",
+    "connector.updated": lambda n, b, a: f"changed the settings of {n}",
+    "invite.created": lambda n, b, a: f"invited {a.get('email')} as {_role(a)}",
+    "invite.revoked": lambda n, b, a: f"withdrew the invite for {b.get('email')}",
+    "mcp.tool_used": lambda n, b, a: f"used the tool {a.get('tool')}",
+    "mcp.action_requested": lambda n, b, a: f"asked to use the tool {a.get('tool')}",
+    "member.created": lambda n, b, a: f"added {n} as {_role(a)}",
+    "member.joined": lambda n, b, a: f"joined as {_role(a)}",
+    "member.removed": lambda n, b, a: f"removed {n}",
+    "member.role_changed": lambda n, b, a: f"changed {n} from {b.get('role')} to {a.get('role')}",
+    "memory.deleted": lambda n, b, a: f"deleted a memory: “{b['content']}”" if b.get("content") else "deleted a memory",
+    "password.changed": lambda n, b, a: "changed their password",
+    "run.cancel_requested": lambda n, b, a: f"cancelled the run {n}",
+    "run.rerun": lambda n, b, a: f"ran {n} again",
+    "schedule.created": lambda n, b, a: f"created the schedule {n}",
+    "schedule.updated": lambda n, b, a: _changed(n, a),
+    "schedule.deleted": lambda n, b, a: f"deleted the schedule {n}",
+    "schedule.run_now": lambda n, b, a: f"ran {n} straight away",
+    "schedule.skipped": lambda n, b, a: f"skipped one run of {n}",
+    "schedule.unskipped": lambda n, b, a: f"put back a skipped run of {n}",
+    "workflow.created": lambda n, b, a: f"created the workflow {n}",
+    "workflow.versioned": lambda n, b, a: f"saved version {a.get('version')} of {n}",
+    "workflow.rolled_back": lambda n, b, a: f"put {n} back to version {a.get('restored')}",
+    "workflow.toggled": lambda n, b, a: f"turned {'on' if a.get('enabled') else 'off'} {n}",
+}
+
+
+def describe(action: str, name: str | None, before: Facts | None, after: Facts | None) -> str:
+    """Completes "<somebody> …". ``name`` is what the thing is called now, if it still exists."""
+    before, after = before or {}, after or {}
+    name = name or before.get("name") or after.get("name")
+    thing = action.partition(".")[0]
+    if words := _WORDS.get(action):
+        return words(name or _THINGS.get(thing, "it"), before, after)
+    plain = action.replace(".", " ").replace("_", " ")
+    return f"{plain}: {name}" if name else plain

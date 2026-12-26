@@ -54,9 +54,11 @@ export default function AgentNew() {
   const [notes, setNotes] = useState<string[]>([]);
   const [form, setForm] = useState<AgentFields | null>(null);
   const [note, setNote] = useState("");
-  const pick = (f: AgentFields, why: string, assumed: string[] = []) => {
+  const [copiedFrom, setCopiedFrom] = useState<string | null>(null);
+  const pick = (f: AgentFields, why: string, assumed: string[] = [], original: string | null = null) => {
     setForm(f);
     setNote(why);
+    setCopiedFrom(original); // a copy starts with what the original was taught
     setNotes(assumed);
   };
   const draft = useMutation({
@@ -79,6 +81,7 @@ export default function AgentNew() {
         allowed_tools: f.allowed_tools,
         system_prompt: f.system_prompt,
         note,
+        copied_from: copiedFrom,
       }),
     onSuccess: (a) => {
       toast(`${a.name} is ready. Try it before you put it to work.`);
@@ -171,7 +174,7 @@ export default function AgentNew() {
                 value=""
                 onChange={(e) => {
                   const a = agents.data?.find((x) => x.id === e.target.value);
-                  if (a) pick({ ...fieldsOf(a), name: `${a.name} (copy)`, key: keyFrom(`${a.name} copy`, taken), enabled: true }, `Copied from ${a.name}`);
+                  if (a) pick({ ...fieldsOf(a), name: `${a.name} (copy)`, key: keyFrom(`${a.name} copy`, taken), enabled: true }, `Copied from ${a.name}`, [], a.id);
                 }}
               >
                 <option value="">Choose an agent to start from…</option>

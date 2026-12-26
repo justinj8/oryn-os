@@ -18,7 +18,7 @@ from oryn.connectors.sandbox.database import SandboxDatabase
 from oryn.connectors.sandbox.docs import SandboxDocs
 from oryn.connectors.sandbox.messaging import SandboxMessaging
 from oryn.core.config import Settings
-from oryn.models import Connector, ConnectorKind, Tenant
+from oryn.models import DEFAULT_TIMEZONE, Connector, ConnectorKind, Tenant
 
 
 @dataclass
@@ -44,7 +44,7 @@ async def build_connector_set(
     rows = (await session.execute(select(Connector))).scalars().all()
     by_kind = {c.kind: c for c in rows}
     tenant = await session.get(Tenant, tenant_id)
-    tz = (tenant.settings or {}).get("timezone", "America/New_York") if tenant else "America/New_York"
+    tz = tenant.timezone if tenant else DEFAULT_TIMEZONE
 
     def faults(kind: ConnectorKind) -> FaultInjector:
         cfg = by_kind[kind].settings if kind in by_kind else {}

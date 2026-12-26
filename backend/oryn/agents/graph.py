@@ -11,12 +11,16 @@ durably (minutes or days, surviving restarts), then executes the action in a sep
 idempotent activity and resumes this same thread with the outcome.
 """
 
+import hashlib
 import json
+import re
 from decimal import Decimal
+from itertools import takewhile
 from typing import TYPE_CHECKING, Any
 
 from langgraph.graph import END, START, StateGraph
 
+from oryn.agents import model_call
 from oryn.agents.practice import simulated_result, would_ask
 from oryn.agents.state import (
     BudgetUsage,
@@ -29,8 +33,8 @@ from oryn.agents.state import (
 )
 from oryn.connectors.errors import ErrorClass, classify_error
 from oryn.core.tenancy import Role
-from oryn.llm.pricing import cost_usd
-from oryn.llm.types import ChatMessage, ReplayContext, ToolCall
+from oryn.llm.pricing import cost_usd, price_note
+from oryn.llm.types import ChatMessage, LLMResult, ReplayContext, ToolCall
 from oryn.models import Agent, MemoryScope, OutcomeType, SpanKind
 from oryn.policies.approval import ProposedAction, evaluate_approval
 from oryn.tools.registry import ToolArgsError, ToolContext
@@ -44,6 +48,10 @@ MAX_QUESTIONS_PER_STEP = 3
 # agent is told to change course; at STUCK the step ends so the workflow's failure policy takes over.
 REPEAT_WARN_AT = 3
 REPEAT_STUCK_AT = 5
+# These reach a customer the moment they run, even if the step around them is rolled back and runs again.
+SENDS = {"messaging.send_email", "messaging.send_sms"}
+# What an agent may write memories about (never an agent, or the whole workspace).
+CUSTOMER_SCOPES = {MemoryScope.contact, MemoryScope.account}
 
 
 def _tool_msg(call: ToolCall, payload: dict[str, Any]) -> ChatMessage:
@@ -52,6 +60,42 @@ def _tool_msg(call: ToolCall, payload: dict[str, Any]) -> ChatMessage:
 
 def _signature(call: ToolCall) -> str:
     return call.name + json.dumps(call.arguments, sort_keys=True, default=str)
+
+
+def _times_called(turn: list[ToolCall], call: ToolCall, actions: set[str]) -> int:
+    """How often this exact call was made in the turn. For a lookup, count from the last action: booking,
+    or losing, a slot changes what looking for slots returns."""
+    sig, n = _signature(call), 0
+    for c in turn:
+        if _signature(c) == sig:
+            n += 1
+        elif c.name in actions and call.name not in actions:
+            n = 0
+    return n
+
+
+def step_without_attempt(step_key: str) -> str:
+    """The step itself: a failure policy's fresh attempts at 'remind' are 'remind#2', 'remind#3', …"""
+    return re.sub(r"#\d+", "", step_key)
+
+
+def _recipient(call: ToolCall) -> str:
+    to = str(call.arguments.get("to") or "")
+    return re.sub(r"\D", "", to) if call.name == "messaging.send_sms" else to.strip().lower()
+
+
+def _send_key(scope: StepScope, call: ToolCall, messages: list[ChatMessage]) -> str:
+    """What makes a delivery the same delivery: the step, the channel, who it's for, and how many messages
+    the step has already sent them there. The model's call id is new every time a step runs again, so a key
+    made from it would send everything twice."""
+    before = [
+        *(cr for thread in scope.earlier_attempts for cr in _calls_with_results(thread)),
+        *takewhile(lambda cr: cr[0].id != call.id, _calls_with_results(messages)),
+    ]
+    to = _recipient(call)
+    n = sum(1 for c, r in before if c.name == call.name and r and "message" in r and _recipient(c) == to)
+    who = hashlib.sha256(to.encode()).hexdigest()[:16]
+    return f"{scope.inp.run_id}:{step_without_attempt(scope.inp.step_key)}:{call.name}:{who}:{n}"
 
 
 def _normalize(question: str) -> str:
@@ -79,6 +123,7 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
     inp = scope.inp
     specs = deps.registry.specs_for(agent.allowed_tools)
     allowed = {s.name for s in specs}
+    actions = {s.name for s in specs if s.side_effect}
 
     mult = scope.budget_multiplier
     caps = (MAX_AGENT_ITERATIONS * mult, scope.max_tokens * mult, scope.max_cost * mult)
@@ -114,59 +159,91 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
             "summary": f"Paused: per-step budget reached ({usage.describe()}).",
         }
 
-    async def think(state: GraphState) -> GraphState:
-        deps.heartbeat()
-        if paused := over_budget(state):
-            return paused
-        res = None
-        context = ReplayContext(
-            agent_role=agent.role.value,  # offline behaviour follows what the agent is built on
-            step_key=inp.step_key,
-            trigger=inp.trigger,
-            blackboard={**inp.blackboard, **state["blackboard_updates"]},
-        )
-        # The step's model first, then the agent's fallbacks: a provider outage, a missing key or a
+    async def ask_model(messages: list[ChatMessage], context: ReplayContext) -> tuple[LLMResult, Decimal]:
+        # The step's model first, then the agent's fallbacks: a provider outage, a missing key, a slow or a
         # retired model moves the step to the next model instead of failing it.
         for i, model in enumerate(scope.models):
+            last = i + 1 == len(scope.models)
             span = await deps.spans.start(
-                SpanKind.llm_call, model, {"messages": len(state["messages"])}, scope.agent_span, scope.agent_id
+                SpanKind.llm_call, model, {"messages": len(messages)}, scope.agent_span, scope.agent_id
             )
             try:
-                res = await deps.llm.complete(
-                    model=model, system=scope.system, messages=state["messages"], tools=specs, context=context
+                call = deps.llm.complete(
+                    model=model,
+                    system=scope.system,
+                    messages=messages,
+                    tools=specs,
+                    max_tokens=model_call.max_output(model),
+                    context=context,
                 )
-                break
+                res = await model_call.within_time(call, model, last, deps.heartbeat)
             except Exception as e:
                 await deps.spans.end(span, {"error": str(e)}, status="error")
-                if i + 1 == len(scope.models):
+                if last:
                     raise
-                note = await deps.spans.start(
+                switch = await deps.spans.start(
                     SpanKind.decision,
                     f"model fallback: {model} → {scope.models[i + 1]}",
                     {"error": str(e)},
                     scope.agent_span,
                     scope.agent_id,
                 )
-                await deps.spans.end(note, {"next": scope.models[i + 1]})
-        assert res is not None
-        cost = cost_usd(res.model, res.usage)
-        await deps.spans.end(
-            span,
-            {"text": res.text, "tool_calls": [c.model_dump() for c in res.tool_calls], "stop_reason": res.stop_reason},
-            usage=res.usage,
-            cost=cost,
-            simulated=res.simulated,
+                await deps.spans.end(switch, {"next": scope.models[i + 1]})
+                continue
+            cost = cost_usd(res.model, res.usage)
+            note = price_note(res.model)
+            await deps.spans.end(
+                span,
+                {
+                    "text": res.text,
+                    "tool_calls": [c.model_dump() for c in res.tool_calls],
+                    "stop_reason": res.stop_reason,
+                    **({"cost_note": note} if note else {}),
+                },
+                usage=res.usage,
+                cost=cost,
+                simulated=res.simulated,
+            )
+            return res, cost
+        raise AssertionError("an agent always has a model")
+
+    async def think(state: GraphState) -> GraphState:
+        deps.heartbeat()
+        if paused := over_budget(state):
+            return paused
+        context = ReplayContext(
+            agent_role=agent.role.value,  # offline behaviour follows what the agent is built on
+            step_key=inp.step_key,
+            trigger=inp.trigger,
+            blackboard={**inp.blackboard, **state["blackboard_updates"]},
         )
+        res, cost = await ask_model(state["messages"], context)
+        usage, asked = res.usage, 1
+        if model_call.cut_off(res):
+            first = res
+            res, more = await ask_model([*state["messages"], *model_call.after_cut_off(first)], context)
+            usage, cost, asked = usage + res.usage, cost + more, 2
+            res = model_call.joined(first, res)
         update: GraphState = {
+            "iterations": state["iterations"] + asked,
+            "usage": state["usage"] + usage,
+            "cost": state["cost"] + cost,
+        }
+        if model_call.cut_off(res):  # still unfinished: a person takes over rather than sending half an answer
+            note = ChatMessage(role="assistant", content="(This answer was too long to finish, so it wasn't used.)")
+            return update | {
+                "messages": [*state["messages"], note],
+                "queued_calls": [],
+                "status": "escalated",
+                "summary": "The answer was too long to finish, so nothing was sent.",
+            }
+        update |= {
             "messages": [
                 *state["messages"],
                 ChatMessage(
                     role="assistant", content=res.text, tool_calls=res.tool_calls, raw=res.raw, model=res.model
                 ),
             ],
-            "iterations": state["iterations"] + 1,
-            "usage": state["usage"] + res.usage,
-            "cost": state["cost"] + cost,
             "queued_calls": res.tool_calls,
         }
         if res.stop_reason == "refusal":
@@ -181,12 +258,14 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
         executed = list(state["executed"])
         out: GraphState = {}
         calls = list(state["queued_calls"])
-        turn_sigs = [_signature(c) for c, _ in _calls_with_results(_turn(messages))]
-        for i, call in enumerate(calls):
+        turn_calls = [c for c, _ in _calls_with_results(_turn(messages))]
+        ended_by = ""
+        for call in calls:
             deps.heartbeat()
             if out.get("status"):  # an earlier call ended the step; answer the rest so history stays valid
-                messages.append(_tool_msg(call, {"skipped": True}))
+                messages.append(_tool_msg(call, {"skipped": True, "reason": f"Not done: {ended_by} came first."}))
                 continue
+            ended_by = call.name  # if it does end the step
             name, args = call.name, call.arguments
             if name not in allowed:
                 messages.append(
@@ -195,20 +274,23 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
                     )
                 )
                 continue
+            if error := _bad_arguments(call):
+                messages.append(_tool_msg(call, {"error": error, "class": "non_retryable"}))
+                continue
             if name == "control.update_blackboard":
                 bb.update(args.get("facts") or {})
                 messages.append(_tool_msg(call, {"ok": True}))
             elif name == "control.remember" and inp.practice:
                 messages.append(_tool_msg(call, {"ok": True, "practice": True, "note": "Practice run: not saved."}))
             elif name == "control.remember":
-                await deps.memory.remember(
-                    deps.session,
-                    inp.tenant_id,
-                    MemoryScope(args.get("scope", "contact")),
-                    str(args.get("subject_key")),
-                    str(args.get("fact")),
-                    inp.run_id,
-                )
+                # The run decides whose record this goes on. Agents read customers' messages, so a model must
+                # not be able to write on another customer's record, or its own or the workspace's memory.
+                about = next((k for k in inp.subject_keys if k[0] in CUSTOMER_SCOPES), None)
+                if about is None:
+                    error = "Not saved: there's no customer on this run to remember it about."
+                    messages.append(_tool_msg(call, {"error": error, "class": "non_retryable"}))
+                    continue
+                await deps.memory.remember(deps.session, inp.tenant_id, *about, args["fact"], inp.run_id)
                 messages.append(_tool_msg(call, {"ok": True}))
             elif name == "control.finish":
                 out |= {
@@ -244,7 +326,7 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
                     continue  # the answer becomes its tool_result when it comes back
                 messages.append(_tool_msg(call, asked))
             else:
-                repeats = turn_sigs.count(_signature(call))
+                repeats = _times_called(turn_calls, call, actions)
                 if repeats >= REPEAT_WARN_AT:
                     span = await deps.spans.start(
                         SpanKind.decision, f"repeat detected: {name}", call.arguments, scope.agent_span, scope.agent_id
@@ -255,7 +337,8 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
                             "status": "escalated",
                             "summary": f"Stuck: called {name} {repeats} times with the same arguments.",
                         }
-                        messages.append(_tool_msg(call, {"skipped": True}))
+                        reason = "Not done: the same call was made too many times."
+                        messages.append(_tool_msg(call, {"skipped": True, "reason": reason}))
                         continue
                     messages.append(
                         _tool_msg(
@@ -269,7 +352,7 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
                         )
                     )
                     continue
-                result = await _business_tool(call, i)
+                result = await _business_tool(call, messages)
                 if isinstance(result, PendingAction):
                     out |= {"status": "pending_action", "pending": result, "summary": f"Waiting for approval: {name}"}
                     continue  # its tool_result is appended when the decision comes back
@@ -278,6 +361,18 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
                     executed.append(executed_action)
                 messages.append(_tool_msg(call, payload))
         return out | {"messages": messages, "blackboard_updates": bb, "executed": executed, "queued_calls": []}
+
+    def _bad_arguments(call: ToolCall) -> str | None:
+        """What's wrong with a call before anything acts on it, in words the model can fix it from.
+        Business tools check their own; a question is only trimmed, since asking matters more than its shape."""
+        if "_unparsed" in call.arguments:
+            return f"The arguments for {call.name} weren't complete, valid JSON. Make the call again."
+        if deps.registry.get(call.name).spec.is_control and call.name != "control.ask_human":
+            try:
+                deps.registry.validate_args(call.name, call.arguments)
+            except ToolArgsError as e:
+                return str(e)
+        return None
 
     async def _ask_human(call: ToolCall, messages: list[ChatMessage]) -> PendingAction | dict[str, Any]:
         question = str(call.arguments.get("question") or "").strip()
@@ -349,7 +444,7 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
         await deps.spans.end(span, result)
         return result
 
-    async def _business_tool(call: ToolCall, index: int):
+    async def _business_tool(call: ToolCall, messages: list[ChatMessage]):
         spec = deps.registry.get(call.name).spec
         key = f"{inp.run_id}:{inp.step_key}:{call.id}"
         try:
@@ -385,7 +480,7 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
             agent_id=scope.agent_id,
             session=deps.session,
             connectors=deps.connectors,
-            idempotency_key=key,
+            idempotency_key=_send_key(scope, call, messages) if call.name in SENDS else key,
         )
         try:
             async with deps.session.begin_nested():  # a failed tool must not poison the step's transaction

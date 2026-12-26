@@ -22,6 +22,7 @@ async def record_audit(
         AuditLog(
             tenant_id=ctx.tenant_id,
             actor_user_id=ctx.user_id,
+            actor_api_key_id=ctx.api_key_id,
             action=action,
             target_type=target_type,
             target_id=target_id,

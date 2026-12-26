@@ -1,7 +1,7 @@
 """Inputs, outputs and graph state for one agent step. All Temporal-serializable (pydantic)."""
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Literal, TypedDict
 
@@ -164,3 +164,5 @@ class StepScope:
     budget_multiplier: int = 1  # 1 + the budget extensions a person granted
     # Who it can hand off to (key -> name), or None to not check.
     teammates: dict[str, str] | None = None
+    # The conversations of earlier attempts at this step (a failure policy starts a fresh one each time).
+    earlier_attempts: list[list[ChatMessage]] = field(default_factory=list)

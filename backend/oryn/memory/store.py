@@ -46,7 +46,10 @@ class MemoryStore:
         if not subjects:
             return []
         qv = self.embedder.embed([query])[0]
-        cond = or_(*(and_(Memory.scope == sc, Memory.subject_key == key) for sc, key in subjects))
+        cond = and_(
+            Memory.kind == "fact",  # lessons are always in the instructions (memory/lessons.py)
+            or_(*(and_(Memory.scope == sc, Memory.subject_key == key) for sc, key in subjects)),
+        )
         rows = await session.execute(select(Memory).where(cond).order_by(Memory.embedding.cosine_distance(qv)).limit(k))
         return list(rows.scalars())
 

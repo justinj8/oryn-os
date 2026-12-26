@@ -172,6 +172,15 @@ async def test_repeated_identical_call_is_not_executed(world, session_for) -> No
     assert any("repeat" in s["name"] for s in sink.spans.values())
 
 
+async def test_looking_again_after_an_action_is_not_a_repeat(world, session_for) -> None:
+    t, run_id = world
+    note = [("crm.upsert_contact", {"name": "Dana", "email": "dana@example.com", "company": f"C{i}"}) for i in range(3)]
+    llm = ScriptLLM([FIND, note[0], FIND, note[1], FIND, note[2], FINISH])
+    out = await _run(session_for, t, _inp(t, run_id), llm)
+    assert out.status == "finished"
+    assert not any("same arguments" in m.content for m in llm.seen[-1])
+
+
 async def test_an_agent_that_keeps_repeating_is_stuck(world, session_for) -> None:
     t, run_id = world
     out = await _run(session_for, t, _inp(t, run_id), ScriptLLM([FIND]))
