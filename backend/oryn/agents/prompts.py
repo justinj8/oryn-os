@@ -18,7 +18,9 @@ Some actions require human approval; a reviewer may approve a changed version (u
 If an action is declined, continue without it."""
 
 
-def system_prompt(agent: Agent, tenant_name: str, teammates: list[Agent] | None = None) -> str:
+def system_prompt(
+    agent: Agent, tenant_name: str, teammates: list[Agent] | None = None, lessons: list[Memory] | None = None
+) -> str:
     parts = [BASE_SYSTEM.format(name=agent.name, role=agent.role.value, tenant=tenant_name)]
     if agent.description:
         parts.append(f"Your job: {agent.description}")
@@ -27,6 +29,11 @@ def system_prompt(agent: Agent, tenant_name: str, teammates: list[Agent] | None 
         parts.append("Your teammates (hand off with control.handoff using their key):\n" + "\n".join(lines))
     if agent.system_prompt:
         parts.append(agent.system_prompt)
+    if lessons:
+        parts.append(
+            "What people on the team have taught you. Always follow these; if two disagree, the first (newest) wins:\n"
+            + "\n".join(f"- {m.content}" for m in lessons)
+        )
     return "\n\n".join(parts).strip()
 
 

@@ -23,6 +23,7 @@ from oryn.agents.state import (
 from oryn.connectors.registry import ConnectorSet
 from oryn.core.config import Settings
 from oryn.llm.types import ChatMessage, LLMProvider, Usage
+from oryn.memory.lessons import load_lessons
 from oryn.memory.store import MemoryStore
 from oryn.models import Agent, AgentThread, Autonomy, MemoryScope, SpanKind, Tenant
 from oryn.observability.sink import SpanSink
@@ -184,11 +185,12 @@ async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
         agent.id,
     )
     team = await _teammates(s, agent)
+    lessons = await load_lessons(s, agent.key)  # read every turn, so a new one counts from the next turn on
     scope = StepScope(
         inp=inp,
         agent_id=agent.id,
         models=_models(inp.model or agent.model or deps.settings.default_model, agent.fallback_models or []),
-        system=system_prompt(agent, tenant_name or "the business", team),
+        system=system_prompt(agent, tenant_name or "the business", team, lessons),
         teammates={t.key: t.name for t in team},
         max_tokens=agent.max_tokens_per_run,
         max_cost=Decimal(agent.max_cost_usd_per_run),
