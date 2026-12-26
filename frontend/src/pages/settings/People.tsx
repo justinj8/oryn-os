@@ -77,9 +77,9 @@ function Invites() {
           e.preventDefault();
           create.mutate();
         }}
-        className="mt-2 flex flex-wrap gap-2 text-sm"
+        className="mt-2 flex flex-wrap items-center gap-2 text-sm"
       >
-        <input required type="email" placeholder="Email" aria-label="Email to invite" value={email} onChange={(e) => setEmail(e.target.value)} className="field min-w-0 flex-1" />
+        <input required type="email" placeholder="Email" aria-label="Email to invite" value={email} onChange={(e) => setEmail(e.target.value)} className="field min-w-0 flex-1 basis-full sm:basis-0" />
         <select aria-label="Role for the invite" value={role} onChange={(e) => setRole(e.target.value as Role)} className="field capitalize">
           {ROLES.filter((r) => can(r.value)).map((r) => (
             <option key={r.value}>{r.value}</option>

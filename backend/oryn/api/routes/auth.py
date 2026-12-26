@@ -88,7 +88,9 @@ async def check_password(request: Request, response: Response, email: str, passw
     # In a thread: hashing takes long enough to hold up every other request.
     right = await asyncio.to_thread(verify_password, password, user.password_hash if user else _NOBODY)
     if not user or not right:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "That email and password don't match. Check them and try again.")
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED, "That email and password don't match. Check them and try again."
+        )
     await throttle.succeeded(counted)
     if not device:
         remember_browser(request, response, email)

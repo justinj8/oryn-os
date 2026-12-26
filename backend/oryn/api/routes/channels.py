@@ -29,7 +29,8 @@ def _xml(body: str) -> Response:
 
 
 async def twilio_form(request: Request) -> dict[str, str]:
-    """Parses the form and enforces Twilio's request signature when an auth token is configured."""
+    """Parses the form and enforces Twilio's request signature. Only outside production may it be missing, so the
+    phone simulator works with no setup."""
     form = {k: str(v) for k, v in (await request.form()).items()}
     settings = get_settings()
     if settings.twilio_auth_token:
@@ -39,6 +40,11 @@ async def twilio_form(request: Request) -> dict[str, str]:
         sig = request.headers.get("X-Twilio-Signature", "")
         if not RequestValidator(settings.twilio_auth_token.get_secret_value()).validate(url, form, sig):
             raise HTTPException(status.HTTP_403_FORBIDDEN, "invalid Twilio signature")
+    elif settings.env == "prod":
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "There's no way to check this came from Twilio. Set TWILIO_AUTH_TOKEN to take calls and texts.",
+        )
     else:
         log.debug("twilio.signature_check_skipped", reason="no auth token configured (sandbox mode)")
     return form
@@ -73,7 +79,8 @@ async def twilio_voice(
 ) -> Response:
     tenant = await tenant_by_slug(tenant_slug)
     # Each turn's Gather posts back to ?turn=N, so the same words said twice in one call are two turns.
-    turn = int(request.query_params.get("turn", "0") or 0)
+    said = request.query_params.get("turn", "")
+    turn = int(said) if said.isdecimal() and len(said) < 5 else 0
     base = f"{get_settings().public_base_url.rstrip('/')}{request.url.path}"
     action = f"{base}?turn={turn + 1}"
     call_sid, phone, speech = form.get("CallSid", ""), form.get("From", ""), form.get("SpeechResult", "").strip()

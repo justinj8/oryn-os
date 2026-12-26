@@ -84,11 +84,15 @@ services:
     profiles: [app]
     build: ../backend
     command: [api]
-    environment: *app-env
+    environment:
+      <<: *app-env
+      # The web container's nginx, on a private network, is who we believe about where a request came from.
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
     env_file:
       - path: ../.env
         required: false
-    ports: ["${ORYN_API_PORT:-8800}:8000"]
+    # This computer only: everyone else comes through the web container, which records their real address.
+    ports: ["${ORYN_API_BIND:-127.0.0.1}:${ORYN_API_PORT:-8800}:8000"]
     depends_on:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
