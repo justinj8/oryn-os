@@ -1,6 +1,5 @@
 """Runs one agent step: load the thread, run the graph, persist the thread, return the result."""
 
-import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
@@ -10,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oryn.agents.graph import MAX_AGENT_ITERATIONS, build_agent_graph, initial_state
+from oryn.agents.pairing import close_open_calls, customer_text, deliver_decision
 from oryn.agents.prompts import system_prompt, task_message
 from oryn.agents.state import (
     ActionOutcome,
@@ -123,6 +123,21 @@ def resume_payload(r: ActionOutcome) -> dict:
     return payload
 
 
+def _turn_base(thread: AgentThread, new_turn: bool, conversation: bool) -> tuple[int, int, Decimal]:
+    """The thread's totals (iterations, tokens, cost) when the current turn began: limits count from there.
+
+    A conversation turn starts with a message and includes everything a person was asked during it, however
+    long they took. A workflow step is one turn from start to finish, so it counts from zero."""
+    if new_turn or (conversation and thread.turn_base is None):
+        thread.turn_base = {
+            "iterations": thread.iterations,
+            "tokens": thread.input_tokens + thread.output_tokens,
+            "cost_usd": str(thread.cost_usd),
+        }
+    base = thread.turn_base or {}
+    return base.get("iterations", 0), base.get("tokens", 0), Decimal(base.get("cost_usd", "0"))
+
+
 async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
     s = deps.session
     agent = await _load_agent(s, inp)
@@ -156,13 +171,14 @@ async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
     else:
         messages = [ChatMessage.model_validate(m) for m in thread.messages]
         tenant_name = ""
+    new_turn = bool(inp.inbound_message)
     if inp.resume_with:
-        r = inp.resume_with
-        messages.append(
-            ChatMessage(role="tool", tool_call_id=r.tool_call_id, content=json.dumps(resume_payload(r), default=str))
-        )
+        messages, late = deliver_decision(messages, inp.resume_with, resume_payload(inp.resume_with))
+        new_turn = new_turn or late
     if inp.inbound_message:
-        messages.append(ChatMessage(role="user", content=inp.inbound_message))
+        # Whatever this thread is still waiting on a person for is answered as waiting first.
+        messages = [*close_open_calls(messages), ChatMessage(role="user", content=customer_text(inp.inbound_message))]
+    base_iterations, base_tokens, base_cost = _turn_base(thread, new_turn, inp.conversation_id is not None)
 
     agent_span = await deps.spans.start(
         SpanKind.agent,
@@ -181,10 +197,9 @@ async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
         max_tokens=agent.max_tokens_per_run,
         max_cost=Decimal(agent.max_cost_usd_per_run),
         agent_span=agent_span,
-        # A new conversation turn measures caps from the thread's running totals; a workflow step from zero.
-        base_iterations=thread.iterations if inp.inbound_message else 0,
-        base_tokens=(thread.input_tokens + thread.output_tokens) if inp.inbound_message else 0,
-        base_cost=Decimal(thread.cost_usd) if inp.inbound_message else Decimal(0),
+        base_iterations=base_iterations,
+        base_tokens=base_tokens,
+        base_cost=base_cost,
         budget_multiplier=1 + max(0, inp.budget_extensions),
     )
     graph = build_agent_graph(deps, agent, scope)

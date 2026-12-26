@@ -282,3 +282,31 @@ async def test_when_every_model_fails_the_step_fails(world, session_for) -> None
     await _set_sales(model="claude-opus-5-5", fallback_models=[])
     with pytest.raises(ConnectionError):
         await _run(session_for, t, _inp(t, run_id), ModelOutage("claude-opus-5-5"))
+
+
+# ---------------------------------------------------------------- limits per conversation turn
+
+
+def look(n: int) -> tuple[str, dict]:
+    return ("crm.find_contact", {"email": f"p{n}@x.co"})
+
+
+async def test_a_resume_counts_against_the_turn_that_asked(world, session_for) -> None:
+    """A turn that paused for a person has used some of its limit; earlier turns' use doesn't count."""
+    t, run_id = world
+    looks = [look(n) for n in range(20)]
+    llm = ScriptLLM([*looks[:5], FINISH, *looks[5:10], FINISH, *looks[10:14], ask("Tuesday?"), *looks[14:]])
+
+    async def turn(**kw):
+        return await _run(session_for, t, _inp(t, run_id, conversation_id=uuid.uuid4(), **kw), llm)
+
+    for _ in range(2):  # twelve steps in earlier turns, more than one turn may use
+        assert (await turn(inbound_message="hi")).status == "finished"
+    held = await turn(inbound_message="book me in")
+    out = await turn(
+        resume_with=ActionOutcome(
+            kind="question", approved=True, answer="Yes", tool_call_id=held.pending_action.tool_call_id
+        )
+    )
+    assert out.status == "over_budget" and out.budget.iterations == 8  # five before the pause, three after
+    assert len(llm.seen) == 6 + 6 + 8

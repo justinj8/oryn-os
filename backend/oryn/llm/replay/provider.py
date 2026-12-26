@@ -14,6 +14,7 @@ import random
 from pydantic import BaseModel
 
 from oryn.llm.pricing import estimate_tokens
+from oryn.llm.replay.decisions import as_if_on_time
 from oryn.llm.replay.scripts import ops, reporting, sales, scheduler, support
 from oryn.llm.replay.state import ReplayMove, ReplayState
 from oryn.llm.types import ChatMessage, LLMResult, ReplayContext, ToolCall, Usage
@@ -48,7 +49,8 @@ class ReplayProvider:
         context: ReplayContext | None = None,
     ) -> LLMResult:
         ctx = context or ReplayContext(agent_role="support", step_key="default")
-        state = ReplayState.build(ctx, messages, {t.name for t in tools}, self._rng(ctx, len(messages)))
+        thread = as_if_on_time(messages)
+        state = ReplayState.build(ctx, thread, {t.name for t in tools}, self._rng(ctx, len(messages)))
         script = SCRIPTS.get(ctx.agent_role, support.next_move)
         failing = state.repeated_failure()
         mv: ReplayMove = (
