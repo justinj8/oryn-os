@@ -20,6 +20,8 @@ from oryn.llm.types import ChatMessage, LLMResult, ReplayContext, ToolCall, Usag
 from oryn.tools.registry import ToolSpec, default_registry, from_wire, to_wire
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+# Running out of context cuts an answer short just as the output limit does.
+STOP_REASONS = {"model_context_window_exceeded": "max_tokens"}
 
 
 def _strict_schema(schema: dict[str, Any]) -> dict[str, Any]:
@@ -121,12 +123,13 @@ class AnthropicProvider:
             elif block.type == "tool_use":
                 args = block.input if isinstance(block.input, dict) else json.loads(str(block.input))
                 calls.append(ToolCall(id=block.id, name=from_wire(block.name), arguments=args))
+        stop = resp.stop_reason or "end_turn"
         return LLMResult(
             text="".join(text_parts),
             tool_calls=calls,
             usage=Usage(input_tokens=resp.usage.input_tokens, output_tokens=resp.usage.output_tokens),
             model=resp.model,
             simulated=False,
-            stop_reason=resp.stop_reason or "end_turn",
+            stop_reason=STOP_REASONS.get(stop, stop),
             raw=raw,
         )

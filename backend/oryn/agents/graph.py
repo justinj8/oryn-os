@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from langgraph.graph import END, START, StateGraph
 
+from oryn.agents import model_call
 from oryn.agents.practice import simulated_result, would_ask
 from oryn.agents.state import (
     BudgetUsage,
@@ -33,7 +34,7 @@ from oryn.agents.state import (
 from oryn.connectors.errors import ErrorClass, classify_error
 from oryn.core.tenancy import Role
 from oryn.llm.pricing import cost_usd
-from oryn.llm.types import ChatMessage, ReplayContext, ToolCall
+from oryn.llm.types import ChatMessage, LLMResult, ReplayContext, ToolCall
 from oryn.models import Agent, MemoryScope, OutcomeType, SpanKind
 from oryn.policies.approval import ProposedAction, evaluate_approval
 from oryn.tools.registry import ToolArgsError, ToolContext
@@ -156,31 +157,27 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
             "summary": f"Paused: per-step budget reached ({usage.describe()}).",
         }
 
-    async def think(state: GraphState) -> GraphState:
-        deps.heartbeat()
-        if paused := over_budget(state):
-            return paused
-        res = None
-        context = ReplayContext(
-            agent_role=agent.role.value,  # offline behaviour follows what the agent is built on
-            step_key=inp.step_key,
-            trigger=inp.trigger,
-            blackboard={**inp.blackboard, **state["blackboard_updates"]},
-        )
-        # The step's model first, then the agent's fallbacks: a provider outage, a missing key or a
+    async def ask_model(messages: list[ChatMessage], context: ReplayContext) -> tuple[LLMResult, Decimal]:
+        # The step's model first, then the agent's fallbacks: a provider outage, a missing key, a slow or a
         # retired model moves the step to the next model instead of failing it.
         for i, model in enumerate(scope.models):
+            last = i + 1 == len(scope.models)
             span = await deps.spans.start(
-                SpanKind.llm_call, model, {"messages": len(state["messages"])}, scope.agent_span, scope.agent_id
+                SpanKind.llm_call, model, {"messages": len(messages)}, scope.agent_span, scope.agent_id
             )
             try:
-                res = await deps.llm.complete(
-                    model=model, system=scope.system, messages=state["messages"], tools=specs, context=context
+                call = deps.llm.complete(
+                    model=model,
+                    system=scope.system,
+                    messages=messages,
+                    tools=specs,
+                    max_tokens=model_call.max_output(model),
+                    context=context,
                 )
-                break
+                res = await model_call.within_time(call, model, last, deps.heartbeat)
             except Exception as e:
                 await deps.spans.end(span, {"error": str(e)}, status="error")
-                if i + 1 == len(scope.models):
+                if last:
                     raise
                 note = await deps.spans.start(
                     SpanKind.decision,
@@ -190,25 +187,59 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
                     scope.agent_id,
                 )
                 await deps.spans.end(note, {"next": scope.models[i + 1]})
-        assert res is not None
-        cost = cost_usd(res.model, res.usage)
-        await deps.spans.end(
-            span,
-            {"text": res.text, "tool_calls": [c.model_dump() for c in res.tool_calls], "stop_reason": res.stop_reason},
-            usage=res.usage,
-            cost=cost,
-            simulated=res.simulated,
+                continue
+            cost = cost_usd(res.model, res.usage)
+            await deps.spans.end(
+                span,
+                {
+                    "text": res.text,
+                    "tool_calls": [c.model_dump() for c in res.tool_calls],
+                    "stop_reason": res.stop_reason,
+                },
+                usage=res.usage,
+                cost=cost,
+                simulated=res.simulated,
+            )
+            return res, cost
+        raise AssertionError("an agent always has a model")
+
+    async def think(state: GraphState) -> GraphState:
+        deps.heartbeat()
+        if paused := over_budget(state):
+            return paused
+        context = ReplayContext(
+            agent_role=agent.role.value,  # offline behaviour follows what the agent is built on
+            step_key=inp.step_key,
+            trigger=inp.trigger,
+            blackboard={**inp.blackboard, **state["blackboard_updates"]},
         )
+        res, cost = await ask_model(state["messages"], context)
+        usage, asked = res.usage, 1
+        if model_call.cut_off(res):
+            first = res
+            res, more = await ask_model([*state["messages"], *model_call.after_cut_off(first)], context)
+            usage, cost, asked = usage + res.usage, cost + more, 2
+            res = model_call.joined(first, res)
         update: GraphState = {
+            "iterations": state["iterations"] + asked,
+            "usage": state["usage"] + usage,
+            "cost": state["cost"] + cost,
+        }
+        if model_call.cut_off(res):  # still unfinished: a person takes over rather than sending half an answer
+            note = ChatMessage(role="assistant", content="(This answer was too long to finish, so it wasn't used.)")
+            return update | {
+                "messages": [*state["messages"], note],
+                "queued_calls": [],
+                "status": "escalated",
+                "summary": "The answer was too long to finish, so nothing was sent.",
+            }
+        update |= {
             "messages": [
                 *state["messages"],
                 ChatMessage(
                     role="assistant", content=res.text, tool_calls=res.tool_calls, raw=res.raw, model=res.model
                 ),
             ],
-            "iterations": state["iterations"] + 1,
-            "usage": state["usage"] + res.usage,
-            "cost": state["cost"] + cost,
             "queued_calls": res.tool_calls,
         }
         if res.stop_reason == "refusal":
