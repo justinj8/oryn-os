@@ -5,7 +5,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import Date, DateTime, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, Index, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from oryn.models.base import Base, TenantScoped
@@ -39,6 +39,8 @@ class SbCalendarEvent(Base, TenantScoped):
     ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(String(16), default="confirmed")
     kind: Mapped[str] = mapped_column(String(16), default="booking", server_default="booking")  # booking | block
+    # Overlaps from before the database refused them. New bookings never set this (see migration 0009).
+    overlap_ok: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 
 
 class SbMessage(Base, TenantScoped):
@@ -86,3 +88,6 @@ class SbActionLog(Base, TenantScoped):
     tool: Mapped[str] = mapped_column(String(64))
     idempotency_key: Mapped[str] = mapped_column(String(255))
     result: Mapped[dict[str, Any]] = mapped_column(default=dict)
+
+
+Index("ix_sb_messages_tenant_created", SbMessage.tenant_id, SbMessage.created_at.desc())

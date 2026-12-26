@@ -1,8 +1,20 @@
 import uuid
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import ARRAY, Boolean, ForeignKey, Integer, LargeBinary, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import (
+    ARRAY,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Integer,
+    LargeBinary,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from oryn.models.base import Base, TenantScoped, str_enum
@@ -44,6 +56,10 @@ class Agent(Base, TenantScoped):
     max_tokens_per_run: Mapped[int] = mapped_column(Integer, default=20000)
     max_cost_usd_per_run: Mapped[Decimal] = mapped_column(Numeric(10, 4), default=Decimal("0.50"))
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Paused is not disabled: work that reaches a paused agent waits for it instead of failing.
+    paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    paused_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    paused_reason: Mapped[str] = mapped_column(String(300), default="", server_default="")
 
 
 class AgentVersion(Base, TenantScoped):

@@ -82,6 +82,7 @@ class RequestKind(StrEnum):
     question = "question"  # an agent needs information only a person has
     failure = "failure"  # a step failed: retry, skip or stop
     budget = "budget"  # an agent or the run hit a spending cap: allow more or stop
+    customer = "customer"  # a customer in a chat is waiting for a person: reply, or hand the chat back
 
 
 class ApprovalStatus(StrEnum):

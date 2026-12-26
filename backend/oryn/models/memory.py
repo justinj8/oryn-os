@@ -1,7 +1,7 @@
 import uuid
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import Index, String, Text
+from sqlalchemy import ForeignKey, Index, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from oryn.models.base import Base, TenantScoped, str_enum
@@ -25,3 +25,6 @@ class Memory(Base, TenantScoped):
     content: Mapped[str] = mapped_column(Text)
     embedding: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_DIM))
     source_run_id: Mapped[uuid.UUID | None]
+    # fact: an agent noted it while working. lesson: a person taught it to an agent (scope agent, its key as subject).
+    kind: Mapped[str] = mapped_column(String(16), default="fact", server_default="fact")
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))

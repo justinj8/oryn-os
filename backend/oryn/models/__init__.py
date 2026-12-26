@@ -14,7 +14,7 @@ from oryn.models.enums import (
     SpanKind,
     agent_key_from,
 )
-from oryn.models.identity import ApiKey, AuditLog, Membership, Tenant, User
+from oryn.models.identity import ApiKey, AuditLog, Invite, Membership, Tenant, User
 from oryn.models.memory import EMBEDDING_DIM, Memory
 from oryn.models.sandbox import (
     SbActionLog,
@@ -60,6 +60,7 @@ __all__ = [
     "ConnectorKind",
     "Conversation",
     "Event",
+    "Invite",
     "Membership",
     "Memory",
     "MemoryScope",

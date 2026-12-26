@@ -10,6 +10,7 @@ A failure here means: guard the change with ``workflow.patched("<name>")`` and k
 Don't re-record a history to make it pass; add new ones for new behaviour (see ``record`` below).
 """
 
+import asyncio
 import gzip
 import json
 from pathlib import Path
@@ -31,7 +32,8 @@ def load(path: Path) -> WorkflowHistory:
 async def record(client, workflow_id: str, path: Path) -> None:
     """Save a workflow's history: ``record(await get_temporal_client(), "<workflow id>", Path(...))``."""
     history = json.loads((await client.get_workflow_handle(workflow_id).fetch_history()).to_json())
-    path.write_bytes(gzip.compress(json.dumps(history, separators=(",", ":")).encode(), 9, mtime=0))
+    packed = gzip.compress(json.dumps(history, separators=(",", ":")).encode(), 9, mtime=0)
+    await asyncio.to_thread(path.write_bytes, packed)
 
 
 def test_every_workflow_type_has_a_recorded_history():
