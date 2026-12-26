@@ -3,7 +3,7 @@ import uuid
 
 from oryn.llm.replay.intents import Intent, classify
 from oryn.llm.replay.provider import ReplayProvider
-from oryn.llm.types import ChatMessage, ReplayContext
+from oryn.llm.types import ChatMessage, ReplayContext, ToolCall
 from oryn.tools.registry import default_registry
 
 CID, DID = str(uuid.uuid4()), str(uuid.uuid4())
@@ -94,6 +94,75 @@ async def test_scheduler_books_and_confirms() -> None:
         "messaging.send_email",
         "control.finish",
     ]
+
+
+def _slots(*hours: int) -> dict:
+    return {
+        "slots": [{"starts_at": f"2026-11-17T{h}:00:00Z", "ends_at": f"2026-11-17T{h}:30:00Z"} for h in hours],
+    }
+
+
+async def _drive_calendar(step_key: str, first_user: str, taken: set[str], openings: list[dict]) -> list[ToolCall]:
+    """Run the scheduler against a calendar where some slots are lost to other customers."""
+    p, specs = ReplayProvider(seed=7), default_registry().all_specs()
+    msgs = [ChatMessage(role="user", content=first_user)]
+    ctx = ReplayContext(agent_role="scheduler", step_key=step_key, trigger=LEAD)
+    seen: list[ToolCall] = []
+    looks = iter(openings)
+    for _ in range(12):
+        call = (await p.complete(model="m", system="s", messages=msgs, tools=specs, context=ctx)).tool_calls[0]
+        seen.append(call)
+        if call.name in ("control.finish", "control.escalate_to_human"):
+            break
+        result = {"ok": True}
+        if call.name == "calendar.find_slots":
+            result = next(looks)
+        elif call.name == "calendar.book":
+            start = call.arguments["starts_at"]
+            result = {"error": "slot no longer available"} if start in taken else {"id": "b", "starts_at": start}
+        msgs += [
+            ChatMessage(role="assistant", tool_calls=[call]),
+            ChatMessage(role="tool", tool_call_id=call.id, content=json.dumps(result)),
+        ]
+    return seen
+
+
+async def test_scheduler_looks_again_when_the_slot_is_taken() -> None:
+    first = "2026-11-17T14:00:00Z"
+    seen = await _drive_calendar("book", "Book Dana.", {first}, [_slots(14, 15), _slots(15, 16)])
+    assert [c.name for c in seen] == [
+        "calendar.find_slots",
+        "calendar.book",
+        "calendar.find_slots",
+        "calendar.book",
+        "messaging.send_email",
+        "control.finish",
+    ]
+    assert seen[1].arguments["starts_at"] == first and seen[3].arguments["starts_at"] != first
+
+
+async def test_scheduler_asks_a_person_when_every_slot_it_tries_is_taken() -> None:
+    every = {s["starts_at"] for s in _slots(14, 15, 16, 17)["slots"]}
+    seen = await _drive_calendar("book", "Book Dana.", every, [_slots(14, 15, 16, 17)] * 4)
+    assert [c.name for c in seen].count("calendar.book") == 3
+    assert seen[-1].name == "control.escalate_to_human"
+
+
+async def test_a_customer_whose_slot_was_taken_is_offered_other_times() -> None:
+    p, specs = ReplayProvider(seed=7), default_registry().all_specs()
+    ctx = ReplayContext(agent_role="scheduler", step_key="conv-scheduler", trigger=LEAD)
+    msgs = [ChatMessage(role="user", content="Can I book a visit?")]
+    replies: list[str] = []
+    results = iter([_slots(14, 15), None, {"error": "slot no longer available"}, _slots(15, 16), None])
+    for _ in range(5):
+        call = (await p.complete(model="m", system="s", messages=msgs, tools=specs, context=ctx)).tool_calls[0]
+        msgs.append(ChatMessage(role="assistant", tool_calls=[call]))
+        msgs.append(ChatMessage(role="tool", tool_call_id=call.id, content=json.dumps(next(results) or {"ok": True})))
+        if call.name == "control.finish":
+            replies.append(call.arguments["reply"])
+            msgs.append(ChatMessage(role="user", content="The first one please"))
+    assert len(replies) == 2 and "just taken" in replies[1]
+    assert "15:00" in replies[1] and "16:00" in replies[1]
 
 
 async def test_support_unknown_twice_escalates() -> None:

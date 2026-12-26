@@ -1,7 +1,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { renderHook } from "@testing-library/react";
+import { renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { useLiveEvents } from "@/hooks/useLiveEvents";
+import { mockApi } from "@/test/render";
 
 class FakeEventSource {
   static last: FakeEventSource | null = null;
@@ -21,15 +22,23 @@ class FakeEventSource {
   }
 }
 
-test("invalidates runs and metrics on run.updated, and closes on unmount", () => {
+/** Answers each request for a ticket with a new one. */
+function mockTickets() {
+  let n = 0;
+  return mockApi({}).mockImplementation(() => Promise.resolve(new Response(JSON.stringify({ ticket: `one-time-${++n}` }))));
+}
+
+test("invalidates runs and metrics on run.updated, and closes on unmount", async () => {
   vi.stubGlobal("EventSource", FakeEventSource);
+  FakeEventSource.last = null;
+  mockTickets();
   const qc = new QueryClient();
   const spy = vi.spyOn(qc, "invalidateQueries");
   const onEvent = vi.fn();
   const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
   const { unmount } = renderHook(() => useLiveEvents({ tenantId: "t1", token: "tok", onEvent }), { wrapper });
+  await waitFor(() => expect(FakeEventSource.last).not.toBeNull());
   const es = FakeEventSource.last!;
-  expect(es.url).toContain("tenant_id=t1");
   es.emit("run.updated", { type: "run.updated", run_id: "r1", data: { status: "completed" } });
   expect(spy).toHaveBeenCalledWith({ queryKey: ["runs"] });
   expect(spy).toHaveBeenCalledWith({ queryKey: ["run", "r1"] });
@@ -37,6 +46,42 @@ test("invalidates runs and metrics on run.updated, and closes on unmount", () =>
   expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({ type: "run.updated" }));
   unmount();
   expect(es.closed).toBe(true);
+  vi.unstubAllGlobals();
+});
+
+test("connects with a new one-time ticket each time, never with the sign-in token", async () => {
+  vi.stubGlobal("EventSource", FakeEventSource);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  FakeEventSource.last = null;
+  mockTickets();
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>
+  );
+  const { unmount } = renderHook(() => useLiveEvents({ tenantId: "t1", token: "my-sign-in" }), { wrapper });
+  await waitFor(() => expect(FakeEventSource.last).not.toBeNull());
+  const first = FakeEventSource.last!;
+  expect(first.url).toBe("/api/events/stream?ticket=one-time-1");
+  first.emit("error", {});
+  expect(first.closed).toBe(true);
+  await vi.advanceTimersByTimeAsync(1000);
+  await waitFor(() => expect(FakeEventSource.last!.url).toBe("/api/events/stream?ticket=one-time-2"));
+  unmount();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+test("leaves nothing open when the page goes away while a ticket is on its way", async () => {
+  vi.stubGlobal("EventSource", FakeEventSource);
+  FakeEventSource.last = null;
+  const asked = mockTickets();
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>
+  );
+  const { unmount } = renderHook(() => useLiveEvents({ tenantId: "t1", token: "tok" }), { wrapper });
+  unmount();
+  await waitFor(() => expect(asked).toHaveBeenCalled());
+  await new Promise((r) => setTimeout(r, 20));
+  expect(FakeEventSource.last).toBeNull();
   vi.unstubAllGlobals();
 });
 

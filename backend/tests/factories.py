@@ -3,9 +3,9 @@
 import uuid
 
 from oryn.core.db import owner_session
-from oryn.core.security import create_access_token, hash_password
+from oryn.core.security import create_access_token, generate_api_key, hash_password
 from oryn.core.tenancy import Role
-from oryn.models import Membership, Tenant, User
+from oryn.models import ApiKey, Membership, Tenant, User
 
 
 async def make_tenant(slug: str = "acme", name: str | None = None, **settings) -> Tenant:
@@ -40,3 +40,12 @@ def auth_headers(user: User, tenant: Tenant | None = None) -> dict[str, str]:
     if tenant:
         h["X-Tenant-Id"] = str(tenant.id)
     return h
+
+
+async def make_api_key(tenant: Tenant, name: str = "CRM webhook") -> tuple[uuid.UUID, dict[str, str]]:
+    """A key and the header that uses it."""
+    full, prefix, key_hash = generate_api_key()
+    k = ApiKey(id=uuid.uuid4(), tenant_id=tenant.id, name=name, prefix=prefix, key_hash=key_hash)
+    async with owner_session() as s:
+        s.add(k)
+    return k.id, {"Authorization": f"Bearer {full}"}

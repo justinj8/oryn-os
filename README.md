@@ -104,9 +104,9 @@ Password for every demo account: `oryn-demo` (local demo only).
 | **Models from any provider** | Claude, OpenAI (GPT-6, GPT-5.4), xAI (Grok 4.x) and open-weight models (gpt-oss, Qwen, DeepSeek, Gemma) through any OpenAI-compatible server (Ollama, vLLM, OpenRouter). Each agent has a model and ordered fallbacks; a workflow step or scheduled task can override it ("… using grok-4.7"). The catalog carries prices, so cost reports stay right. |
 | **Natural-language workflow builder** | "When a new lead arrives, have the sales agent qualify it… If it fails, try again once, then ask a manager. Spend at most $1 per run." compiles to a validated workflow graph (deterministic grammar offline, Claude when configured). Before saving, a **check** flags what's valid but probably wrong (an agent that doesn't exist or is turned off, an approval nobody can give, a duplicate trigger); a **path preview** runs the draft's conditions over recent real events; saved versions have a **diff** and **restore**. Any step can be **edited on the diagram**: click it to change its agent, goal, model, condition, approver, wait, message or failure rule, add a step after it or delete it; links between steps are kept right and every change is checked as you make it. |
 | **Integrations** | CRM, calendar, billing, messaging, internal database and knowledge base behind typed interfaces: stateful sandbox implementations, plus real Twilio and SMTP. |
-| **MCP** | An MCP server exposes a tenant's tools to any MCP client, with the same approval controls. |
+| **MCP** | An MCP server exposes a workspace's tools to any MCP client, with an API key per request and the same approval controls. |
 | **Tenant isolation** | Postgres row-level security on every tenant table; the runtime database role cannot bypass it, cannot change its own tenant setting, and the agents' SQL tool runs under a narrower read-only role. |
-| **RBAC and audit** | viewer, operator, admin and owner roles; role-gated approvals; no self-approval; an audit log of privileged actions. |
+| **RBAC and audit** | viewer, operator, admin and owner roles; role-gated approvals; invite links; an audit log in plain sentences of who did what, person or API key. |
 | **Central dashboard** | Live route board (each run drawn as the agents it passed through), execution traces with a time axis, tokens, cost and retries, an approvals queue, completion rates, cost, and business impact (meetings, pipeline, hours saved, return on model cost). |
 | **Operator tools** | Every overview metric is compared with the previous period of the same length (relative change for amounts, percentage points for rates, and lower-is-better for latency). Any finished run can be **re-run** from the event that started it, on its workflow's current version, idempotently per `Idempotency-Key` and audited. An **activity feed** collects failures, escalations, approval requests and decisions, and outcomes, with unread state. A **system status** check reports Postgres, Redis, Temporal and whether workers are polling, with latencies. |
 | **Keyboard-first UI** | A command menu (`⌘K`) that searches runs, pending approvals, agents and workflows server-side and runs actions (fire a test event, switch workspace, change theme); `G` then a letter to jump between pages; `J`/`K` through lists; `A`/`R` to approve or reject; `?` lists every shortcut. Light and dark themes. The dashboard uses the system typeface (SF Pro on Apple devices, with SF Rounded figures) and frosted-glass panes and toolbars floating over a scene drawn in SVG from seeded noise (no image downloads), with a **Solid panes** setting, and the system's reduced-transparency preference honored, for anyone who finds glass hard to read. |
@@ -160,12 +160,56 @@ Copy `.env.example` to `.env` and set what you need, then `make up` again.
 | Variable | Effect |
 |---|---|
 | `LLM_PROVIDER=auto` plus any of `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `XAI_API_KEY`, `OPEN_MODELS_BASE_URL` (+ `OPEN_MODELS_API_KEY`) | Each agent's model goes to its provider (`claude-opus-5-5` by default; `LLM_PROVIDER=anthropic` still works). A model whose provider has no key runs on the offline model, labelled simulated, unless `LLM_UNCONFIGURED=fail`. `OPEN_MODEL_ALIASES` maps catalog ids to your server's names, e.g. `{"open/gpt-oss-20b": "gpt-oss:20b"}`. |
-| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, `PUBLIC_BASE_URL` | Real SMS; inbound SMS/voice webhooks verify Twilio signatures. Point your number at `/api/webhooks/<tenant>/twilio/{sms,voice}`. |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, `PUBLIC_BASE_URL` | Real SMS; inbound SMS/voice webhooks verify Twilio signatures (with `ENV=prod`, unsigned requests are refused). Point your number at `/api/webhooks/<tenant>/twilio/{sms,voice}`. |
 | `SMTP_URL`, `SMTP_FROM` | Real outbound email. |
 | `SANDBOX_FAILURE_RATE`, `SANDBOX_LATENCY_MS` | Make the sandbox systems flaky to watch retries (also adjustable per connector in the UI). |
 
 Real senders still write to the sandbox outbox under the same idempotency key, so the dashboard shows
 every message and a retry can never text a customer twice.
+
+## The API
+
+Make a key in *Settings → API keys* and send it as `Authorization: Bearer oryn_…`. A key belongs to one
+workspace and can do what an operator can, except decide requests: only people approve. Every call below needs a
+key, and the runs and the audit log name the key that made them.
+
+| Call | What it does |
+|---|---|
+| `POST /v1/agents/{agent_id}/invoke` `{"input": "…", "session_id"?, "message_id"?}` | One message to that agent. Returns its `text`, `status` (`ok`, `pending_approval`, `escalated`), `session_id` and `run_id`. Send the `session_id` back to carry on the same conversation. |
+| `GET /v1/sessions/{session_id}/messages?after=&limit=` | What was said, oldest first. Replies that come later, such as after a person approves something, appear here. `after` is the id of the last message you have. |
+| `GET /v1/runs/{run_id}` | A run's status and summary. |
+| `POST /api/webhooks/{workspace}/events/{type}` `{…}` | An event from another system, with its details as the body and an `Idempotency-Key` header, so sending it twice counts once. `listening` in the answer is how many workflows wait for that type: `0` means nothing will happen. |
+| `POST /api/webhooks/{workspace}/email/inbound` `{"from", "to", "text", "message_id"}` | An incoming email, answered by an agent. |
+
+```bash
+curl -X POST http://localhost:8800/v1/agents/$AGENT_ID/invoke \
+  -H "Authorization: Bearer $ORYN_API_KEY" -H "Content-Type: application/json" \
+  -d '{"input": "What is your refund policy?", "message_id": "q-1"}'
+```
+
+If the agent takes too long, or can't be reached, the answer is a `503` with a `Retry-After` header, the
+`message_id` and the `session_id`. Send the same message again with both: the agent isn't asked twice.
+
+**MCP.** `ORYN_API_KEY=oryn_… python -m oryn.mcp_server` serves one MCP client over stdio. With `--http` it listens
+on `127.0.0.1:8765/mcp` and every request carries its own key. Reading runs at once; anything that sends, books,
+charges or changes waits for a person in *Approvals*.
+
+## Security, and before you go live
+
+- **People** join by a link that works once, for seven days, for the address it was made for. Nobody can invite or
+  promote above their own role. Removing someone, or changing a password, signs out the sessions it should at once.
+- **Sign-in** slows down after 10 wrong passwords in five minutes from the same place, and never says whether an
+  account exists.
+- **The audit log** (*Settings*, admins and owners) says who did what in plain sentences, whether a person, an API key or Oryn.
+- **Requests** over 1 MB are refused, and an unexpected error gives a reference to look up in the logs, never details.
+- **`ENV=prod`** won't start with the default `JWT_SECRET` or `FERNET_KEY`, and says how to make your own. It also
+  refuses Twilio requests unless `TWILIO_AUTH_TOKEN` is set, so the phone simulator is for local use.
+
+The compose file is for one machine. Before you put it on the internet: serve the web app over HTTPS, change the
+Postgres password, and keep the ports of Postgres, Redis and Temporal closed to the outside (compose opens them for
+local development). The API and MCP ports only answer on this computer (`ORYN_API_BIND` changes that for the API). If
+another proxy stands in front, tell nginx to trust it (`set_real_ip_from`), or everyone shares one sign-in limit;
+`FORWARDED_ALLOW_IPS` is the proxies the API believes.
 
 ## Engineering
 
@@ -228,7 +272,7 @@ pnpm build:demo     # static site in dist/, deployed by Vercel (see frontend/ver
 
 ## Limitations
 
-This is a portfolio project, not a hosted product: there is no signup, SSO or billing; CRM, calendar
+This is a portfolio project, not a hosted product: there is no signup (people join by invite link, which you pass on yourself), SSO or billing; CRM, calendar
 and billing integrations are sandbox implementations behind real interfaces (adding HubSpot, Google
 Calendar or Stripe is one class each); and the offline Replay model follows scripted behavior per kind
 of agent rather than reasoning (an agent you make follows the script of what it's built on). Everything else (orchestration, approvals, isolation, channels, metrics)

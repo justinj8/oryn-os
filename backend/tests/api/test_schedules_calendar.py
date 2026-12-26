@@ -7,8 +7,18 @@ from sqlalchemy import select
 
 from oryn.core.db import owner_session
 from oryn.core.tenancy import Role
-from oryn.models import Approval, ApprovalStatus, AuditLog, Run, RunStatus, SbCalendarEvent, Schedule, Tenant
-from tests.factories import auth_headers, make_member
+from oryn.models import (
+    DEFAULT_TIMEZONE,
+    Approval,
+    ApprovalStatus,
+    AuditLog,
+    Run,
+    RunStatus,
+    SbCalendarEvent,
+    Schedule,
+    Tenant,
+)
+from tests.factories import auth_headers, make_member, make_tenant
 from tests.workflow_factory import make_workflow
 
 DAILY_9 = {"kind": "daily", "times": ["09:00"]}
@@ -364,3 +374,8 @@ async def test_blocked_time_is_never_booked(api, tenant) -> None:
 async def test_new_tasks_default_to_the_workspace_time_zone(api, tenant) -> None:
     h = await _h(tenant, Role.viewer)
     assert (await api.get("/api/schedules/defaults", headers=h)).json() == {"timezone": "America/New_York"}
+
+
+async def test_a_workspace_with_no_time_zone_set_uses_the_calendars(api) -> None:
+    h = await _h(await make_tenant("plain"), Role.viewer)
+    assert (await api.get("/api/schedules/defaults", headers=h)).json() == {"timezone": DEFAULT_TIMEZONE}

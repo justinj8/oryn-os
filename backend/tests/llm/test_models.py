@@ -29,7 +29,7 @@ def test_catalog_covers_every_provider_and_prices_resolve() -> None:
 
 
 def test_unlisted_models_resolve_by_prefix_and_open_models_pass_through() -> None:
-    assert resolve("grok-5").provider == "xai" and resolve("grok-5").input_usd == 0
+    assert resolve("grok-5").provider == "xai" and resolve("grok-5").input_usd == resolve("grok-4.7").input_usd
     assert resolve("open/llama-4-maverick").provider == "open"
     assert resolve("gemini-3") is None and resolve("open/") is None
 

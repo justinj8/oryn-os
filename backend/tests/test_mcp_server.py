@@ -44,7 +44,10 @@ async def test_build_mcp_server_wires_handlers(tenant, temporal_env) -> None:
 
     from oryn.mcp_server import build_mcp_server
 
-    server = build_mcp_server(OrynMcpTools(tenant.id, temporal_env.client))
+    async def tools_for(_ctx) -> OrynMcpTools:
+        return OrynMcpTools(tenant.id, temporal_env.client)
+
+    server = build_mcp_server(tools_for)
     assert server.get_request_handler("tools/list") is not None
     assert server.get_request_handler("tools/call") is not None
     assert isinstance(server.create_initialization_options(), object)

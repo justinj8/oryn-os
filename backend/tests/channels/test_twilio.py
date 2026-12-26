@@ -1,6 +1,8 @@
 import random
 from datetime import UTC, datetime
 
+import pytest
+from pydantic import SecretStr
 from sqlalchemy import select
 from twilio.request_validator import RequestValidator
 
@@ -47,8 +49,6 @@ async def test_voice_turn_says_reply(api, temporal_env, tenant, acts) -> None:
 
 async def test_bad_signature_rejected_when_token_configured(api, tenant) -> None:
     s = get_settings()
-    from pydantic import SecretStr
-
     s.twilio_auth_token = SecretStr("secret-token")
     try:
         r = await api.post(f"/api/webhooks/{tenant.slug}/twilio/sms", data=SMS, headers={"X-Twilio-Signature": "bogus"})
@@ -143,3 +143,29 @@ async def test_voice_same_words_on_different_turns_both_count(api, temporal_env,
     async with owner_session() as s:
         inbound = (await s.execute(select(SbMessage).where(SbMessage.direction == "in"))).scalars().all()
     assert len(inbound) == 2
+
+
+@pytest.fixture
+def in_production(monkeypatch):
+    monkeypatch.setattr(get_settings(), "env", "prod")
+
+
+@pytest.mark.parametrize("path", ["sms", "voice"])
+async def test_production_refuses_twilio_requests_it_cannot_check(api, tenant, in_production, path) -> None:
+    form = {"From": "+15551234567", "Body": "hi", "MessageSid": "SM1", "CallSid": "CA1"}
+    r = await api.post(f"/api/webhooks/{tenant.slug}/twilio/{path}", data=form)
+    assert r.status_code == 403 and "TWILIO_AUTH_TOKEN" in r.json()["detail"]
+
+
+async def test_production_accepts_a_signed_twilio_request(api, tenant, in_production, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "twilio_auth_token", SecretStr("secret-token"))
+    path, form = f"/api/webhooks/{tenant.slug}/twilio/voice", {"CallSid": "CA1", "From": "+15551234567"}
+    sig = RequestValidator("secret-token").compute_signature(get_settings().public_base_url.rstrip("/") + path, form)
+    r = await api.post(path, data=form, headers={"X-Twilio-Signature": sig})
+    assert r.status_code == 200 and "<Gather" in r.text
+
+
+@pytest.mark.parametrize("turn", ["abc", "-4", ""])
+async def test_a_nonsense_turn_starts_from_the_beginning(api, tenant, turn) -> None:
+    r = await api.post(f"/api/webhooks/{tenant.slug}/twilio/voice?turn={turn}", data={"CallSid": "CA1"})
+    assert r.status_code == 200 and "?turn=1" in r.text

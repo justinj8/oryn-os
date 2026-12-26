@@ -5,6 +5,10 @@ from typing import Any
 
 from oryn.llm.types import ChatMessage, ReplayContext, ToolCall
 
+# How often a tool may fail in a turn before the agent gives up (2 unless listed). Losing a slot to
+# someone else isn't a fault: there are other times to offer.
+TRIES = {"calendar.book": 3}
+
 
 @dataclass
 class Call:
@@ -88,12 +92,12 @@ class ReplayState:
         return "\n".join(self.user_texts())
 
     def repeated_failure(self) -> str | None:
-        """A tool that has failed twice in this turn → the agent should stop and escalate."""
+        """A tool that keeps failing in this turn → the agent should stop and escalate."""
         failures: dict[str, int] = {}
         for c in self.turn_calls:
             if c.result is not None and "error" in c.result:
                 failures[c.name] = failures.get(c.name, 0) + 1
-                if failures[c.name] >= 2:
+                if failures[c.name] >= TRIES.get(c.name, 2):
                     return c.name
         return None
 

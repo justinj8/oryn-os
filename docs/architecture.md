@@ -51,6 +51,17 @@ conversation. Transient tool errors fail the step, and Temporal retries it from 
 permanent errors go back to the model as tool results. Spans are written on a separate connection pool
 in their own short transactions, so the trace survives even when the step rolls back.
 
+A step runs again after a failure, so whatever reaches a customer is keyed to be found: a text or email by
+run, step, recipient and which one it is, and a booking by its slot, which an exclusion constraint lets only
+one customer have. Each model call has a time limit; past it, the agent's backup model answers.
+
+### What an agent knows
+Its system prompt holds its instructions, its lessons and the business's name. Lessons are rows in `memories`
+with `kind = "lesson"`, written by people (`/api/agents/{id}/lessons`), at most 30 an agent. What it
+remembers about the run's customer goes in the step's first message, and each message says the day and time
+where the business is, by the run's own clock, so the prompt stays the same between calls and can be cached.
+The agent's span records all of it under `input.knew`, which the trace shows as "What it knew".
+
 ### Making and trying agents
 Each agent has a `key` (what workflows, schedules and hand-offs name) and a `role`, which now means what
 it's built on: its starting tools and which Replay script plays it offline. The five built-ins have
@@ -139,11 +150,15 @@ follow-up is delivered over the channel when the decision comes in.
 ## Security
 
 - Tenant isolation is enforced by Postgres RLS (`FORCE ROW LEVEL SECURITY`); the runtime role has no
-  `BYPASSRLS`. The two legitimate cross-tenant lookups (a user's memberships at login, API key
+  `BYPASSRLS`. The legitimate cross-tenant lookups (a user's memberships at login, API key and invite
   resolution) are narrow `SECURITY DEFINER` functions.
-- Passwords use argon2; API keys are stored as SHA-256 hashes and shown once.
+- Passwords use argon2; API keys and invite links are stored as SHA-256 hashes and shown once. Wrong passwords are
+  counted in Redis per person and place; if Redis is down, sign-in still works and the log says the limit is off.
+- A signed-in token stops working when its password changes. Membership is read on every request, so a removed
+  person is out at once. The live stream takes a short-lived ticket, so no token appears in an address.
+- Everything that starts a run needs an operator or an API key; the run and the audit log name which.
 - Approvals are role-gated, and nobody can approve a run they started.
-- Twilio webhooks verify request signatures when an auth token is configured.
+- Twilio webhooks verify request signatures when an auth token is configured, and refuse unsigned requests in production.
 - The internal-database tool accepts a single `SELECT`, wrapped in a subquery (which rejects
   data-modifying CTEs), under the tenant's RLS context.
 - Connector secrets are stored encrypted and never returned by the API.

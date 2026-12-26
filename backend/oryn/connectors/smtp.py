@@ -5,7 +5,7 @@ from email.message import EmailMessage
 from urllib.parse import unquote, urlparse
 
 from oryn.connectors.base import MessageDTO
-from oryn.connectors.delivery import already_delivered, mark_delivered
+from oryn.connectors.delivery import delivered, mark_delivered
 from oryn.connectors.errors import RetryableConnectorError
 from oryn.connectors.sandbox.messaging import SandboxMessaging
 
@@ -31,7 +31,7 @@ class SmtpMessaging:
         msg["From"], msg["To"], msg["Subject"] = self.from_addr, to, subject
         msg["Message-ID"] = f"<{idempotency_key.replace(':', '.')}@oryn>"
         msg.set_content(body)
-        if not await already_delivered(self.outbox.tenant_id, idempotency_key):
+        if (sent := await delivered(self.outbox.tenant_id, idempotency_key)) is None:
             try:
                 await aiosmtplib.send(
                     msg,
@@ -44,5 +44,8 @@ class SmtpMessaging:
                 )
             except (aiosmtplib.SMTPException, OSError) as e:
                 raise RetryableConnectorError(f"smtp: {e}", provider="smtp") from e
-            await mark_delivered(self.outbox.tenant_id, idempotency_key, "smtp")
-        return await self.outbox.send_email(to, subject, body, idempotency_key, conversation_id)
+            sent = {"subject": subject, "body": body}
+            await mark_delivered(self.outbox.tenant_id, idempotency_key, "smtp", sent)
+        return await self.outbox.send_email(
+            to, sent.get("subject", subject), sent.get("body", body), idempotency_key, conversation_id
+        )
