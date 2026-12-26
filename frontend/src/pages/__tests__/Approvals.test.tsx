@@ -29,13 +29,12 @@ function respond(handler: (url: string, init?: RequestInit) => [number, unknown]
   });
 }
 
-test("approve is disabled for an operator on an admin-level approval", async () => {
+test("an operator sees who can decide an admin-level approval, not dead buttons", async () => {
   signInAs("operator");
   respond(() => [200, [approval]]);
   renderWithApp(<Approvals />);
-  const btn = await screen.findByRole("button", { name: "Approve" });
-  expect(btn).toBeDisabled();
-  expect(screen.getByText(/Needs an admin or owner/)).toBeInTheDocument();
+  expect(await screen.findByText(/Needs an admin or owner/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
   expect(screen.getByText("refund $750 exceeds $500 admin threshold")).toBeInTheDocument();
 });
 

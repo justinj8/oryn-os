@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   Bot,
   CalendarDays,
@@ -22,7 +22,6 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import { IconTile, type TileColor } from "@/components/brand/IconTile";
 import { LogoMark } from "@/components/brand/Logo";
@@ -33,6 +32,8 @@ import { Avatar, ChromeContext, cx, Kbd } from "@/components/ui";
 import { useLiveEvents } from "@/hooks/useLiveEvents";
 import { useShortcuts } from "@/hooks/useShortcuts";
 import { useTheme, type Theme } from "@/hooks/useTheme";
+import { useWaiting } from "@/hooks/useWaiting";
+import { useWaitingTitle } from "@/lib/title";
 
 type NavItem = { to: string; label: string; icon: typeof Gauge; end?: boolean; key: string; color: TileColor };
 const NAV: { group?: string; items: NavItem[] }[] = [
@@ -137,13 +138,8 @@ function navClass(isActive: boolean) {
 }
 
 function Sidebar({ live, theme, setTheme }: { live: boolean; theme: Theme; setTheme: (t: Theme) => void }) {
-  const { user, logout, tenant } = useAuth();
-  const pending = useQuery({
-    queryKey: ["approvals", "pending", tenant?.tenant_id],
-    queryFn: () => api.get<S["ApprovalOut"][]>("/api/approvals", { status: "pending" }),
-    enabled: !!tenant,
-  });
-  const pendingCount = pending.data?.length ?? 0;
+  const { user, logout } = useAuth();
+  const pendingCount = useWaiting().mine.length;
   return (
     <div className="flex h-full flex-col gap-4 px-2.5 pt-2.5 pb-2.5">
       <WorkspaceMenu />
@@ -157,7 +153,7 @@ function Sidebar({ live, theme, setTheme }: { live: boolean; theme: Theme; setTh
                   <IconTile icon={icon} color={color} size={20} />
                   <span>{label}</span>
                   {to === "/approvals" && pendingCount > 0 && (
-                    <span className="ml-auto rounded-full bg-hold px-1.5 text-[11px] font-semibold text-white tabular-nums" aria-label={`${pendingCount} pending`}>
+                    <span className="ml-auto rounded-full bg-hold px-1.5 text-[11px] font-semibold text-white tabular-nums" aria-label={`${pendingCount} waiting on you`}>
                       {pendingCount}
                     </span>
                   )}
@@ -268,10 +264,11 @@ export function Layout() {
   const section = loc.pathname.split("/")[1];
 
   useEffect(() => {
-    scroller.current?.scrollTo({ top: 0 });
+    if (scroller.current) scroller.current.scrollTop = 0;
   }, [section]);
 
   const go = Object.fromEntries(NAV.flatMap((g) => g.items).map((i) => [i.key.toLowerCase(), () => nav(i.to)]));
+  useWaitingTitle(useWaiting().mine.length);
   useShortcuts({ onPalette: () => setPalette((p) => !p), onHelp: () => setHelp(true), go });
 
   const chrome = useMemo(

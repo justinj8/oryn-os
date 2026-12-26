@@ -1,7 +1,9 @@
 import { X } from "lucide-react";
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { sentence } from "@/lib/format";
 import { statusOf } from "@/lib/status";
+import { usePageTitle } from "@/lib/title";
 
 const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(" ");
 export { cx };
@@ -58,9 +60,7 @@ export function Toolbar({ title, children, leading, className, local }: { title?
  * an optional one-line description set on the scene, then content.
  */
 export function PageHeader({ title, sub, actions, leading }: { title: string; sub?: ReactNode; actions?: ReactNode; leading?: ReactNode }) {
-  useEffect(() => {
-    document.title = `${title} · Oryn OS`;
-  }, [title]);
+  usePageTitle(title);
   return (
     <>
       <div className="sticky top-0 z-20 -mx-5 px-2.5 pt-2.5 md:-mx-8">
@@ -272,12 +272,21 @@ export function Skeleton({ className }: { className?: string }) {
   );
 }
 
-export function ErrorNote({ error }: { error: unknown }) {
+/** What went wrong. Name ``what`` didn't load and pass ``onRetry`` when it was a load, so nobody has to refresh the page. */
+export function ErrorNote({ error, what, onRetry }: { error: unknown; what?: string; onRetry?: () => unknown }) {
   if (!error) return null;
   return (
-    <p role="alert" className="rounded-2xl bg-fail/8 px-4 py-3 text-sm text-fail">
-      {(error as Error).message}
-    </p>
+    <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl bg-fail/8 px-4 py-3 text-sm text-fail">
+      <p className="min-w-40 flex-1">
+        {what && <span className="font-medium">{what} didn't load. </span>}
+        {sentence((error as Error).message)}
+      </p>
+      {onRetry && (
+        <Button size="sm" onClick={() => onRetry()}>
+          Try again
+        </Button>
+      )}
+    </div>
   );
 }
 

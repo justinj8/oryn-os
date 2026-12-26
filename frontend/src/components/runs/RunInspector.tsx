@@ -40,6 +40,7 @@ const PAUSED: Record<RequestKind, string> = {
   question: "Paused: the agent asked a question only a person can answer.",
   failure: "Paused: a step failed, and someone needs to choose retry, skip or stop.",
   budget: "Paused: an agent reached its budget, and someone needs to allow more or stop.",
+  customer: "Paused: a customer is waiting for a person.",
 };
 
 /** Everything about one run, shown beside the list: route, numbers, trace, approvals and shared facts. */

@@ -33,3 +33,18 @@ export function ago(iso: string | null | undefined): string {
 }
 
 export const humanize = (s: string) => (s.charAt(0).toUpperCase() + s.slice(1)).replace(/_/g, " ");
+
+/** A message from the server as a sentence: "run not found" becomes "Run not found." */
+export const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1) + (/[.!?…”)]$/.test(s) ? "" : ".");
+
+/** A moment ahead or behind, short enough for a sentence: "3:40 PM", "tomorrow at 9:00 AM", "Dec 28 at 9:00 AM". */
+export function moment(iso: string, now = new Date()): string {
+  const at = new Date(iso);
+  const time = at.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((day(at) - day(now)) / 86_400_000);
+  if (days === 0) return time;
+  if (days === 1) return `tomorrow at ${time}`;
+  if (days === -1) return `yesterday at ${time}`;
+  return `${at.toLocaleDateString("en-US", { month: "short", day: "numeric" })} at ${time}`;
+}

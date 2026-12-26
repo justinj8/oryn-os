@@ -6,6 +6,7 @@ import {
   Clock,
   Gauge,
   Lock,
+  MessageCircle,
   MessageCircleQuestionMark,
   OctagonX,
   Pencil,
@@ -18,21 +19,29 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { api, ApiError } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
+import { RequestFacts } from "@/components/approvals/RequestFacts";
 import { Button, cx, Kbd, PANE, Tag, Toolbar } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 import { useDecisionDraft } from "@/lib/drafts";
-import { ago, humanize } from "@/lib/format";
+import { ago, humanize, moment } from "@/lib/format";
 import { isPageKey } from "@/lib/keys";
-import { changedFields, coerceEdits, headline, KIND_LABEL, kindOf, outcome, WHY_HEADING, type Request, type RequestKind } from "@/lib/requests";
-
-const ROLE_PHRASE: Record<string, string> = {
-  operator: "an operator, admin or owner",
-  admin: "an admin or owner",
-  owner: "an owner",
-};
+import {
+  canDecide,
+  changedFields,
+  coerceEdits,
+  decidedWords,
+  dueWords,
+  headline,
+  KIND_LABEL,
+  kindOf,
+  outcome,
+  whyBlocked,
+  type Request,
+  type RequestKind,
+} from "@/lib/requests";
 
 export const KIND_ICON: Record<RequestKind, LucideIcon> = {
   action: ShieldAlert,
@@ -40,6 +49,7 @@ export const KIND_ICON: Record<RequestKind, LucideIcon> = {
   question: MessageCircleQuestionMark,
   failure: TriangleAlert,
   budget: Gauge,
+  customer: MessageCircle,
 };
 
 type Body = { approved: boolean; comment?: string | null; answer?: string; choice?: string; edited_args?: Record<string, unknown> };
@@ -51,6 +61,7 @@ const TOAST: Record<RequestKind, (b: Body, res: Request) => string> = {
   question: (b) => (b.approved ? "Answer sent — the agent is continuing." : "Dismissed — the agent will use its own judgment."),
   failure: (b) => ({ retry: "Retrying the step.", skip: "Skipped — the run is moving on." }[b.choice ?? ""] ?? "Stopped the run."),
   budget: (b) => (b.approved ? "Allowed — the agent is continuing." : "Stopped the run."),
+  customer: (b) => (b.approved ? "Done — the agent is continuing." : "Closed."),
 };
 
 function ArgEditor({ a, drafts, setDrafts }: { a: Request; drafts: Record<string, string>; setDrafts: (d: Record<string, string>) => void }) {
@@ -88,14 +99,50 @@ function ArgEditor({ a, drafts, setDrafts }: { a: Request; drafts: Record<string
   );
 }
 
+/** What became of a request: who decided, what they said, and the way on to the next one. */
+function Decided({ a, late, onNext }: { a: Request; late: boolean; onNext?: () => void }) {
+  const words = decidedWords(a);
+  const yes = a.status === "approved";
+  const said = outcome(a);
+  return (
+    <div className="mt-5 flex flex-wrap items-center gap-3 rounded-xl bg-fill px-4 py-3">
+      <span className={cx("flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-white", yes ? "bg-clear" : "bg-ink-3")} aria-hidden>
+        {yes ? <Check size={14} strokeWidth={2.5} /> : <X size={14} strokeWidth={2.5} />}
+      </span>
+      <div className="min-w-48 flex-1 text-[13px]">
+        <p className="font-medium text-ink">
+          {late && a.decided_by ? `Already ${words.charAt(0).toLowerCase()}${words.slice(1)}` : words}
+          {a.decided_at && <span className="font-normal text-ink-3"> · {moment(a.decided_at)}</span>}
+        </p>
+        {said && <p className="mt-0.5 break-words text-ink-2">{said}</p>}
+        {a.comment && a.decided_by && <p className="mt-0.5 break-words text-ink-2">“{a.comment}”</p>}
+      </div>
+      {onNext && (
+        <Button size="sm" variant="primary" onClick={onNext}>
+          Next request <ChevronRight size={13} aria-hidden />
+        </Button>
+      )}
+    </div>
+  );
+}
+
 /** How long a request that just took another's place ignores presses, so a double-press can't decide both. */
 const SETTLE_MS = 800;
 
-type Props = { a: Request; onDecided: (id: string) => void; onBack: () => void; settle?: boolean; className?: string };
+type Props = {
+  a: Request;
+  onDecided: (id: string) => void;
+  onBack: () => void;
+  /** Where to go from a request that is already decided; only while working through the waiting list. */
+  onNext?: () => void;
+  settle?: boolean;
+  className?: string;
+};
 
-export function RequestDecision({ a, onDecided, onBack, settle = false, className }: Props) {
+export function RequestDecision({ a, onDecided, onBack, onNext, settle = false, className }: Props) {
   const { can, tenant, user } = useAuth();
   const toast = useToast();
+  const navigate = useNavigate();
   const qc = useQueryClient();
   const kind = kindOf(a);
   const Icon = KIND_ICON[kind];
@@ -104,7 +151,7 @@ export function RequestDecision({ a, onDecided, onBack, settle = false, classNam
   const [settling, setSettling] = useState(settle);
   const pane = useRef<HTMLElement>(null);
   const answerRef = useRef<HTMLTextAreaElement>(null);
-  const allowed = can(a.min_role as "operator" | "admin" | "owner");
+  const allowed = canDecide(a, can);
   const pending = a.status === "pending";
   const args = useMemo(() => (a.action_args ?? {}) as Record<string, unknown>, [a.action_args]);
   const edited = useMemo(() => coerceEdits(args, edits), [args, edits]);
@@ -114,7 +161,7 @@ export function RequestDecision({ a, onDecided, onBack, settle = false, classNam
   const decide = useMutation({
     mutationFn: (b: Body) => api.post<Request>(`/api/approvals/${a.id}/decision`, b).then((res) => ({ res, b })),
     onSuccess: ({ res, b }) => {
-      toast(TOAST[kind](b, res));
+      toast(TOAST[kind](b, res), "info", { label: "Watch it finish", onClick: () => navigate(`/runs/${a.run_id}`) });
       forget();
       // Gone from the waiting list at once, so nothing offers it again while the list refetches.
       qc.setQueryData<Request[]>(["approvals", "pending", tenant?.tenant_id], (old) => old?.filter((x) => x.id !== a.id));
@@ -166,7 +213,7 @@ export function RequestDecision({ a, onDecided, onBack, settle = false, classNam
   });
 
   const amount = headline(a);
-  const done = outcome(a);
+  const due = dueWords(a);
   return (
     <section ref={pane} aria-label="Decision" className={cx(PANE, "min-w-0 flex-1", className)}>
       <Toolbar
@@ -186,34 +233,23 @@ export function RequestDecision({ a, onDecided, onBack, settle = false, classNam
             <span className="flex items-center gap-1.5">
               <Clock size={12} aria-hidden /> Requested {ago(a.requested_at)}
             </span>
-            {a.escalation_level > 0 && <span className="font-medium text-hold">Escalated {a.escalation_level}×</span>}
-            {!pending && (
-              <span className={cx("font-medium", a.status === "approved" ? "text-clear" : "text-ink-2")}>
-                {done ?? humanize(a.status)}
-                {a.comment ? `: ${a.comment}` : ""}
-              </span>
-            )}
+            {pending && a.escalation_level > 0 && <span className="font-medium text-hold">Escalated {a.escalation_level}×</span>}
           </div>
           <h2 className="mt-3 text-[26px] leading-tight font-semibold tracking-[-0.022em] text-balance">{a.description}</h2>
           {amount && <p className="mt-4 font-figure text-[56px] text-ink">{amount}</p>}
+          {a.about && <p className="mt-2 text-[15px] text-ink-2">{a.about}</p>}
+          {!pending && <Decided a={a} late={!!onNext} onNext={onNext} />}
+          <RequestFacts a={a} icon={Icon} />
 
-          <div className="mt-6 overflow-hidden rounded-xl bg-group shadow-[inset_0_0_0_0.5px_var(--line)]">
-            <p className="px-4 pt-3 pb-1 text-[11.5px] font-semibold text-ink-3">{WHY_HEADING[kind]}</p>
-            <ul>
-              {a.risk_reasons.map((r) => (
-                <li key={r} className="flex items-start gap-2.5 px-4 py-2 text-[13px] text-ink-2">
-                  <Icon size={14} className="mt-0.5 shrink-0 text-hold" aria-hidden />
-                  <span>{r}</span>
-                </li>
-              ))}
-            </ul>
-            <Link to={`/runs/${a.run_id}`} className="flex items-center justify-between border-t border-line/70 px-4 py-2.5 text-[13px] text-ink hover:bg-fill">
-              <span className="truncate">{a.run_title ?? "View run"}</span>
-              <ChevronRight size={14} className="shrink-0 text-ink-3" aria-hidden />
-            </Link>
-          </div>
-
-          {pending && (
+          {pending && !allowed && (
+            <p className="mt-6 flex items-start gap-2.5 rounded-xl bg-fill px-4 py-3 text-[13px] text-ink-2">
+              <Lock size={14} className="mt-0.5 shrink-0" aria-hidden />
+              <span>
+                {whyBlocked(a, can)} {due}
+              </span>
+            </p>
+          )}
+          {allowed && (
             <div className="mt-6">
               {kind === "question" ? (
                 <>
@@ -263,6 +299,7 @@ export function RequestDecision({ a, onDecided, onBack, settle = false, classNam
                 </>
               )}
 
+              {due && <p className="mt-3 text-[12.5px] text-ink-3">{due}</p>}
               <div className="mt-4 flex flex-wrap items-center gap-2.5">
                 {kind === "question" && (
                   <>
@@ -287,7 +324,7 @@ export function RequestDecision({ a, onDecided, onBack, settle = false, classNam
                     </Button>
                   </>
                 )}
-                {(kind === "action" || kind === "gate" || kind === "budget") && (
+                {(kind === "action" || kind === "gate" || kind === "budget" || kind === "customer") && (
                   <>
                     <Button size="lg" variant="primary" className="min-w-36" disabled={off} onClick={actions.approve}>
                       <Check size={16} aria-hidden /> {kind === "budget" ? "Allow more" : changes.length ? "Approve with changes" : "Approve"}
@@ -302,25 +339,21 @@ export function RequestDecision({ a, onDecided, onBack, settle = false, classNam
                     )}
                   </>
                 )}
-                {allowed ? (
-                  <span className="ml-auto hidden items-center gap-1.5 text-[12px] text-ink-3 sm:flex">
-                    {kind === "failure" ? (
-                      <>
-                        <Kbd>A</Kbd> retry <Kbd>S</Kbd> skip <Kbd>R</Kbd> stop
-                      </>
-                    ) : kind === "question" ? (
-                      <>
-                        <Kbd>A</Kbd> send <Kbd>R</Kbd> dismiss
-                      </>
-                    ) : (
-                      <>
-                        <Kbd>A</Kbd> approve <Kbd>R</Kbd> reject
-                      </>
-                    )}
-                  </span>
-                ) : (
-                  <p className="w-full text-[13px] text-ink-3">Needs {ROLE_PHRASE[a.min_role] ?? a.min_role} to decide.</p>
-                )}
+                <span className="ml-auto hidden items-center gap-1.5 text-[12px] text-ink-3 sm:flex">
+                  {kind === "failure" ? (
+                    <>
+                      <Kbd>A</Kbd> retry <Kbd>S</Kbd> skip <Kbd>R</Kbd> stop
+                    </>
+                  ) : kind === "question" ? (
+                    <>
+                      <Kbd>A</Kbd> send <Kbd>R</Kbd> dismiss
+                    </>
+                  ) : (
+                    <>
+                      <Kbd>A</Kbd> approve <Kbd>R</Kbd> reject
+                    </>
+                  )}
+                </span>
               </div>
               {kind === "question" && <p className="mt-3 text-[12.5px] text-ink-3">If you dismiss it, the agent continues with its own judgment.</p>}
               {changes.length > 0 && <p className="mt-3 text-[12.5px] text-ink-3">Your changes are checked against the approval policy again before anything runs.</p>}

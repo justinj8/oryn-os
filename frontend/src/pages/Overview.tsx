@@ -11,6 +11,7 @@ import { RunRoute } from "@/components/runs/RouteBoard";
 import { Button, cx, DeltaText, Empty, ErrorNote, PageHeader, Segmented, Skeleton, StatusDot, Tag, type Delta } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 import { useNow } from "@/hooks/useNow";
+import { useWaiting } from "@/hooks/useWaiting";
 import { changeOf, pointsOf } from "@/lib/deltas";
 import { cost, duration, num, pct, usd } from "@/lib/format";
 import { PRESETS } from "@/lib/presets";
@@ -97,6 +98,8 @@ function UpNext() {
     >
       {q.isLoading ? (
         <Skeleton className="m-3 h-24" />
+      ) : q.error ? (
+        <ErrorNote error={q.error} what="The calendar" onRetry={q.refetch} />
       ) : items.length ? (
         <ul>
           {items.map((i) => {
@@ -163,7 +166,7 @@ export default function Overview() {
   const ts = useQuery({ queryKey: ["metrics", "ts", tid, range], queryFn: () => api.get<S["TimeseriesPoint"][]>("/api/metrics/timeseries", { range }) });
   const agents = useQuery({ queryKey: ["metrics", "agents", tid, range], queryFn: () => api.get<S["AgentLeaderboardRow"][]>("/api/metrics/agents", { range }) });
   const runs = useQuery({ queryKey: ["runs", "board", tid], queryFn: () => api.get<S["RunPage"]>("/api/runs", { limit: 12 }) });
-  const pending = useQuery({ queryKey: ["approvals", "pending", tid], queryFn: () => api.get<S["ApprovalOut"][]>("/api/approvals", { status: "pending" }) });
+  const { query: pending, mine: waiting } = useWaiting();
   const activity = useActivity(8);
   const fire = useMutation({
     mutationFn: () => api.post<S["IngestOut"]>("/api/simulate/events", { type: PRESETS[0].type, payload: PRESETS[0].payload(tenant?.slug) }),
@@ -178,7 +181,7 @@ export default function Overview() {
   const p = d?.previous ?? null;
   const points = ts.data ?? [];
   const live = (runs.data?.items ?? []).filter((r) => r.status === "running" || r.status === "waiting_approval");
-  const waiting = pending.data ?? [];
+  const running = live.filter((r) => r.status === "running").length;
   const first = user?.name?.split(" ")[0];
   const today = new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
   const series: Record<Metric, { label: string; data: { day: string; value: number }[]; format: (n: number) => string }> = {
@@ -227,7 +230,7 @@ export default function Overview() {
                   <B>{num(Math.round(d.minutes_saved / 60))} hours</B> of work.
                 </span>
               ) : (
-                <span className="font-normal text-ink-2">Gathering the numbers…</span>
+                !m.error && <span className="font-normal text-ink-2">Gathering the numbers…</span>
               )}
             </p>
           </div>
@@ -241,13 +244,13 @@ export default function Overview() {
               </Link>
             )}
             <span className="glass floating flex items-center gap-2 rounded-full px-3 py-1.5 text-[13px] text-ink-2 [text-shadow:none]">
-              <span className={cx("h-2 w-2 rounded-full", live.length ? "beacon bg-accent" : "bg-idle")} aria-hidden />
-              {live.length ? `${live.length} running` : "Nothing running"}
+              <span className={cx("h-2 w-2 rounded-full", running ? "beacon bg-accent" : "bg-idle")} aria-hidden />
+              {running ? `${running} running` : "Nothing running"}
             </span>
           </div>
         </header>
 
-        <ErrorNote error={m.error} />
+        <ErrorNote error={m.error} what="The numbers" onRetry={m.refetch} />
         <section className="card mt-7 overflow-hidden">
           {d ? (
             <div role="tablist" aria-label="Metric" className="grid grid-cols-2 divide-x divide-line/70 border-b border-line/70 lg:grid-cols-4">
@@ -264,10 +267,16 @@ export default function Overview() {
               <MetricTab on={metric === "cost"} onClick={() => setMetric("cost")} label="Model cost" value={cost(d.llm_cost_usd)} delta={changeOf(d.llm_cost_usd, p?.llm_cost_usd, range, "none")} trend={trend("cost")} />
             </div>
           ) : (
-            <Skeleton className="m-4 h-20" />
+            !m.error && <Skeleton className="m-4 h-20" />
           )}
           <div className="bg-pane px-3 pt-3 pb-2">
-            {ts.data ? <MetricChart key={metric} label={series[metric].label} data={series[metric].data} format={series[metric].format} /> : <Skeleton className="h-60" />}
+            {ts.data ? (
+              <MetricChart key={metric} label={series[metric].label} data={series[metric].data} format={series[metric].format} />
+            ) : ts.error ? (
+              <ErrorNote error={ts.error} what="The chart" onRetry={ts.refetch} />
+            ) : (
+              <Skeleton className="h-60" />
+            )}
           </div>
         </section>
 
@@ -302,8 +311,12 @@ export default function Overview() {
                   );
                 })}
               </ul>
+            ) : pending.error ? (
+              <ErrorNote error={pending.error} what="What needs you" onRetry={pending.refetch} />
+            ) : pending.isLoading ? (
+              <Skeleton className="m-3 h-24" />
             ) : (
-              <p className="px-3 py-6 text-center text-[13px] text-ink-3">Nothing is waiting on a decision.</p>
+              <p className="px-3 py-6 text-center text-[13px] text-ink-3">Nothing is waiting on you.</p>
             )}
           </Panel>
 
@@ -317,6 +330,8 @@ export default function Overview() {
           >
             {runs.isLoading ? (
               <Skeleton className="m-3 h-24" />
+            ) : runs.error ? (
+              <ErrorNote error={runs.error} what="Runs" onRetry={runs.refetch} />
             ) : live.length ? (
               <div>
                 {live.slice(0, 4).map((r) => (
@@ -346,6 +361,8 @@ export default function Overview() {
               <ActivityList items={activity.data.slice(0, 5)} />
             ) : activity.isLoading ? (
               <Skeleton className="m-3 h-24" />
+            ) : activity.error ? (
+              <ErrorNote error={activity.error} what="Activity" onRetry={activity.refetch} />
             ) : (
               <p className="px-3 py-6 text-center text-[13px] text-ink-3">Failures, approvals and outcomes will show up here.</p>
             )}
@@ -359,7 +376,7 @@ export default function Overview() {
                 ["Hours saved", num(Math.round(d.minutes_saved / 60)), `${usd(d.labor_savings_usd)} of work`],
                 ["Meetings booked", num(d.meetings_booked), null],
                 ["Tickets resolved", num(d.tickets_resolved), null],
-                ["Typical run (p95)", duration(d.p95_duration_s), null],
+                ["Typical run", duration(d.p50_duration_s), `1 in 20 takes over ${duration(d.p95_duration_s)}`],
                 ["Waiting for approval", num(d.approvals_pending), d.in_flight ? `${d.in_flight} live` : null],
               ] as [string, string, string | null][]
             ).map(([label, value, note]) => (
@@ -423,6 +440,12 @@ export default function Overview() {
                 </tbody>
               </table>
             </div>
+          ) : agents.error ? (
+            <div className="px-4 pb-4">
+              <ErrorNote error={agents.error} what="Agents" onRetry={agents.refetch} />
+            </div>
+          ) : agents.isLoading ? (
+            <Skeleton className="m-4 h-20" />
           ) : (
             <Empty title="No agent activity in this range" />
           )}

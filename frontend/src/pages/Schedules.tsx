@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Play, Plus, Trash2 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
@@ -10,6 +10,7 @@ import { ModelSelect } from "@/components/models/ModelSelect";
 import { Button, cx, Empty, ErrorNote, PageHeader, Section, Segmented, Skeleton, Switch } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 import { ago, humanize } from "@/lib/format";
+import { usePageTitle } from "@/lib/title";
 
 type Schedule = S["ScheduleOut"];
 type Spec = Omit<S["ScheduleSpec"], "cadence"> & { cadence: Cadence };
@@ -392,9 +393,7 @@ export default function Schedules() {
   const q = useQuery({ queryKey: ["schedules", tenant?.tenant_id], queryFn: () => api.get<Schedule[]>("/api/schedules") });
   const tz = useQuery({ queryKey: ["schedule-defaults", tenant?.tenant_id], queryFn: () => api.get<S["DefaultsOut"]>("/api/schedules/defaults") });
   const current = q.data?.find((s) => s.id === scheduleId);
-  useEffect(() => {
-    document.title = "Schedules · Oryn OS";
-  }, []);
+  usePageTitle("Schedules");
   const tenantTz = tz.data?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC";
 
   return (

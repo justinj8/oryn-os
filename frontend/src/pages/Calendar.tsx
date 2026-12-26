@@ -33,6 +33,7 @@ import {
 import { useToast } from "@/components/ui/toast";
 import { humanize } from "@/lib/format";
 import { isPageKey } from "@/lib/keys";
+import { usePageTitle } from "@/lib/title";
 
 type Item = S["CalendarItem"];
 type View = "week" | "month" | "agenda";
@@ -748,9 +749,7 @@ export default function Calendar() {
   });
   const items = layers.size ? (q.data?.items ?? []) : [];
 
-  useEffect(() => {
-    document.title = "Calendar · Oryn OS";
-  }, []);
+  usePageTitle("Calendar");
   useEffect(() => {
     try {
       localStorage.setItem(STORE, JSON.stringify([...layers]));

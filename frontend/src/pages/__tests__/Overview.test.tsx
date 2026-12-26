@@ -61,3 +61,26 @@ test("up next says so when the calendar is clear", async () => {
   setup();
   expect(await screen.findByText(/Nothing on the calendar/)).toBeInTheDocument();
 });
+
+test("only what you can decide is waiting on you, and a failed load never reads as nothing", async () => {
+  const { setAuth } = await import("@/api/client");
+  localStorage.setItem("oryn.token", "tok");
+  localStorage.setItem("oryn.tenant", "t1");
+  localStorage.setItem("oryn.session", JSON.stringify({ user: { id: "u", email: "e", name: "N" }, memberships: [{ tenant_id: "t1", slug: "n", name: "N", role: "operator" }] }));
+  setAuth({ token: "tok", tenantId: "t1" });
+  const request = { run_id: "r", run_title: "T", status: "pending", min_role: "operator", action_args: {}, requested_at: inHours(0) };
+  mockApi({
+    "/api/metrics/overview": metrics,
+    "/api/approvals": [
+      { ...request, id: "a", description: "Mine to decide", can_decide: true },
+      { ...request, id: "b", description: "Somebody else's", can_decide: false },
+    ],
+  });
+  renderWithApp(<Overview />);
+  expect(await screen.findByText("1 waiting on you")).toBeInTheDocument();
+  expect(screen.queryByText("Somebody else's")).not.toBeInTheDocument();
+  // Runs aren't mocked, so that panel failed: it says so and offers another go.
+  expect(await screen.findByText(/^Runs didn't load/)).toBeInTheDocument();
+  expect(screen.queryByText("Nothing in flight right now")).not.toBeInTheDocument();
+  setAuth({ token: null, tenantId: null });
+});

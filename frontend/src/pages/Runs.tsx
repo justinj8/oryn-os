@@ -12,6 +12,7 @@ import { useNow } from "@/hooks/useNow";
 import { ago, cost, duration } from "@/lib/format";
 import { isPageKey } from "@/lib/keys";
 import { STATUS, statusOf, type RunStatus } from "@/lib/status";
+import { usePageTitle } from "@/lib/title";
 
 const FILTERS: (RunStatus | "")[] = ["", "running", "waiting_approval", "completed", "escalated", "failed", "cancelled"];
 type Run = S["RunOut"];
@@ -75,9 +76,7 @@ export default function Runs() {
   const sentinel = useRef<HTMLDivElement>(null);
   const rerun = useRerun(menuRun?.id ?? "");
 
-  useEffect(() => {
-    document.title = "Runs · Oryn OS";
-  }, []);
+  usePageTitle("Runs");
   useEffect(() => {
     const next = new URLSearchParams(params);
     if (q) next.set("q", q);
