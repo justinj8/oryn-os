@@ -51,6 +51,17 @@ conversation. Transient tool errors fail the step, and Temporal retries it from 
 permanent errors go back to the model as tool results. Spans are written on a separate connection pool
 in their own short transactions, so the trace survives even when the step rolls back.
 
+A step runs again after a failure, so whatever reaches a customer is keyed to be found: a text or email by
+run, step, recipient and which one it is, and a booking by its slot, which an exclusion constraint lets only
+one customer have. Each model call has a time limit; past it, the agent's backup model answers.
+
+### What an agent knows
+Its system prompt holds its instructions, its lessons and the business's name. Lessons are rows in `memories`
+with `kind = "lesson"`, written by people (`/api/agents/{id}/lessons`), at most 30 an agent. What it
+remembers about the run's customer goes in the step's first message, and each message says the day and time
+where the business is, by the run's own clock, so the prompt stays the same between calls and can be cached.
+The agent's span records all of it under `input.knew`, which the trace shows as "What it knew".
+
 ### Making and trying agents
 Each agent has a `key` (what workflows, schedules and hand-offs name) and a `role`, which now means what
 it's built on: its starting tools and which Replay script plays it offline. The five built-ins have

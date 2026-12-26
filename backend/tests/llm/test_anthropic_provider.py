@@ -96,3 +96,58 @@ async def test_anthropic_429_raises_rate_limited() -> None:
             model="claude-opus-5-5", system="s", messages=[ChatMessage(role="user", content="x")], tools=[]
         )
     assert classify_error(ei.value) is ErrorClass.rate_limited
+
+
+async def test_what_repeats_between_calls_is_cached_and_counted() -> None:
+    seen: list[dict] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(req.content))
+        body = _message([{"type": "text", "text": "ok"}], stop="end_turn")
+        body["usage"] = {
+            "input_tokens": 50,
+            "output_tokens": 30,
+            "cache_read_input_tokens": 4000,
+            "cache_creation_input_tokens": 200,
+        }
+        return httpx.Response(200, json=body)
+
+    p = AnthropicProvider(_client(handler))
+    ask = [ChatMessage(role="user", content="hi")]
+    r = await p.complete(
+        model="claude-opus-5-5", system="You schedule.", messages=ask, tools=default_registry().specs_for([])
+    )
+    assert seen[0]["cache_control"] == {"type": "ephemeral"}  # the conversation so far
+    assert seen[0]["system"] == [
+        {"type": "text", "text": "You schedule.", "cache_control": {"type": "ephemeral"}}  # and tools + instructions
+    ]
+    # Budgets count everything the model read; the cost knows which part was cheaper.
+    assert r.usage.input_tokens == 4250
+    assert (r.usage.cache_read_tokens, r.usage.cache_write_tokens) == (4000, 200)
+
+    await p.complete(model="claude-opus-5-5", system="Draft it.", messages=ask, tools=[])
+    assert "cache_control" not in seen[1] and seen[1]["system"] == "Draft it."  # a one-off isn't worth storing
+
+
+def test_a_failed_tool_result_is_marked_as_an_error() -> None:
+    def tool(content: str) -> dict:
+        m = ChatMessage(role="tool", tool_call_id="t", content=content, now="Monday")
+        return AnthropicProvider._to_wire_messages([m])[0]["content"][0]
+
+    assert tool('{"error": "slot no longer available", "class": "non_retryable"}')["is_error"] is True
+    for fine in ('{"id": "b1"}', '{"error": null}', "[1]", "plain text"):
+        assert "is_error" not in tool(fine)
+
+
+async def test_running_out_of_context_counts_as_cut_off() -> None:
+    p = AnthropicProvider(
+        _client(
+            lambda req: httpx.Response(
+                200, json=_message([{"type": "text", "text": "Half"}], stop="model_context_window_exceeded")
+            )
+        )
+    )
+    r = await p.complete(
+        model="claude-opus-5-5", system="s", messages=[ChatMessage(role="user", content="x")], tools=[]
+    )
+    assert r.stop_reason == "max_tokens"
