@@ -49,7 +49,7 @@ function Row({ a, on, onOpen }: { a: Request; on: boolean; onOpen: () => void })
         <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">{a.description}</span>
         {amount && <span className={cx("shrink-0 font-figure text-[13px]", on ? "text-white" : "text-ink")}>{amount}</span>}
       </span>
-      <span className={cx("mt-0.5 flex items-center gap-2 pl-4 text-[12px]", on ? "text-white/80" : "text-ink-3")}>
+      <span className={cx("mt-0.5 flex items-center gap-2 pl-4 text-[12px]", on ? "text-white/85" : "text-ink-3")}>
         <span className="flex shrink-0 items-center gap-1" title={KIND_LABEL[kind]}>
           <Icon size={11} aria-hidden />
           <span className="sr-only">{KIND_LABEL[kind]}</span>

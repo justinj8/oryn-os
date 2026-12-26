@@ -50,7 +50,7 @@ function RunRow({ run, selected, fresh, onOpen, onMenu }: { run: Run; selected: 
       <div className="flex items-baseline gap-2">
         <StatusDot status={run.status} className={cx("translate-y-[-1px]", selected && "ring-2 ring-white/70")} />
         <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">{run.title || "Untitled run"}</span>
-        <span className={cx("shrink-0 text-[11.5px] tabular-nums", selected ? "text-white/80" : "text-ink-3")} title={new Date(run.started_at).toLocaleString()}>
+        <span className={cx("shrink-0 text-[11.5px] tabular-nums", selected ? "text-white/85" : "text-ink-3")} title={new Date(run.started_at).toLocaleString()}>
           {ago(run.started_at)}
         </span>
       </div>
@@ -58,7 +58,7 @@ function RunRow({ run, selected, fresh, onOpen, onMenu }: { run: Run; selected: 
         <span className="min-w-0 flex-1 truncate">{route}</span>
         <span className={cx("shrink-0", !selected && st.text)}>{st.label}</span>
       </div>
-      <div className={cx("mt-0.5 flex gap-3 pl-4 text-[11.5px] tabular-nums", selected ? "text-white/75" : "text-ink-3")}>
+      <div className={cx("mt-0.5 flex gap-3 pl-4 text-[11.5px] tabular-nums", selected ? "text-white/85" : "text-ink-3")}>
         <span>
           <Elapsed run={run} />
         </span>
