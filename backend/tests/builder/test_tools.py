@@ -58,9 +58,11 @@ def test_parallel_branches_with_the_same_agent() -> None:
 
 
 def test_scheduled_notification_without_a_recipient() -> None:
-    defn = flow({"id": "n", "type": "notify", "channel": "sms", "template": "x"}, event="schedule.weekly")
+    defn = flow({"id": "n", "type": "notify", "channel": "sms", "template": "follow_up"}, event="schedule.weekly")
     assert any("no customer" in m for m in messages(defn))
-    ok = flow({"id": "n", "type": "notify", "channel": "sms", "template": "x", "to": "+1555"}, event="schedule.weekly")
+    ok = flow(
+        {"id": "n", "type": "notify", "channel": "sms", "template": "follow_up", "to": "+1555"}, event="schedule.weekly"
+    )
     assert messages(ok) == []
 
 

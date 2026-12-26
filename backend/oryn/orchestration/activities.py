@@ -63,8 +63,10 @@ from oryn.orchestration.models import (
     SpanEventInput,
     UpdateApprovalInput,
 )
-from oryn.orchestration.templates import notification_scope, render
+from oryn.orchestration.templates import TEAM_TEMPLATES, is_known, notification_scope, render
 from oryn.tools.registry import ToolArgsError, ToolContext, ToolRegistry, default_registry
+from oryn.workflows.dsl import CUSTOMER, recipient_role
+from oryn.workflows.recipients import ROLE_WORDS, members_with, team_scope
 
 DEFAULT_MINUTES_SAVED = {
     "meeting_booked": 20,
@@ -296,35 +298,51 @@ class OrynActivities:
 
     @activity.defn(name="send_notification")
     async def send_notification(self, inp: NotifyInput) -> None:
-        scope = notification_scope(inp.trigger, inp.blackboard)
-        subject, body = render(inp.step.template, scope)
-        if inp.step.channel == "email":
-            to = (
-                render(inp.step.to, scope)[1]
-                if inp.step.to
-                else (inp.trigger.get("email") or inp.blackboard.get("contact_email"))
-            )
-        else:
-            to = (
-                render(inp.step.to, scope)[1]
-                if inp.step.to
-                else (inp.trigger.get("phone") or inp.blackboard.get("contact_phone"))
-            )
+        step, scope = inp.step, notification_scope(inp.trigger, inp.blackboard)
         sink = self._sink(inp.tenant_id, inp.run_id, inp.time_offset_seconds)
-        if not to:
-            await sink.event(SpanKind.notify, f"notify skipped: no {inp.step.channel} address", status="error")
-            return
-        key = f"{inp.run_id}:{inp.step.id}:notify"
+        kind, role = "email" if step.channel == "email" else "text", recipient_role(step.to)
+
+        async def not_sent(why: str) -> None:
+            await sink.event(SpanKind.notify, f"{kind} not sent: {why}", {"to": step.to}, status="error")
+
+        if step.message is None and not is_known(step.template):
+            return await not_sent(f"'{step.template}' isn't a ready-made message")
+        key = f"{inp.run_id}:{step.id}:notify"
         async with tenant_session(inp.tenant_id) as s:
+            if step.message is None and step.template in TEAM_TEMPLATES:
+                scope |= await team_scope(s, inp.run_id, inp.trigger)
+            to: list[tuple[str, str]]  # (address, idempotency key)
+            if role is not None:
+                people = await members_with(s, role)
+                if step.channel == "sms":
+                    return await not_sent("people in the workspace have no phone number on file")
+                if not people:
+                    return await not_sent(f"no one in the workspace is {ROLE_WORDS[role]}")
+                to = [(u.email, f"{key}:{u.id}") for u in people]
+            else:
+                field = "email" if step.channel == "email" else "phone"
+                address = (
+                    render(step.to, scope)[1]
+                    if step.to and step.to != CUSTOMER
+                    else (inp.trigger.get(field) or inp.blackboard.get(f"contact_{field}"))
+                )
+                if not address:
+                    await sink.event(SpanKind.notify, f"notify skipped: no {step.channel} address", status="error")
+                    return
+                to = [(address, key)]
+            subject, body = render(step.template, scope, step.message)
             connectors = await build_connector_set(
                 s, inp.tenant_id, self.settings, now=OffsetClock(inp.time_offset_seconds).now
             )
-            if inp.step.channel == "email":
-                await connectors.messaging.send_email(to, subject, body, key)
-            else:
-                await connectors.messaging.send_sms(to, body, key)
+            for address, k in to:
+                if step.channel == "email":
+                    await connectors.messaging.send_email(address, subject, body, k)
+                else:
+                    await connectors.messaging.send_sms(address, body, k)
         await sink.event(
-            SpanKind.notify, f"{inp.step.channel} → {to}", {"subject": subject, "template": inp.step.template}
+            SpanKind.notify,
+            f"{step.channel} → {', '.join(a for a, _ in to)}"[:200],
+            {"subject": subject, "template": None if step.message else step.template, "body": body},
         )
 
     @activity.defn(name="channel_message")

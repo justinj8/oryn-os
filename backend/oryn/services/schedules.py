@@ -28,10 +28,6 @@ from oryn.workflows.dsl import AgentStep, ApprovalStep, FailurePolicy, Trigger, 
 
 MAX_SCAN = 2000
 LATE_AFTER = timedelta(minutes=5)  # a fire this late counts as missed (downtime), see catch_up
-DEFAULT_CADENCE = {
-    "schedule.weekly": Cadence(kind="weekly", weekdays=[0], times=["09:00"]),
-    "schedule.daily": Cadence(kind="daily", times=["08:00"]),
-}
 
 
 class ScheduleSpec(BaseModel):
@@ -345,7 +341,8 @@ async def resync_all(client: Client) -> int:
 
 async def ensure_default_schedule(s: AsyncSession, tenant_id: uuid.UUID, wf: Workflow) -> Schedule | None:
     """A workflow that says 'Every Monday …' gets a task that actually runs it, unless it has one."""
-    cadence = DEFAULT_CADENCE.get(wf.trigger_event)
+    version = await s.get(WorkflowVersion, wf.current_version_id) if wf.current_version_id else None
+    cadence = WorkflowDefinition.model_validate(version.definition).trigger.runs_on if version else None
     if cadence is None:
         return None
     has = (await s.execute(select(Schedule.id).where(Schedule.workflow_id == wf.id).limit(1))).first()

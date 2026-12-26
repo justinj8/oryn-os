@@ -19,6 +19,7 @@ from oryn.orchestration.models import (
     RequestApprovalInput,
 )
 from oryn.workflows.dsl import NotifyStep
+from tests.factories import make_member, make_tenant
 
 ENV = ActivityEnvironment()
 SLOT = {"starts_at": "2026-11-17T15:00:00Z", "ends_at": "2026-11-17T15:30:00Z", "title": "Consult"}
@@ -123,6 +124,84 @@ async def test_send_notification_renders_template(acts, tenant, run_row) -> None
     async with owner_session() as s:
         msg = (await s.execute(select(SbMessage))).scalar_one()
     assert msg.to_addr == "dana@example.com" and "Dana" in msg.body
+
+
+def _notify(tenant, run_row, trigger=None, **step) -> NotifyInput:
+    return NotifyInput(
+        tenant_id=tenant.id,
+        run_id=run_row,
+        step=NotifyStep(id="n", **step),
+        trigger=trigger or {"name": "Dana Reyes", "email": "dana@example.com", "phone": "+15550101"},
+        blackboard={},
+    )
+
+
+async def _sent() -> list[SbMessage]:
+    async with owner_session() as s:
+        return list((await s.execute(select(SbMessage).order_by(SbMessage.to_addr))).scalars())
+
+
+async def _notify_spans() -> list[Span]:
+    async with owner_session() as s:
+        return list((await s.execute(select(Span).where(Span.kind == SpanKind.notify))).scalars())
+
+
+async def test_a_message_to_the_owner_goes_to_the_owners_and_not_the_customer(acts, tenant, run_row) -> None:
+    a = await make_member(tenant, Role.owner, "ana@acme.test")
+    b = await make_member(tenant, Role.owner, "bo@acme.test")
+    await make_member(tenant, Role.admin, "admin@acme.test")
+    other = await make_tenant("other")
+    await make_member(other, Role.owner, "owner@other.test")
+    async with owner_session() as s:
+        s.add(
+            Span(
+                tenant_id=tenant.id,
+                run_id=run_row,
+                kind=SpanKind.agent,
+                name="Sales · qualify",
+                output={"summary": "Qualified; wants a heat pump."},
+                started_at=datetime.now(UTC),
+            )
+        )
+    inp = _notify(tenant, run_row, channel="email", template="team_update", to="role:owner")
+    await ENV.run(acts.send_notification, inp)
+    await ENV.run(acts.send_notification, inp)  # a retry sends nothing twice
+    sent = await _sent()
+    assert [m.to_addr for m in sent] == [a.email, b.email]
+    assert "Sales: Qualified; wants a heat pump." in sent[0].body and "Name: Dana Reyes" in sent[0].body
+
+
+async def test_a_message_in_the_persons_own_words(acts, tenant, run_row) -> None:
+    words = "Thanks {{first_name}}. We'll call you today."
+    await ENV.run(acts.send_notification, _notify(tenant, run_row, channel="email", message=words, to="customer"))
+    (msg,) = await _sent()
+    assert (msg.to_addr, msg.subject, msg.body) == (
+        "dana@example.com",
+        "Thanks Dana",
+        "Thanks Dana. We'll call you today.",
+    )
+
+
+async def test_texting_a_member_or_an_unfilled_role_sends_nothing_and_says_why(acts, tenant, run_row) -> None:
+    await make_member(tenant, Role.owner, "ana@acme.test")
+    await ENV.run(
+        acts.send_notification, _notify(tenant, run_row, channel="sms", template="team_update", to="role:owner")
+    )
+    await ENV.run(
+        acts.send_notification, _notify(tenant, run_row, channel="email", template="team_update", to="role:admin")
+    )
+    assert await _sent() == []
+    names = sorted(s.name for s in await _notify_spans() if s.status == "error")
+    assert names == [
+        "email not sent: no one in the workspace is an admin",
+        "text not sent: people in the workspace have no phone number on file",
+    ]
+
+
+async def test_a_made_up_template_name_is_never_sent_as_the_message(acts, tenant, run_row) -> None:
+    await ENV.run(acts.send_notification, _notify(tenant, run_row, channel="email", template="the_owner_a_summary"))
+    assert await _sent() == []
+    assert "isn't a ready-made message" in (await _notify_spans())[0].name
 
 
 async def test_record_outcome_uses_minutes_saved(acts, tenant, run_row) -> None:

@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from oryn.core.db import owner_session
 from oryn.core.tenancy import Role
-from oryn.models import Approval, ApprovalStatus, AuditLog, Run, RunStatus, SbCalendarEvent, Schedule
+from oryn.models import Approval, ApprovalStatus, AuditLog, Run, RunStatus, SbCalendarEvent, Schedule, Tenant
 from tests.factories import auth_headers, make_member
 from tests.workflow_factory import make_workflow
 
@@ -130,6 +130,21 @@ async def test_every_monday_workflows_get_a_schedule(api, tenant) -> None:
     again = {**weekly, "steps": [{**weekly["steps"][0], "goal": "Send KPIs to the owner"}]}
     await api.post(f"/api/workflows/{wid}/versions", headers=h, json={"definition": again})
     assert len((await api.get("/api/schedules", headers=h)).json()) == 1  # not duplicated
+
+
+async def test_a_workflow_runs_on_the_days_and_times_it_says_in_the_workspace_zone(api, tenant) -> None:
+    async with owner_session() as s:
+        (await s.get(Tenant, tenant.id)).settings = {"timezone": "America/Chicago"}
+    cadence = {"kind": "weekly", "weekdays": [1], "times": ["16:00"]}
+    d = {
+        "name": "Tuesday report",
+        "trigger": {"event": "schedule.weekly", "cadence": cadence},
+        "steps": [{"id": "r", "type": "agent", "role": "reporting", "goal": "Send KPIs"}],
+    }
+    h = await _h(tenant)
+    assert (await api.post("/api/workflows", headers=h, json={"definition": d})).status_code == 201
+    (sched,) = (await api.get("/api/schedules", headers=h)).json()
+    assert (sched["description"], sched["timezone"]) == ("Every Tuesday at 16:00", "America/Chicago")
 
 
 # ---------------------------------------------------------------- calendar

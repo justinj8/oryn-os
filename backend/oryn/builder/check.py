@@ -26,8 +26,7 @@ from oryn.workflows.dsl import (
     step_targets,
     validate_definition,
 )
-
-ROLE_WORDS = {Role.viewer: "a viewer", Role.operator: "a manager", Role.admin: "an admin", Role.owner: "an owner"}
+from oryn.workflows.recipients import ROLE_WORDS
 
 
 class Finding(BaseModel):
