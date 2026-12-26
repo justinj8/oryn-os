@@ -138,6 +138,7 @@ class FinalizeInput(_TenantRun):
 class FlagForHumanInput(_TenantRun):
     conversation_id: uuid.UUID
     reason: str
+    not_resolved: str | None = None  # key of the "ticket resolved" outcome this takes back, if there is one
 
 
 class SpanEventInput(_TenantRun):

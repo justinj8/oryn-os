@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
@@ -381,6 +381,8 @@ class OrynActivities:
             conv = await s.get(Conversation, inp.conversation_id)
             if conv:
                 conv.status = "needs_human"
+            if inp.not_resolved:
+                await s.execute(delete(Outcome).where(Outcome.idempotency_key == inp.not_resolved))
         await self._sink(inp.tenant_id, inp.run_id, inp.time_offset_seconds).event(
             SpanKind.decision,
             f"conversation needs a person: {inp.reason}"[:200],

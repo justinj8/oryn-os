@@ -18,7 +18,7 @@ from temporalio.exceptions import ActivityError
 
 with workflow.unsafe.imports_passed_through():
     from oryn.agents.state import ActionOutcome, AgentStepInput, AgentStepOutput
-    from oryn.models import AgentKey, MemoryScope, RequestKind, RunStatus
+    from oryn.models import AgentKey, MemoryScope, OutcomeType, RequestKind, RunStatus
     from oryn.orchestration.activities import OrynActivities
     from oryn.orchestration.approval_loop import ApprovalLoopCtx, run_approval_loop
     from oryn.orchestration.failures import action_error, activity_message
@@ -265,14 +265,18 @@ class ConversationWorkflow:
             to = self._speaker(out.handoff.role)
             return await self._settle(to, await self._agent(to, text or out.handoff.goal), text, depth + 1)
         if out.status == "finished":
-            if out.outcome:
+            if out.outcome and not (
+                out.outcome is OutcomeType.ticket_resolved
+                and self.escalated
+                and workflow.patched("resolved-only-without-a-person")
+            ):
                 await self._quick(
                     OrynActivities.record_outcome,
                     OutcomeInput(
                         **self._base,
                         type=out.outcome,
                         value_usd=out.outcome_value_usd or 0,
-                        key=f"{self._base['run_id']}:{who.thread}:{self.turns}:{out.outcome.value}",
+                        key=self._outcome_key(out.outcome, who),
                     ),
                 )
             return AgentReply(text=out.reply_text or out.summary, status="ok")
@@ -294,12 +298,26 @@ class ConversationWorkflow:
             )
         return AgentReply(text=SOMETHING_WRONG, status="escalated")
 
+    def _outcome_key(self, outcome: OutcomeType, who: _Speaker) -> str:
+        """A chat resolves one ticket however many turns it takes; anything else counts each time it happens.
+        The first execution's id stands for the chat: it survives continue-as-new, and the same customer
+        coming back next week gets a new one."""
+        chat = workflow.info().first_execution_run_id
+        if outcome is OutcomeType.ticket_resolved:
+            return f"chat:{chat}:{outcome.value}"
+        return f"chat:{chat}:{who.thread}:{self.turns}:{outcome.value}"
+
     async def _hand_to_person(self, reason: str) -> None:
         assert self.inp
         self.escalated = reason
         await self._quick(
             OrynActivities.flag_for_human,
-            FlagForHumanInput(**self._base, conversation_id=self.inp.conversation_id, reason=reason),
+            FlagForHumanInput(
+                **self._base,
+                conversation_id=self.inp.conversation_id,
+                reason=reason,
+                not_resolved=self._outcome_key(OutcomeType.ticket_resolved, self._speaker()),
+            ),
         )
 
     def _add_pending(self, approval_id: Any, requested: dict[str, Any]) -> None:
