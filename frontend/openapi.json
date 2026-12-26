@@ -1968,6 +1968,210 @@
         }
       }
     },
+    "/api/me/alerts": {
+      "get": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "Read",
+        "operationId": "read_api_me_alerts_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Tenant-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertsOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "Change",
+        "operationId": "change_api_me_alerts_patch",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Tenant-Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlertsIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertsOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/me/alerts/test": {
+      "post": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "Test",
+        "description": "Sends the person one email, now, and says how that went: a mail server's refusal is an answer, not an error.",
+        "operationId": "test_api_me_alerts_test_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Tenant-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestEmailOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/webhooks/{tenant_slug}/events/{event_type}": {
       "post": {
         "tags": [
@@ -8699,6 +8903,45 @@
         ],
         "title": "AgentVersionOut"
       },
+      "AlertsIn": {
+        "properties": {
+          "requests": {
+            "$ref": "#/components/schemas/Wants"
+          }
+        },
+        "type": "object",
+        "required": [
+          "requests"
+        ],
+        "title": "AlertsIn"
+      },
+      "AlertsOut": {
+        "properties": {
+          "requests": {
+            "$ref": "#/components/schemas/Wants"
+          },
+          "email": {
+            "type": "string",
+            "title": "Email"
+          },
+          "email_on": {
+            "type": "boolean",
+            "title": "Email On"
+          },
+          "can_decide": {
+            "type": "boolean",
+            "title": "Can Decide"
+          }
+        },
+        "type": "object",
+        "required": [
+          "requests",
+          "email",
+          "email_on",
+          "can_decide"
+        ],
+        "title": "AlertsOut"
+      },
       "ApiKeyCreated": {
         "properties": {
           "id": {
@@ -9994,29 +10237,7 @@
         ],
         "title": "DraftOut"
       },
-      "EscalationPolicy": {
-        "properties": {
-          "timeout_seconds": {
-            "type": "integer",
-            "title": "Timeout Seconds",
-            "default": 3600
-          },
-          "ladder": {
-            "items": {
-              "$ref": "#/components/schemas/Role"
-            },
-            "type": "array",
-            "title": "Ladder",
-            "default": [
-              "operator",
-              "admin",
-              "owner"
-            ]
-          }
-        },
-        "type": "object",
-        "title": "EscalationPolicy"
-      },
+      "EscalationPolicy": {},
       "Expectation": {
         "properties": {
           "kind": {
@@ -13169,6 +13390,30 @@
         ],
         "title": "TemplateOut"
       },
+      "TestEmailOut": {
+        "properties": {
+          "sent_to": {
+            "type": "string",
+            "title": "Sent To"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Problem"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sent_to"
+        ],
+        "title": "TestEmailOut"
+      },
       "TestIn": {
         "properties": {
           "name": {
@@ -13699,6 +13944,15 @@
           "seconds"
         ],
         "title": "WaitStep"
+      },
+      "Wants": {
+        "type": "string",
+        "enum": [
+          "every",
+          "reaches_me",
+          "never"
+        ],
+        "title": "Wants"
       },
       "WorkflowDefinition": {
         "properties": {
