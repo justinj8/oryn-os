@@ -55,7 +55,9 @@ async def test_an_operator_teaches_and_everyone_can_read_it(client, tenant) -> N
     assert r.json()["source_run_id"] == str(run_id)
     twice = await client.post(url, headers=h[Role.operator], json={"content": RULE})
     assert twice.json()["id"] == r.json()["id"]
-    assert (await client.get(url, headers=h[Role.viewer])).json() == [r.json()]
+    assert r.json()["can_change"] is True
+    seen = (await client.get(url, headers=h[Role.viewer])).json()
+    assert seen == [{**r.json(), "can_change": False}]
     # It's a lesson, not one of the facts agents noted.
     assert (await client.get("/api/memories", headers=h[Role.viewer])).json() == []
 

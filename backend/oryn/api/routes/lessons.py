@@ -42,6 +42,7 @@ class LessonOut(BaseModel):
     created_by_name: str | None  # None when it came through an API key, or the person has left
     created_at: datetime
     source_run_id: uuid.UUID | None
+    can_change: bool  # whether the person asking may reword or remove it
 
 
 async def _agent(s: AsyncSession, agent_id: uuid.UUID) -> Agent:
@@ -51,18 +52,24 @@ async def _agent(s: AsyncSession, agent_id: uuid.UUID) -> Agent:
     return a
 
 
+def _may_change(m: Memory, ctx: TenantContext) -> bool:
+    """An admin, or whoever taught it."""
+    if role_at_least(ctx.role, Role.admin):
+        return True
+    return role_at_least(ctx.role, Role.operator) and ctx.user_id is not None and m.created_by == ctx.user_id
+
+
 async def _lesson(s: AsyncSession, a: Agent, lesson_id: uuid.UUID, ctx: TenantContext) -> Memory:
-    """The lesson, if this person may change it: an admin, or whoever taught it."""
+    """The lesson, if this person may change it."""
     m = (await s.execute(lessons_of(a.key).where(Memory.id == lesson_id))).scalar_one_or_none()
     if m is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "lesson not found")
-    mine = ctx.user_id is not None and m.created_by == ctx.user_id
-    if not mine and not role_at_least(ctx.role, Role.admin):
+    if not _may_change(m, ctx):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "only an admin or the person who taught it can change this")
     return m
 
 
-async def _out(s: AsyncSession, lessons: list[Memory]) -> list[LessonOut]:
+async def _out(s: AsyncSession, ctx: TenantContext, lessons: list[Memory]) -> list[LessonOut]:
     ids = {m.created_by for m in lessons if m.created_by}
     names = {i: n for i, n in await s.execute(select(User.id, User.name).where(User.id.in_(ids)))} if ids else {}
     return [
@@ -72,6 +79,7 @@ async def _out(s: AsyncSession, lessons: list[Memory]) -> list[LessonOut]:
             created_by_name=names.get(m.created_by) if m.created_by else None,
             created_at=m.created_at,
             source_run_id=m.source_run_id,
+            can_change=_may_change(m, ctx),
         )
         for m in lessons
     ]
@@ -80,7 +88,7 @@ async def _out(s: AsyncSession, lessons: list[Memory]) -> list[LessonOut]:
 @router.get("", response_model=list[LessonOut])
 async def list_lessons(agent_id: uuid.UUID, ctx: TenantContext = Depends(require_role(Role.viewer))) -> list[LessonOut]:
     async with tenant_session(ctx.tenant_id) as s:
-        return await _out(s, await load_lessons(s, (await _agent(s, agent_id)).key))
+        return await _out(s, ctx, await load_lessons(s, (await _agent(s, agent_id)).key))
 
 
 @router.post("", response_model=LessonOut, status_code=201)
@@ -93,7 +101,7 @@ async def teach(
             raise HTTPException(status.HTTP_404_NOT_FOUND, "run not found")
         known = (await s.execute(lessons_of(a.key).where(Memory.content == body.content))).scalars().first()
         if known:  # sent twice: it already knows
-            return (await _out(s, [known]))[0]
+            return (await _out(s, ctx, [known]))[0]
         count = await s.scalar(select(func.count()).select_from(lessons_of(a.key).subquery()))
         if (count or 0) >= MAX_LESSONS:
             raise HTTPException(
@@ -106,7 +114,7 @@ async def teach(
         await s.flush()
         await s.refresh(m)
         await record_audit(s, ctx, "agent.taught", "agent", a.id, after={"lesson": m.content})
-        return (await _out(s, [m]))[0]
+        return (await _out(s, ctx, [m]))[0]
 
 
 @router.patch("/{lesson_id}", response_model=LessonOut)
@@ -126,7 +134,7 @@ async def reword(
         await record_audit(
             s, ctx, "agent.lesson_changed", "agent", a.id, before={"lesson": before}, after={"lesson": m.content}
         )
-        return (await _out(s, [m]))[0]
+        return (await _out(s, ctx, [m]))[0]
 
 
 @router.delete("/{lesson_id}", status_code=204)
