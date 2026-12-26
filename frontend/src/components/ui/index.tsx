@@ -1,6 +1,7 @@
 import { X } from "lucide-react";
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { createContext, useContext, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { useDialog } from "@/hooks/useDialog";
 import { sentence } from "@/lib/format";
 import { statusOf } from "@/lib/status";
 import { usePageTitle } from "@/lib/title";
@@ -291,19 +292,10 @@ export function ErrorNote({ error, what, onRetry }: { error: unknown; what?: str
 }
 
 /** A sheet that slides in from the edge with a spring, over a dimmed window. Escape or a click outside closes it. */
-export function Drawer({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: string; children: ReactNode }) {
-  const panel = useRef<HTMLElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const back = document.activeElement as HTMLElement | null;
-    panel.current?.focus();
-    const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", k);
-    return () => {
-      window.removeEventListener("keydown", k);
-      back?.focus?.();
-    };
-  }, [open, onClose]);
+type SheetProps = { open: boolean; onClose: () => void; title: string; children: ReactNode };
+
+export function Drawer({ open, onClose, title, children }: SheetProps) {
+  const panel = useDialog<HTMLElement>(open, onClose);
   if (!open) return null;
   // Rendered on <body>: glass panes are the frame for anything fixed inside them, which would trap the sheet.
   return createPortal(
@@ -325,6 +317,34 @@ export function Drawer({ open, onClose, title, children }: { open: boolean; onCl
         </div>
         <div className="flex-1 overflow-y-auto px-5 pb-5">{children}</div>
       </aside>
+    </div>,
+    document.body,
+  );
+}
+
+/** A small box in the middle of the screen, for a question or a short list. */
+export function Dialog({ open, onClose, title, children }: SheetProps) {
+  const box = useDialog<HTMLDivElement>(open, onClose);
+  if (!open) return null;
+  return createPortal(
+    <div className="fixed inset-0 z-50 flex animate-[dim_200ms_ease-out] items-center justify-center bg-black/25 p-4" onMouseDown={onClose} role="presentation">
+      <div
+        ref={box}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        onMouseDown={(e) => e.stopPropagation()}
+        className="material max-h-full w-full max-w-sm animate-[pop_240ms_var(--ease-spring)] overflow-y-auto rounded-2xl p-5 shadow-[var(--pop-shadow)] outline-none"
+      >
+        <div className="mb-2 flex items-center justify-between gap-3">
+          <h2 className="text-[15px] font-semibold">{title}</h2>
+          <button onClick={onClose} className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-fill text-ink-3 hover:text-ink" aria-label="Close">
+            <X size={12} strokeWidth={2.5} />
+          </button>
+        </div>
+        {children}
+      </div>
     </div>,
     document.body,
   );

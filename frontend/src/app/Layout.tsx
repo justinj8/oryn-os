@@ -18,7 +18,6 @@ import {
   Settings as SettingsIcon,
   Sun,
   Workflow,
-  X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
@@ -28,7 +27,7 @@ import { LogoMark } from "@/components/brand/Logo";
 import { ActivityButton, StatusButton } from "@/components/chrome/Popovers";
 import { ThemeToggle } from "@/components/chrome/ThemeToggle";
 import { CommandPalette } from "@/components/command/CommandPalette";
-import { Avatar, ChromeContext, cx, Kbd } from "@/components/ui";
+import { Avatar, ChromeContext, cx, Dialog, Kbd } from "@/components/ui";
 import { useLiveEvents } from "@/hooks/useLiveEvents";
 import { useShortcuts } from "@/hooks/useShortcuts";
 import { useTheme, type Theme } from "@/hooks/useTheme";
@@ -203,11 +202,6 @@ function Sidebar({ live, theme, setTheme }: { live: boolean; theme: Theme; setTh
 }
 
 function ShortcutsDialog({ onClose }: { onClose: () => void }) {
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", k);
-    return () => window.removeEventListener("keydown", k);
-  }, [onClose]);
   const rows: [string, string[]][] = [
     ["Open the command menu", [isMac ? "⌘" : "Ctrl", "K"]],
     ["Search", ["/"]],
@@ -217,34 +211,20 @@ function ShortcutsDialog({ onClose }: { onClose: () => void }) {
     ["Show this list", ["?"]],
   ];
   return (
-    <div className="fixed inset-0 z-50 flex animate-[dim_200ms_ease-out] items-center justify-center bg-black/25 px-4" onMouseDown={onClose} role="presentation">
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Keyboard shortcuts"
-        onMouseDown={(e) => e.stopPropagation()}
-        className="material w-full max-w-sm animate-[pop_240ms_var(--ease-spring)] rounded-2xl p-5 shadow-[var(--pop-shadow)]"
-      >
-        <div className="mb-2 flex items-center justify-between">
-          <h2 className="text-[15px] font-semibold">Keyboard shortcuts</h2>
-          <button onClick={onClose} className="flex h-6 w-6 items-center justify-center rounded-full bg-fill text-ink-3 hover:text-ink" aria-label="Close">
-            <X size={12} strokeWidth={2.5} />
-          </button>
-        </div>
-        <dl className="divide-y divide-line text-[13px]">
-          {rows.map(([label, keys]) => (
-            <div key={label} className="flex items-center justify-between py-1.5">
-              <dt className="text-ink-2">{label}</dt>
-              <dd className="flex gap-1">
-                {keys.map((k) => (
-                  <Kbd key={k}>{k}</Kbd>
-                ))}
-              </dd>
-            </div>
-          ))}
-        </dl>
-      </div>
-    </div>
+    <Dialog open onClose={onClose} title="Keyboard shortcuts">
+      <dl className="divide-y divide-line text-[13px]">
+        {rows.map(([label, keys]) => (
+          <div key={label} className="flex items-center justify-between py-1.5">
+            <dt className="text-ink-2">{label}</dt>
+            <dd className="flex gap-1">
+              {keys.map((k) => (
+                <Kbd key={k}>{k}</Kbd>
+              ))}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </Dialog>
   );
 }
 

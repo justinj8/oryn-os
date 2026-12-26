@@ -27,6 +27,7 @@ import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import { cx, Kbd } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
+import { useDialog } from "@/hooks/useDialog";
 import { useScenery } from "@/hooks/useScenery";
 import type { Theme } from "@/hooks/useTheme";
 import { SCENES } from "@/scenery/Scene";
@@ -78,12 +79,8 @@ export function CommandPalette({
   const [active, setActive] = useState(0);
   const deferred = useDeferredValue(query.trim());
   const listId = useId();
-  const input = useRef<HTMLInputElement>(null);
+  const box = useDialog<HTMLDivElement>(true, onClose);
   const list = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    input.current?.focus();
-  }, []);
 
   const fire = useMutation({
     mutationFn: (p: (typeof PRESETS)[number]) => api.post<S["IngestOut"]>("/api/simulate/events", { type: p.type, payload: p.payload(tenant?.slug) }),
@@ -200,16 +197,13 @@ export function CommandPalette({
       e.preventDefault();
       choose(results.flat[active]);
     }
-    else if (e.key === "Escape") {
-      e.preventDefault();
-      onClose();
-    }
   };
 
   const searching = deferred.length >= 2 && hits.isFetching;
   return (
     <div className="fixed inset-0 z-50 flex animate-[dim_180ms_ease-out] items-start justify-center bg-black/20 px-3 pt-[12vh]" onMouseDown={onClose} role="presentation">
       <div
+        ref={box}
         role="dialog"
         aria-modal="true"
         aria-label="Command menu"
@@ -220,7 +214,7 @@ export function CommandPalette({
         <div className="flex items-center gap-3 border-b border-line px-4">
           <Search size={18} className="shrink-0 text-ink-3" aria-hidden />
           <input
-            ref={input}
+            data-autofocus
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
