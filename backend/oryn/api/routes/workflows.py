@@ -4,10 +4,10 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from oryn.api.deps import TenantContext, require_role
-from oryn.builder.check import CheckResult, Finding, check_definition
+from oryn.builder.check import CheckResult, Finding, check_definition, definition_errors
 from oryn.builder.diff import Change, diff_definitions
 from oryn.builder.drafts import draft_workflow
 from oryn.builder.examples import EXAMPLES
@@ -16,10 +16,10 @@ from oryn.builder.preview import PreviewResult, Sample, preview_paths
 from oryn.core.audit import record_audit
 from oryn.core.db import tenant_session
 from oryn.core.tenancy import Role
-from oryn.models import Agent, Event, Run, Workflow, WorkflowVersion
+from oryn.models import Agent, Event, Run, Schedule, Workflow, WorkflowVersion
 from oryn.orchestration.client import LazyClient, lazy_temporal_client
-from oryn.services.schedules import ensure_default_schedule, sync
-from oryn.workflows.dsl import WorkflowDefinition, validate_definition
+from oryn.services.schedules import ensure_default_schedule, follow_workflow, sync
+from oryn.workflows.dsl import WorkflowDefinition
 
 router = APIRouter(prefix="/api/workflows", tags=["workflows"])
 
@@ -101,7 +101,7 @@ def _validated(body: DefinitionIn) -> WorkflowDefinition:
         d = WorkflowDefinition.model_validate(body.definition)
     except ValidationError as e:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, {"errors": _messages(e)}) from e
-    if errors := validate_definition(d):
+    if errors := definition_errors(d):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, {"errors": errors})
     return d
 
@@ -282,8 +282,9 @@ async def _version(s, workflow_id: uuid.UUID, version: int) -> WorkflowVersion:
 
 async def _add_version(
     s, ctx: TenantContext, wf: Workflow, d: WorkflowDefinition, source_text: str | None, action: str, **audit
-) -> WorkflowVersion:
-    """Append a version and make it current. History is never rewritten, even by a rollback."""
+) -> list[Schedule]:
+    """Append a version and make it current. History is never rewritten, even by a rollback.
+    Returns the schedules that changed with it, to be synced once this is committed."""
     dumped = d.model_dump(mode="json", by_alias=True)
     current = await s.get(WorkflowVersion, wf.current_version_id) if wf.current_version_id else None
     if current is not None and WorkflowDefinition.model_validate(current.definition) == d:
@@ -301,10 +302,11 @@ async def _add_version(
     )
     s.add(v)
     await s.flush()
+    previous_id, was_called = wf.current_version_id, wf.name
     wf.current_version_id, wf.name, wf.trigger_event = v.id, d.name, d.trigger.event
     await record_audit(s, ctx, action, "workflow", wf.id, after={"version": v.version, **audit})
     await s.flush()
-    return v
+    return await follow_workflow(s, ctx.tenant_id, wf, previous_id, was_called)
 
 
 async def _workflow(s, workflow_id: uuid.UUID) -> Workflow:
@@ -324,10 +326,9 @@ async def new_version(
     d = _validated(body)
     async with tenant_session(ctx.tenant_id) as s:
         wf = await _workflow(s, workflow_id)
-        await _add_version(s, ctx, wf, d, body.source_text, "workflow.versioned")
-        sched = await ensure_default_schedule(s, ctx.tenant_id, wf)
+        schedules = await _add_version(s, ctx, wf, d, body.source_text, "workflow.versioned")
         detail = await _detail(s, wf.id)
-    if sched is not None:
+    for sched in schedules:
         await sync(await temporal(), sched)
     return detail
 
@@ -369,17 +370,23 @@ async def diff(
 
 @router.post("/{workflow_id}/rollback", response_model=WorkflowDetail, status_code=201)
 async def rollback(
-    workflow_id: uuid.UUID, body: RollbackIn, ctx: TenantContext = Depends(require_role(Role.admin))
+    workflow_id: uuid.UUID,
+    body: RollbackIn,
+    ctx: TenantContext = Depends(require_role(Role.admin)),
+    temporal: LazyClient = Depends(lazy_temporal_client),
 ) -> WorkflowDetail:
     """Make an earlier version current again, as a new version. Runs in progress keep theirs."""
     async with tenant_session(ctx.tenant_id) as s:
         wf = await _workflow(s, workflow_id)
         old = await _version(s, workflow_id, body.version)
         d = WorkflowDefinition.model_validate(old.definition)
-        await _add_version(
+        schedules = await _add_version(
             s, ctx, wf, d, f"Rolled back to version {old.version}.", "workflow.rolled_back", restored=old.version
         )
-        return await _detail(s, wf.id)
+        detail = await _detail(s, wf.id)
+    for sched in schedules:
+        await sync(await temporal(), sched)
+    return detail
 
 
 @router.patch("/{workflow_id}", response_model=WorkflowDetail)
@@ -390,6 +397,12 @@ async def set_enabled(workflow_id: uuid.UUID, body: EnabledIn, ctx: TenantContex
             raise HTTPException(status.HTTP_404_NOT_FOUND, "workflow not found")
         before = wf.enabled
         wf.enabled = body.enabled
+        if body.enabled:  # "didn't run: its workflow is off" stops being true now, not at the next run
+            await s.execute(
+                update(Schedule)
+                .where(Schedule.workflow_id == wf.id, Schedule.last_outcome == "workflow_off")
+                .values(last_outcome=None)
+            )
         await record_audit(
             s, ctx, "workflow.toggled", "workflow", wf.id, {"enabled": before}, {"enabled": body.enabled}
         )

@@ -6,6 +6,7 @@ can give, a role with no enabled agent, a second workflow on the same trigger.
 """
 
 import uuid
+from datetime import UTC, datetime
 from typing import Literal
 
 from pydantic import BaseModel
@@ -16,6 +17,7 @@ from oryn.core.config import get_settings
 from oryn.core.tenancy import Role
 from oryn.llm.catalog import PROVIDER_SETTING, resolve
 from oryn.models import Agent, Event, Membership, Run, RunStatus, Workflow
+from oryn.scheduling.cadence import validate
 from oryn.workflows.dsl import (
     END,
     AgentStep,
@@ -38,6 +40,14 @@ class Finding(BaseModel):
 class CheckResult(BaseModel):
     errors: list[str] = []
     findings: list[Finding] = []
+
+
+def definition_errors(d: WorkflowDefinition) -> list[str]:
+    """Everything that blocks saving."""
+    errors = validate_definition(d)
+    if d.trigger.cadence is not None:
+        errors += validate(d.trigger.cadence, "UTC", datetime.now(UTC))
+    return errors
 
 
 def _money(x: float) -> str:
@@ -124,7 +134,7 @@ async def _people_at_least(s: AsyncSession, role: Role) -> int:
 
 async def check_definition(s: AsyncSession, d: WorkflowDefinition, workflow_id: uuid.UUID | None = None) -> CheckResult:
     """Every check, including the ones that read the workspace. ``s`` is tenant-scoped."""
-    errors = validate_definition(d)
+    errors = definition_errors(d)
     if errors:
         return CheckResult(errors=errors)
     out = static_findings(d)

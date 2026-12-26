@@ -176,6 +176,6 @@ class PrepareScheduledRunInput(BaseModel):
 
 
 class PreparedRun(BaseModel):
-    outcome: str  # started | skipped | skipped_overlap | missed | finished | no_target | stale
+    outcome: str  # started | skipped | skipped_overlap | missed | finished | no_target | workflow_off | stale
     workflow_id: str | None = None
     run_input: RunInput | None = None
