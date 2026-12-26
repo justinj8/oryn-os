@@ -37,7 +37,6 @@ from oryn.models import (
     SbActionLog,
     SbMessage,
     Schedule,
-    Span,
     SpanKind,
     Tenant,
 )
@@ -64,7 +63,7 @@ from oryn.orchestration.models import (
     UpdateApprovalInput,
 )
 from oryn.orchestration.templates import notification_scope, render
-from oryn.services.run_records import already_done
+from oryn.services.run_records import add_up, already_done
 from oryn.tools.registry import ToolArgsError, ToolContext, ToolRegistry, default_registry
 
 DEFAULT_MINUTES_SAVED = {
@@ -172,12 +171,28 @@ class OrynActivities:
                     settings=self.settings,
                     heartbeat=activity.heartbeat if activity.in_activity() else (lambda: None),
                 )
-                return await run_agent(inp, deps)
+                out = await run_agent(inp, deps)
         except ApplicationError:
             raise
         except Exception as e:
             log.warning("activity.run_agent_step.failed", error=str(e), step=inp.step_key)
+            await self._add_up_so_far(inp.tenant_id, inp.run_id)  # a failed attempt spent something too
             raise _to_application_error(e) from e
+        await self._add_up_so_far(inp.tenant_id, inp.run_id)
+        return out
+
+    async def _add_up_so_far(self, tenant_id: uuid.UUID, run_id: uuid.UUID) -> None:
+        """Show what a run has cost while it is still going. Its own transaction, after the step's: the step
+        is done by now, and must not be redone because of this."""
+        try:
+            async with tenant_session(tenant_id) as s:
+                # Parallel steps add up one at a time, so the last one counts everything. The weaker lock, because
+                # a step still going holds a share of the row, and nobody should wait for that.
+                run = await s.get(Run, run_id, with_for_update={"key_share": True})
+                if run is not None:
+                    await add_up(s, run)
+        except Exception as e:
+            log.warning("run.add_up_failed", run_id=str(run_id), error=str(e))
 
     # ------------------------------------------------------------------ approvals
     @activity.defn(name="request_approval")
@@ -470,12 +485,7 @@ class OrynActivities:
             run = await s.get(Run, inp.run_id)
             if run is None:
                 return
-            spans = (await s.execute(select(Span).where(Span.run_id == inp.run_id))).scalars().all()
-            llm = [x for x in spans if x.kind == SpanKind.llm_call]
-            run.total_input_tokens = sum(x.input_tokens for x in llm)
-            run.total_output_tokens = sum(x.output_tokens for x in llm)
-            run.total_cost_usd = sum((x.cost_usd for x in llm), Decimal(0))
-            run.simulated_cost = all(x.simulated for x in llm) if llm else True
+            await add_up(s, run)
             summary = inp.summary
             if inp.status == RunStatus.cancelled:  # stopping doesn't take back what was already done
                 summary = f"{summary} {await already_done(s, inp.run_id)}".strip()

@@ -3,7 +3,7 @@
 from sqlalchemy import select
 
 from oryn.core.db import owner_session
-from oryn.models import Outcome
+from oryn.models import Outcome, Run
 from oryn.orchestration.conversation_workflow import ConversationWorkflow
 from tests.orchestration.test_conversation_decisions import handle, say
 from tests.orchestration.test_operator_loop import Roles, with_llm
@@ -46,3 +46,16 @@ async def test_a_chat_that_ends_up_with_a_person_was_not_resolved(temporal_env, 
         assert await _outcomes() == ["meeting_booked"]  # the booking still happened
         assert (await say(temporal_env, tenant, "ok thanks")).status == "ok"
         assert await _outcomes() == ["meeting_booked"]
+
+
+async def test_a_chat_shows_what_it_has_cost_so_far(temporal_env, tenant, acts) -> None:
+    """It used to say $0 until the chat ended, half an hour after the last message."""
+    seen = []
+    async with worker(temporal_env.client, with_llm(acts, Roles({"support": _support}))):
+        for text in ("how do I reset it?", "and the app?"):
+            await say(temporal_env, tenant, text)
+            async with owner_session() as s:
+                seen.append((await s.execute(select(Run))).scalar_one())
+    assert [r.total_input_tokens for r in seen] == [10, 20]
+    assert 0 < seen[0].total_cost_usd < seen[1].total_cost_usd
+    assert seen[1].status == "running" and seen[1].simulated_cost

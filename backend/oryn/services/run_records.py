@@ -5,11 +5,11 @@ import uuid
 from collections import Counter
 from datetime import UTC, datetime
 
-from sqlalchemy import or_, select, true, update
+from sqlalchemy import func, or_, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oryn.core.db import tenant_session
-from oryn.models import Approval, ApprovalStatus, Run, RunStatus, SbActionLog
+from oryn.models import Approval, ApprovalStatus, Run, RunStatus, SbActionLog, Span, SpanKind
 from oryn.observability.bus import LiveEvent, get_event_bus
 
 # A run in one of these has not ended: an escalated chat stays open for the person it was handed to.
@@ -58,6 +58,18 @@ async def already_done(s: AsyncSession, run_id: uuid.UUID) -> str:
     return " ".join(sorted(parts))
 
 
+async def add_up(s: AsyncSession, run: Run) -> None:
+    """Set the run's tokens and cost so far, from its model calls."""
+    q = select(
+        func.coalesce(func.sum(Span.input_tokens), 0),
+        func.coalesce(func.sum(Span.output_tokens), 0),
+        func.coalesce(func.sum(Span.cost_usd), 0),
+        func.coalesce(func.bool_and(Span.simulated), true()),
+    ).where(Span.run_id == run.id, Span.kind == SpanKind.llm_call)
+    total = (await s.execute(q)).one()
+    run.total_input_tokens, run.total_output_tokens, run.total_cost_usd, run.simulated_cost = total
+
+
 async def end_run(
     tenant_id: uuid.UUID,
     run_id: uuid.UUID,
@@ -85,6 +97,8 @@ async def end_run(
         )
         if ended.first() is None:
             return False
+        if (run := await s.get(Run, run_id)) is not None:
+            await add_up(s, run)
         requests = (
             await s.execute(
                 update(Approval)
