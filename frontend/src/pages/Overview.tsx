@@ -26,7 +26,7 @@ function greeting(now = new Date()) {
 const B = ({ children }: { children: ReactNode }) => <span className="font-semibold text-ink">{children}</span>;
 
 /** A tab that is also a figure: label, value and its change. Picking it puts its series in the chart. */
-function MetricTab({ on, label, value, delta, trend, onClick, testId }: { on: boolean; label: string; value: ReactNode; delta?: Delta | null; trend?: number[]; onClick: () => void; testId?: string }) {
+function MetricTab({ on, label, value, note, delta, trend, onClick, testId }: { on: boolean; label: string; value: ReactNode; note?: string | null; delta?: Delta | null; trend?: number[]; onClick: () => void; testId?: string }) {
   return (
     <button
       role="tab"
@@ -39,12 +39,20 @@ function MetricTab({ on, label, value, delta, trend, onClick, testId }: { on: bo
       <p className="mt-1 font-figure text-[26px] text-ink" data-testid={testId}>
         {value}
       </p>
+      {note && <Tag>{note}</Tag>}
       <div className="mt-1 flex items-end justify-between gap-3">
         {delta ? <DeltaText delta={delta} className="text-[12px]" /> : <p className="text-[12px] text-ink-3">No earlier period</p>}
         {trend && <Sparkline values={trend} on={on} className="hidden h-7 w-[38%] max-w-[120px] shrink-0 sm:block" />}
       </div>
     </button>
   );
+}
+
+/** How much of the model cost is simulated, in words, or nothing when it is all real. Never rounds a part to all or none. */
+function simulatedWords(d: S["OverviewMetrics"]): string | null {
+  const share = d.simulated_share === undefined ? Number(d.simulated_cost) : (d.simulated_share ?? 0);
+  if (share <= 0) return null;
+  return share >= 1 ? "Simulated" : `${Math.min(99, Math.max(1, Math.round(share * 100)))}% simulated`;
 }
 
 const KIND_ICON = { scheduled: Repeat, run: CalendarClock, booking: Video, block: Ban, timer: Hourglass, deadline: Clock } as const;
@@ -179,6 +187,7 @@ export default function Overview() {
 
   const d = m.data;
   const p = d?.previous ?? null;
+  const simulated = d ? simulatedWords(d) : null;
   const points = ts.data ?? [];
   const live = (runs.data?.items ?? []).filter((r) => r.status === "running" || r.status === "waiting_approval");
   const running = live.filter((r) => r.status === "running").length;
@@ -226,7 +235,7 @@ export default function Overview() {
               {first ? `, ${first}.` : "."}{" "}
               {d ? (
                 <span className="font-normal text-ink-2">
-                  In the last {range} days your agents booked <B>{num(d.meetings_booked)} meetings</B>, created <B>{usd(d.pipeline_usd)}</B> in pipeline and saved{" "}
+                  In the last {range} days your agents booked <B>{num(d.meetings_booked)} meetings</B>, created <B>{usd(d.pipeline_usd)}</B> in pipeline and saved {d.minutes_saved > 0 && "about "}
                   <B>{num(Math.round(d.minutes_saved / 60))} hours</B> of work.
                 </span>
               ) : (
@@ -264,7 +273,7 @@ export default function Overview() {
                 delta={pointsOf(d.completion_rate, p?.completion_rate, range)}
                 trend={trend("completion")}
               />
-              <MetricTab on={metric === "cost"} onClick={() => setMetric("cost")} label="Model cost" value={cost(d.llm_cost_usd)} delta={changeOf(d.llm_cost_usd, p?.llm_cost_usd, range, "none")} trend={trend("cost")} />
+              <MetricTab on={metric === "cost"} onClick={() => setMetric("cost")} label="Model cost" note={simulated} value={cost(d.llm_cost_usd)} delta={changeOf(d.llm_cost_usd, p?.llm_cost_usd, range, "none")} trend={trend("cost")} />
             </div>
           ) : (
             !m.error && <Skeleton className="m-4 h-20" />
@@ -373,7 +382,7 @@ export default function Overview() {
           <section className="card mt-5 grid grid-cols-2 gap-px overflow-hidden bg-line/70 sm:grid-cols-3 lg:grid-cols-6">
             {(
               [
-                ["Hours saved", num(Math.round(d.minutes_saved / 60)), `${usd(d.labor_savings_usd)} of work`],
+                ["Hours saved (estimate)", num(Math.round(d.minutes_saved / 60)), `${usd(d.labor_savings_usd)} of work`],
                 ["Meetings booked", num(d.meetings_booked), null],
                 ["Tickets resolved", num(d.tickets_resolved), null],
                 ["Typical run", duration(d.p50_duration_s), `1 in 20 takes over ${duration(d.p95_duration_s)}`],
@@ -387,14 +396,19 @@ export default function Overview() {
               </div>
             ))}
             <div className="bg-group px-4 py-3.5">
-              <p className="text-[11.5px] text-ink-3">Return on model cost</p>
+              <p className="text-[11.5px] text-ink-3">Estimated return on model cost</p>
               <p className="mt-1 flex items-baseline gap-1.5">
                 <span className="font-figure text-[20px]" data-testid="roi">
                   {d.roi_multiple ? `${Math.round(d.roi_multiple).toLocaleString()}×` : "—"}
                 </span>
-                {d.simulated_cost && <Tag>Simulated</Tag>}
               </p>
             </div>
+            {d.savings_basis && (
+              <p className="col-span-full bg-group px-4 py-2.5 text-[12px] text-ink-3">
+                {d.savings_basis}
+                {simulated && ` The return is worked out against a model cost that is ${simulated.toLowerCase()}.`}
+              </p>
+            )}
           </section>
         )}
 

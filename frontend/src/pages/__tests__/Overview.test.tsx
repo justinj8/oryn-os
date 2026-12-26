@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import Overview from "@/pages/Overview";
 import { mockApi, renderWithApp } from "@/test/render";
 
@@ -29,6 +29,31 @@ test("labels cost as simulated when no real model was used", async () => {
   expect(await screen.findByText("Simulated")).toBeInTheDocument();
   expect(screen.getByText("75%")).toBeInTheDocument();
   expect(screen.getByText("360×")).toBeInTheDocument();
+});
+
+test("hours saved are called an estimate, with how they were worked out", async () => {
+  setup({ savings_basis: "An estimate, not a measurement: 20 meetings booked at 30 minutes each, with an hour of work valued at $45." });
+  expect(await screen.findByText("Hours saved (estimate)")).toBeInTheDocument();
+  expect(screen.getByText(/20 meetings booked at 30 minutes each, with an hour of work valued at \$45/)).toBeInTheDocument();
+  expect(screen.getByText("Estimated return on model cost")).toBeInTheDocument();
+  expect(screen.getByText(/and saved about/)).toBeInTheDocument();
+});
+
+test.each([
+  [0.25, "25% simulated"],
+  [0.001, "1% simulated"],
+  [0.999, "99% simulated"],
+  [1, "Simulated"],
+])("says how much of the cost is simulated: %s", async (simulated_share, words) => {
+  setup({ simulated_cost: simulated_share === 1, simulated_share });
+  const tab = await screen.findByRole("tab", { name: /Model cost/ });
+  expect(within(tab).getByText(words)).toBeInTheDocument();
+});
+
+test("says nothing about simulation when all of the cost is real", async () => {
+  setup({ simulated_cost: false, simulated_share: 0 });
+  await screen.findByRole("tab", { name: /Model cost/ });
+  expect(screen.queryByText(/simulated/i)).not.toBeInTheDocument();
 });
 
 test("shows a dash for ROI when there is no cost yet", async () => {
