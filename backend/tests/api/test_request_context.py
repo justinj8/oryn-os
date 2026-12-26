@@ -205,6 +205,14 @@ async def test_a_chat_shows_the_last_thing_the_customer_wrote(api, tenant, invoi
     assert got["about"] == "Invoice INV-1001 for Ann Lee, $300.00 open"
 
 
+async def test_an_unknown_visitor_is_not_shown_as_the_invoices_owner(api, tenant, invoice) -> None:
+    op = await make_member(tenant, Role.operator)
+    args = {"action_tool": "billing.issue_refund", "action_args": {"invoice_id": str(invoice)}}
+    a = await _request(tenant, run={"kind": "conversation"}, **args)
+    got = await _get(api, tenant, op, a)
+    assert got["customer"] is None and got["about"] == "Invoice INV-1001 for Ann Lee, $300.00 open"
+
+
 async def test_who_can_decide_and_why_not(api, tenant) -> None:
     me = await make_member(tenant, Role.operator, "me@acme.test")
     colleague = await make_member(tenant, Role.operator, "colleague@acme.test")

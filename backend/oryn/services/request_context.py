@@ -115,6 +115,10 @@ def _same_person(c: SbContact, who: CustomerOut) -> bool:
     return bool(who.phone) and who.phone == c.phone
 
 
+def _known(who: CustomerOut) -> bool:
+    return any(who.model_dump().values())
+
+
 def _contact_out(c: SbContact) -> CustomerOut:
     return CustomerOut(name=c.name, company=c.company, email=c.email, phone=c.phone)
 
@@ -174,7 +178,7 @@ async def request_contexts(s: AsyncSession, rows: Sequence[tuple[Approval, Run]]
             a.min_role, a.escalation_level, policies.get(run.workflow_version_id, EscalationPolicy())
         )
         out[a.id] = RequestContext(
-            customer=customer,
+            customer=customer if customer and _known(customer) else None,
             customer_message=_text(words.body, MAX_MESSAGE_CHARS)
             if words
             else _message(event)
@@ -209,6 +213,8 @@ async def _last_words(s: AsyncSession, rows: Sequence[tuple[Approval, Run]]) -> 
 
 def _sender(run: Run, event: Event | None, words: SbMessage | None) -> CustomerOut | None:
     """Who set this off, as far as they said: the event's payload, or the address a chat comes from."""
+    if run.kind == "conversation" and words is None:
+        return CustomerOut()
     if words is not None:
         address = _text(words.from_addr)
         at = "email" if address and "@" in address else "phone"
@@ -219,9 +225,8 @@ def _sender(run: Run, event: Event | None, words: SbMessage | None) -> CustomerO
         return CustomerOut(name=name, **({at: address} if address else {}))
     if event is None or not _from_a_person(event):
         return None
-    p = event.payload
-    who_ = CustomerOut(**{k: _text(p.get(k)) for k in ("name", "company", "email", "phone")})
-    return who_ if any(who_.model_dump().values()) else None
+    said = CustomerOut(**{k: _text(event.payload.get(k)) for k in ("name", "company", "email", "phone")})
+    return said if _known(said) else None
 
 
 def _owner_id(ids: dict[str, uuid.UUID], records: _Records) -> uuid.UUID | None:
