@@ -476,7 +476,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Workflows */
+        /**
+         * List Workflows
+         * @description The workflows in use, or with ``archived`` the ones put away.
+         */
         get: operations["list_workflows_api_workflows_get"];
         put?: never;
         /** Create Workflow */
@@ -496,6 +499,26 @@ export interface paths {
         };
         /** Examples */
         get: operations["examples_api_workflows_examples_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workflows/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Ready Messages
+         * @description The ready-made messages a 'send an email or text' step can use.
+         */
+        get: operations["ready_messages_api_workflows_messages_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -575,8 +598,12 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Set Enabled */
-        patch: operations["set_enabled_api_workflows__workflow_id__patch"];
+        /**
+         * Update Workflow
+         * @description Turn a workflow on or off, or put it away. Archiving turns it off; bringing it back leaves it off,
+         *     so nothing starts until someone says so.
+         */
+        patch: operations["update_workflow_api_workflows__workflow_id__patch"];
         trace?: never;
     };
     "/api/workflows/{workflow_id}/versions": {
@@ -934,6 +961,9 @@ export interface paths {
         /**
          * Run Tests
          * @description Run the agent's tests as practice runs: on its saved settings, or on ``changes`` not saved yet.
+         *
+         *     Operators may run the tests as the agent is. Trying ``changes`` needs an admin, like saving them:
+         *     they can grant tools and raise caps, and a practice run still reads real data with them.
          */
         post: operations["run_tests_api_agents__agent_id__tests_run_post"];
         delete?: never;
@@ -2004,6 +2034,11 @@ export interface components {
              * @default []
              */
             findings: components["schemas"]["Finding"][];
+            /**
+             * Explanation
+             * @default []
+             */
+            explanation: string[];
         };
         /** ClauseMatch */
         ClauseMatch: {
@@ -2131,15 +2166,20 @@ export interface components {
              */
             clauses: components["schemas"]["ClauseMatch"][];
             /**
+             * Left Out
+             * @default []
+             */
+            left_out: components["schemas"]["LeftOut"][];
+            /**
              * Findings
              * @default []
              */
             findings: components["schemas"]["Finding"][];
-        };
-        /** EnabledIn */
-        EnabledIn: {
-            /** Enabled */
-            enabled: boolean;
+            /**
+             * Explanation
+             * @default []
+             */
+            explanation: string[];
         };
         /** EscalationPolicy */
         EscalationPolicy: {
@@ -2287,6 +2327,16 @@ export interface components {
             /** Session Id */
             session_id: string;
         };
+        /**
+         * LeftOut
+         * @description Something the person asked for that the draft doesn't do.
+         */
+        LeftOut: {
+            /** Text */
+            text: string;
+            /** Reason */
+            reason: string;
+        };
         /** LoginIn */
         LoginIn: {
             /** Email */
@@ -2400,8 +2450,13 @@ export interface components {
              * @enum {string}
              */
             channel: "email" | "sms";
-            /** Template */
+            /**
+             * Template
+             * @default own_words
+             */
             template: string;
+            /** Message */
+            message?: string | null;
             /** To */
             to?: string | null;
             on_failure?: components["schemas"]["FailurePolicy"] | null;
@@ -2597,6 +2652,20 @@ export interface components {
             paths: components["schemas"]["PathGroup"][];
             /** Message */
             message?: string | null;
+        };
+        /**
+         * ReadyMessage
+         * @description A message a step can send as it is. ``{{first_name}}`` and the like are filled in when it's sent.
+         */
+        ReadyMessage: {
+            /** Template */
+            template: string;
+            /** Subject */
+            subject: string;
+            /** Body */
+            body: string;
+            /** For Team */
+            for_team: boolean;
         };
         /** ResultOut */
         ResultOut: {
@@ -3250,6 +3319,7 @@ export interface components {
             filter: {
                 [key: string]: string | number | boolean;
             };
+            cadence?: components["schemas"]["Cadence"] | null;
         };
         /** UserOut */
         UserOut: {
@@ -3372,6 +3442,8 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+            /** Archived At */
+            archived_at?: string | null;
             /** Definition */
             definition: {
                 [key: string]: unknown;
@@ -3406,6 +3478,15 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+            /** Archived At */
+            archived_at?: string | null;
+        };
+        /** WorkflowPatch */
+        WorkflowPatch: {
+            /** Enabled */
+            enabled?: boolean | null;
+            /** Archived */
+            archived?: boolean | null;
         };
         /** WorkflowPolicies */
         WorkflowPolicies: {
@@ -3429,6 +3510,8 @@ export interface components {
              * @default 5000
              */
             owner_amount_usd_over: number;
+            discount_role?: components["schemas"]["Role"] | null;
+            refund_role?: components["schemas"]["Role"] | null;
         };
         /** DraftIn */
         oryn__api__routes__agents__DraftIn: {
@@ -4481,7 +4564,9 @@ export interface operations {
     };
     list_workflows_api_workflows_get: {
         parameters: {
-            query?: never;
+            query?: {
+                archived?: boolean;
+            };
             header?: {
                 authorization?: string | null;
                 "x-tenant-id"?: string | null;
@@ -4566,6 +4651,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": string[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ready_messages_api_workflows_messages_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadyMessage"][];
                 };
             };
             /** @description Validation Error */
@@ -4721,7 +4838,7 @@ export interface operations {
             };
         };
     };
-    set_enabled_api_workflows__workflow_id__patch: {
+    update_workflow_api_workflows__workflow_id__patch: {
         parameters: {
             query?: never;
             header?: {
@@ -4735,7 +4852,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["EnabledIn"];
+                "application/json": components["schemas"]["WorkflowPatch"];
             };
         };
         responses: {

@@ -2107,8 +2107,19 @@
           "workflows"
         ],
         "summary": "List Workflows",
+        "description": "The workflows in use, or with ``archived`` the ones put away.",
         "operationId": "list_workflows_api_workflows_get",
         "parameters": [
+          {
+            "name": "archived",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Archived"
+            }
+          },
           {
             "name": "authorization",
             "in": "header",
@@ -2295,6 +2306,76 @@
                     "type": "string"
                   },
                   "title": "Response Examples Api Workflows Examples Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workflows/messages": {
+      "get": {
+        "tags": [
+          "workflows"
+        ],
+        "summary": "Ready Messages",
+        "description": "The ready-made messages a 'send an email or text' step can use.",
+        "operationId": "ready_messages_api_workflows_messages_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Tenant-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ReadyMessage"
+                  },
+                  "title": "Response Ready Messages Api Workflows Messages Get"
                 }
               }
             }
@@ -2617,8 +2698,9 @@
         "tags": [
           "workflows"
         ],
-        "summary": "Set Enabled",
-        "operationId": "set_enabled_api_workflows__workflow_id__patch",
+        "summary": "Update Workflow",
+        "description": "Turn a workflow on or off, or put it away. Archiving turns it off; bringing it back leaves it off,\nso nothing starts until someone says so.",
+        "operationId": "update_workflow_api_workflows__workflow_id__patch",
         "parameters": [
           {
             "name": "workflow_id",
@@ -2668,7 +2750,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/EnabledIn"
+                "$ref": "#/components/schemas/WorkflowPatch"
               }
             }
           }
@@ -4621,7 +4703,7 @@
           "agent tests"
         ],
         "summary": "Run Tests",
-        "description": "Run the agent's tests as practice runs: on its saved settings, or on ``changes`` not saved yet.",
+        "description": "Run the agent's tests as practice runs: on its saved settings, or on ``changes`` not saved yet.\n\nOperators may run the tests as the agent is. Trying ``changes`` needs an admin, like saving them:\nthey can grant tools and raise caps, and a practice run still reads real data with them.",
         "operationId": "run_tests_api_agents__agent_id__tests_run_post",
         "parameters": [
           {
@@ -8483,6 +8565,14 @@
             "type": "array",
             "title": "Findings",
             "default": []
+          },
+          "explanation": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Explanation",
+            "default": []
           }
         },
         "type": "object",
@@ -8824,12 +8914,28 @@
             "title": "Clauses",
             "default": []
           },
+          "left_out": {
+            "items": {
+              "$ref": "#/components/schemas/LeftOut"
+            },
+            "type": "array",
+            "title": "Left Out",
+            "default": []
+          },
           "findings": {
             "items": {
               "$ref": "#/components/schemas/Finding"
             },
             "type": "array",
             "title": "Findings",
+            "default": []
+          },
+          "explanation": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Explanation",
             "default": []
           }
         },
@@ -8838,19 +8944,6 @@
           "definition"
         ],
         "title": "DraftOut"
-      },
-      "EnabledIn": {
-        "properties": {
-          "enabled": {
-            "type": "boolean",
-            "title": "Enabled"
-          }
-        },
-        "type": "object",
-        "required": [
-          "enabled"
-        ],
-        "title": "EnabledIn"
       },
       "EscalationPolicy": {
         "properties": {
@@ -9190,6 +9283,25 @@
         ],
         "title": "InvokeOut"
       },
+      "LeftOut": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text",
+          "reason"
+        ],
+        "title": "LeftOut",
+        "description": "Something the person asked for that the draft doesn't do."
+      },
       "LoginIn": {
         "properties": {
           "email": {
@@ -9478,7 +9590,21 @@
           },
           "template": {
             "type": "string",
-            "title": "Template"
+            "title": "Template",
+            "default": "own_words"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
           },
           "to": {
             "anyOf": [
@@ -9505,8 +9631,7 @@
         "type": "object",
         "required": [
           "id",
-          "channel",
-          "template"
+          "channel"
         ],
         "title": "NotifyStep"
       },
@@ -9975,6 +10100,35 @@
           "sampled"
         ],
         "title": "PreviewResult"
+      },
+      "ReadyMessage": {
+        "properties": {
+          "template": {
+            "type": "string",
+            "title": "Template"
+          },
+          "subject": {
+            "type": "string",
+            "title": "Subject"
+          },
+          "body": {
+            "type": "string",
+            "title": "Body"
+          },
+          "for_team": {
+            "type": "boolean",
+            "title": "For Team"
+          }
+        },
+        "type": "object",
+        "required": [
+          "template",
+          "subject",
+          "body",
+          "for_team"
+        ],
+        "title": "ReadyMessage",
+        "description": "A message a step can send as it is. ``{{first_name}}`` and the like are filled in when it's sent."
       },
       "ResultOut": {
         "properties": {
@@ -11883,6 +12037,16 @@
             "type": "object",
             "title": "Filter",
             "default": {}
+          },
+          "cadence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Cadence"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -12180,6 +12344,18 @@
             "format": "date-time",
             "title": "Updated At"
           },
+          "archived_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archived At"
+          },
           "definition": {
             "anyOf": [
               {
@@ -12264,6 +12440,18 @@
             "type": "string",
             "format": "date-time",
             "title": "Updated At"
+          },
+          "archived_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archived At"
           }
         },
         "type": "object",
@@ -12276,6 +12464,34 @@
           "updated_at"
         ],
         "title": "WorkflowOut"
+      },
+      "WorkflowPatch": {
+        "properties": {
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "archived": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archived"
+          }
+        },
+        "type": "object",
+        "title": "WorkflowPatch"
       },
       "WorkflowPolicies": {
         "properties": {
@@ -12298,6 +12514,26 @@
             "type": "number",
             "title": "Owner Amount Usd Over",
             "default": 5000
+          },
+          "discount_role": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Role"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "refund_role": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Role"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -12370,6 +12606,7 @@
         "properties": {
           "text": {
             "type": "string",
+            "maxLength": 4000,
             "title": "Text"
           },
           "workflow_id": {
