@@ -1,12 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { CheckCircle2 } from "lucide-react";
-import { useEffect, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import { KIND_ICON, RequestDecision } from "@/components/approvals/RequestDecision";
 import { cx, Empty, ErrorNote, PANE, Segmented, Skeleton, Toolbar } from "@/components/ui";
 import { ago } from "@/lib/format";
+import { isPageKey } from "@/lib/keys";
 import { headline, KIND_LABEL, kindOf } from "@/lib/requests";
 
 type Approval = S["ApprovalOut"];
@@ -15,27 +16,37 @@ export default function Approvals() {
   const { tenant } = useAuth();
   const navigate = useNavigate();
   const { approvalId } = useParams();
-  const [view, setView] = useState<"pending" | "all">("pending");
+  const [params] = useSearchParams();
+  const view = params.get("view") === "history" ? "all" : "pending";
   const q = useQuery({
     queryKey: ["approvals", view, tenant?.tenant_id],
     queryFn: () => api.get<Approval[]>("/api/approvals", { status: view === "pending" ? "pending" : undefined }),
   });
-  const items = q.data ?? [];
-  const index = Math.max(
-    0,
-    items.findIndex((a) => a.id === approvalId),
-  );
+  const items = useMemo(() => q.data ?? [], [q.data]);
+  // With no request in the address the first one shows, and stays: a new arrival must not take its place under a finger.
+  const [held, setHeld] = useState<string | null>(null);
+  const shownId = approvalId ?? held;
+  if (!shownId && items.length) setHeld(items[0].id);
+  const index = items.findIndex((a) => a.id === shownId);
   const current = items[index];
-  const open = (a: Approval) => navigate(`/approvals/${a.id}`, { replace: !!approvalId });
+  const [settleId, setSettleId] = useState<string | null>(null);
+  const list = useRef<HTMLUListElement>(null);
+
+  const go = (id: string | null, replace: boolean) => {
+    setHeld(id);
+    navigate({ pathname: id ? `/approvals/${id}` : "/approvals", search: params.toString() }, { replace });
+  };
+  const open = (a: Approval) => {
+    setSettleId(null);
+    go(a.id, !!approvalId);
+  };
 
   useEffect(() => {
     document.title = "Approvals · Oryn OS";
   }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement;
-      if (e.metaKey || e.ctrlKey || e.altKey || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName)) return;
-      if (document.querySelector('[aria-modal="true"]')) return;
+      if (!isPageKey(e)) return;
       const move = (d: number) => {
         e.preventDefault();
         const next = items[Math.min(Math.max(index + d, 0), items.length - 1)];
@@ -47,12 +58,25 @@ export default function Approvals() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
+  // The open row stays in sight, and keeps the focus when it moved there from another row.
+  useEffect(() => {
+    const rows = list.current?.querySelectorAll<HTMLElement>("[data-request]") ?? [];
+    const row = [...rows].find((el) => el.dataset.request === shownId);
+    row?.scrollIntoView?.({ block: "nearest" });
+    if (list.current?.contains(document.activeElement)) row?.focus();
+  }, [shownId]);
 
-  // After a decision the next request takes its place, the way an inbox moves on.
-  const onDecided = () => {
-    const next = items[index + 1] ?? items[index - 1];
-    navigate(next && next.id !== current?.id ? `/approvals/${next.id}` : "/approvals", { replace: true });
+  // After a decision the next request takes its place, the way an inbox moves on, unless the person already did.
+  const onDecided = (id: string) => {
+    if (id !== shownNow.current) return;
+    const next = items[index + 1] ?? items[index - 1] ?? null;
+    setSettleId(next?.id ?? null);
+    go(next?.id ?? null, true);
   };
+  const shownNow = useRef(shownId);
+  useEffect(() => {
+    shownNow.current = shownId;
+  }, [shownId]);
 
   return (
     <>
@@ -63,8 +87,8 @@ export default function Approvals() {
             label="Show"
             value={view}
             onChange={(v) => {
-              setView(v);
-              navigate("/approvals", { replace: true });
+              setHeld(null);
+              navigate({ pathname: "/approvals", search: v === "all" ? "view=history" : "" }, { replace: true });
             }}
             options={[
               { value: "pending", label: view === "pending" && q.data ? `Waiting ${items.length}` : "Waiting" },
@@ -81,32 +105,35 @@ export default function Approvals() {
               ))}
             </div>
           ) : items.length ? (
-            <ul aria-label="Approval requests" className="space-y-px">
+            <ul ref={list} aria-label="Approval requests" className="space-y-px">
               {items.map((a) => {
                 const on = a.id === current?.id;
                 const amount = headline(a);
                 const kind = kindOf(a);
                 const Icon = KIND_ICON[kind];
                 return (
-                  <li
-                    key={a.id}
-                    onClick={() => open(a)}
-                    aria-current={on ? "true" : undefined}
-                    className={cx("mx-2 cursor-default rounded-lg px-3 py-2.5 select-none", on ? "bg-select text-white" : "hover:bg-fill")}
-                  >
-                    <div className="flex items-baseline gap-2">
-                      <span className={cx("h-2 w-2 shrink-0 translate-y-[-1px] rounded-full", a.status === "pending" ? "bg-hold" : a.status === "approved" ? "bg-clear" : "bg-idle")} aria-hidden />
-                      <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">{a.description}</span>
-                      {amount && <span className={cx("shrink-0 font-figure text-[13px]", on ? "text-white" : "text-ink")}>{amount}</span>}
-                    </div>
-                    <div className={cx("mt-0.5 flex items-center gap-2 pl-4 text-[12px]", on ? "text-white/80" : "text-ink-3")}>
-                      <span className="flex shrink-0 items-center gap-1" title={KIND_LABEL[kind]}>
-                        <Icon size={11} aria-hidden />
-                        <span className="sr-only">{KIND_LABEL[kind]}</span>
+                  <li key={a.id}>
+                    <button
+                      type="button"
+                      data-request={a.id}
+                      onClick={() => open(a)}
+                      aria-current={on ? "true" : undefined}
+                      className={cx("mx-2 block w-[calc(100%-16px)] cursor-default rounded-lg px-3 py-2.5 text-left select-none", on ? "bg-select text-white" : "hover:bg-fill")}
+                    >
+                      <span className="flex items-baseline gap-2">
+                        <span className={cx("h-2 w-2 shrink-0 translate-y-[-1px] rounded-full", a.status === "pending" ? "bg-hold" : a.status === "approved" ? "bg-clear" : "bg-idle")} aria-hidden />
+                        <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">{a.description}</span>
+                        {amount && <span className={cx("shrink-0 font-figure text-[13px]", on ? "text-white" : "text-ink")}>{amount}</span>}
                       </span>
-                      <span className="min-w-0 flex-1 truncate">{a.run_title}</span>
-                      <span className="shrink-0">{ago(a.requested_at)}</span>
-                    </div>
+                      <span className={cx("mt-0.5 flex items-center gap-2 pl-4 text-[12px]", on ? "text-white/80" : "text-ink-3")}>
+                        <span className="flex shrink-0 items-center gap-1" title={KIND_LABEL[kind]}>
+                          <Icon size={11} aria-hidden />
+                          <span className="sr-only">{KIND_LABEL[kind]}</span>
+                        </span>
+                        <span className="min-w-0 flex-1 truncate">{a.run_title}</span>
+                        <span className="shrink-0">{ago(a.requested_at)}</span>
+                      </span>
+                    </button>
                   </li>
                 );
               })}
@@ -121,7 +148,14 @@ export default function Approvals() {
 
       {current ? (
         // On a phone the list and a decision take turns; the decision shows once one is opened.
-        <RequestDecision key={current.id} a={current} onDecided={onDecided} onBack={() => navigate("/approvals")} className={approvalId ? undefined : "hidden lg:flex"} />
+        <RequestDecision
+          key={current.id}
+          a={current}
+          settle={settleId === current.id}
+          onDecided={onDecided}
+          onBack={() => navigate({ pathname: "/approvals", search: params.toString() })}
+          className={approvalId ? undefined : "hidden lg:flex"}
+        />
       ) : (
         <div className={cx(PANE, "hidden min-w-0 flex-1 lg:flex")}>
           <Toolbar />

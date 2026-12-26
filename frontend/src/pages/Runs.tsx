@@ -10,6 +10,7 @@ import { ContextMenu, type MenuState } from "@/components/ui/ContextMenu";
 import { useToast } from "@/components/ui/toast";
 import { useNow } from "@/hooks/useNow";
 import { ago, cost, duration } from "@/lib/format";
+import { isPageKey } from "@/lib/keys";
 import { STATUS, statusOf, type RunStatus } from "@/lib/status";
 
 const FILTERS: (RunStatus | "")[] = ["", "running", "waiting_approval", "completed", "escalated", "failed", "cancelled"];
@@ -117,9 +118,7 @@ export default function Runs() {
   // J/K (or arrows) move the selection and the inspector follows; F focuses search.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement;
-      if (e.metaKey || e.ctrlKey || e.altKey || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName)) return;
-      if (document.querySelector('[aria-modal="true"], [role="menu"]')) return;
+      if (!isPageKey(e)) return;
       const move = (d: number) => {
         e.preventDefault();
         const next = items[Math.min(Math.max(index + d, 0), items.length - 1)];
@@ -136,7 +135,8 @@ export default function Runs() {
     return () => window.removeEventListener("keydown", onKey);
   });
   useEffect(() => {
-    if (runId) list.current?.querySelector(`[data-run="${runId}"]`)?.scrollIntoView?.({ block: "nearest" });
+    const rows = list.current?.querySelectorAll<HTMLElement>("[data-run]") ?? [];
+    [...rows].find((el) => el.dataset.run === runId)?.scrollIntoView?.({ block: "nearest" });
   }, [runId]);
 
   const setStatus = (s: string) => {

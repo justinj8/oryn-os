@@ -23,7 +23,9 @@ import { api, ApiError } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import { Button, cx, Kbd, PANE, Tag, Toolbar } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
+import { useDecisionDraft } from "@/lib/drafts";
 import { ago, humanize } from "@/lib/format";
+import { isPageKey } from "@/lib/keys";
 import { changedFields, coerceEdits, headline, KIND_LABEL, kindOf, outcome, WHY_HEADING, type Request, type RequestKind } from "@/lib/requests";
 
 const ROLE_PHRASE: Record<string, string> = {
@@ -86,21 +88,26 @@ function ArgEditor({ a, drafts, setDrafts }: { a: Request; drafts: Record<string
   );
 }
 
-export function RequestDecision({ a, onDecided, onBack, className }: { a: Request; onDecided: () => void; onBack: () => void; className?: string }) {
-  const { can } = useAuth();
+/** How long a request that just took another's place ignores presses, so a double-press can't decide both. */
+const SETTLE_MS = 800;
+
+type Props = { a: Request; onDecided: (id: string) => void; onBack: () => void; settle?: boolean; className?: string };
+
+export function RequestDecision({ a, onDecided, onBack, settle = false, className }: Props) {
+  const { can, tenant, user } = useAuth();
   const toast = useToast();
   const qc = useQueryClient();
   const kind = kindOf(a);
   const Icon = KIND_ICON[kind];
-  const [comment, setComment] = useState("");
-  const [answer, setAnswer] = useState("");
-  const [editing, setEditing] = useState(false);
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const { draft, change, forget } = useDecisionDraft(`${user?.id}:${a.id}`);
+  const { comment, answer, editing, edits } = draft;
+  const [settling, setSettling] = useState(settle);
+  const pane = useRef<HTMLElement>(null);
   const answerRef = useRef<HTMLTextAreaElement>(null);
   const allowed = can(a.min_role as "operator" | "admin" | "owner");
   const pending = a.status === "pending";
   const args = useMemo(() => (a.action_args ?? {}) as Record<string, unknown>, [a.action_args]);
-  const edited = useMemo(() => coerceEdits(args, drafts), [args, drafts]);
+  const edited = useMemo(() => coerceEdits(args, edits), [args, edits]);
   const changes = editing ? changedFields(args, edited) : [];
   const canEdit = kind === "action" && (a.editable_fields ?? []).length > 0;
 
@@ -108,8 +115,11 @@ export function RequestDecision({ a, onDecided, onBack, className }: { a: Reques
     mutationFn: (b: Body) => api.post<Request>(`/api/approvals/${a.id}/decision`, b).then((res) => ({ res, b })),
     onSuccess: ({ res, b }) => {
       toast(TOAST[kind](b, res));
+      forget();
+      // Gone from the waiting list at once, so nothing offers it again while the list refetches.
+      qc.setQueryData<Request[]>(["approvals", "pending", tenant?.tenant_id], (old) => old?.filter((x) => x.id !== a.id));
       for (const key of ["approvals", "runs", "metrics", "activity"]) qc.invalidateQueries({ queryKey: [key] });
-      onDecided();
+      onDecided(a.id);
     },
     onError: (e) => {
       if (e instanceof ApiError && e.status === 409) {
@@ -130,13 +140,19 @@ export function RequestDecision({ a, onDecided, onBack, className }: { a: Reques
     choose: (choice: "retry" | "skip" | "stop") => decide.mutate({ approved: choice !== "stop", choice, comment: note }),
   };
 
-  // A is the positive answer, R the negative one; S skips a failed step. Only when allowed to decide.
+  useEffect(() => {
+    if (!settling) return;
+    const t = setTimeout(() => setSettling(false), SETTLE_MS);
+    return () => clearTimeout(t);
+  }, [settling]);
+
+  const off = !allowed || decide.isPending || settling;
+  // A is the positive answer, R the negative one; S skips a failed step. Only for a request you can see and decide.
   useEffect(() => {
     if (!pending) return;
     const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement;
-      if (e.metaKey || e.ctrlKey || e.altKey || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName)) return;
-      if (document.querySelector('[aria-modal="true"]') || !allowed || decide.isPending) return;
+      if (!isPageKey(e) || e.repeat || off) return;
+      if (!pane.current || getComputedStyle(pane.current).display === "none") return;
       const run = (fn: () => void) => {
         e.preventDefault();
         fn();
@@ -151,9 +167,8 @@ export function RequestDecision({ a, onDecided, onBack, className }: { a: Reques
 
   const amount = headline(a);
   const done = outcome(a);
-  const off = !allowed || decide.isPending;
   return (
-    <section aria-label="Decision" className={cx(PANE, "min-w-0 flex-1", className)}>
+    <section ref={pane} aria-label="Decision" className={cx(PANE, "min-w-0 flex-1", className)}>
       <Toolbar
         leading={
           <button onClick={onBack} className="-ml-1 flex items-center text-[13px] text-accent lg:hidden" aria-label="Back to requests">
@@ -208,7 +223,7 @@ export function RequestDecision({ a, onDecided, onBack, className }: { a: Reques
                         <button
                           key={o}
                           type="button"
-                          onClick={() => setAnswer(o)}
+                          onClick={() => change({ answer: o })}
                           className={cx("rounded-full border px-3 py-1 text-[13px]", answer === o ? "border-accent bg-accent-soft text-accent" : "border-line text-ink-2 hover:border-ink-3")}
                         >
                           {o}
@@ -226,13 +241,13 @@ export function RequestDecision({ a, onDecided, onBack, className }: { a: Reques
                     maxLength={2000}
                     placeholder="The agent reads this and carries on"
                     value={answer}
-                    onChange={(e) => setAnswer(e.target.value)}
+                    onChange={(e) => change({ answer: e.target.value })}
                     className="field mt-1.5 w-full resize-none"
                   />
                 </>
               ) : (
                 <>
-                  {canEdit && editing && <ArgEditor a={a} drafts={drafts} setDrafts={setDrafts} />}
+                  {canEdit && editing && <ArgEditor a={a} drafts={edits} setDrafts={(edits) => change({ edits })} />}
                   <label className="mt-4 block text-[12px] text-ink-3" htmlFor={`c-${a.id}`}>
                     {kind === "failure" ? "Note for the agent if it retries (optional)" : "Note for the record (optional)"}
                   </label>
@@ -242,7 +257,7 @@ export function RequestDecision({ a, onDecided, onBack, className }: { a: Reques
                     maxLength={2000}
                     placeholder={kind === "failure" ? "e.g. Use the billing contact instead" : "Why you decided"}
                     value={comment}
-                    onChange={(e) => setComment(e.target.value)}
+                    onChange={(e) => change({ comment: e.target.value })}
                     className="field mt-1.5 w-full resize-none"
                   />
                 </>
@@ -281,7 +296,7 @@ export function RequestDecision({ a, onDecided, onBack, className }: { a: Reques
                       <X size={16} aria-hidden /> {kind === "budget" ? "Stop" : "Reject"}
                     </Button>
                     {canEdit && !editing && (
-                      <Button size="lg" variant="ghost" disabled={off} onClick={() => setEditing(true)}>
+                      <Button size="lg" variant="ghost" disabled={off} onClick={() => change({ editing: true })}>
                         <Pencil size={15} aria-hidden /> Edit
                       </Button>
                     )}

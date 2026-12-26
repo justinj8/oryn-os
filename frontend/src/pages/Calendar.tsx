@@ -32,6 +32,7 @@ import {
 } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 import { humanize } from "@/lib/format";
+import { isPageKey } from "@/lib/keys";
 
 type Item = S["CalendarItem"];
 type View = "week" | "month" | "agenda";
@@ -765,15 +766,7 @@ export default function Calendar() {
     );
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement;
-      if (
-        e.metaKey ||
-        e.ctrlKey ||
-        e.altKey ||
-        ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName) ||
-        document.querySelector('[aria-modal="true"]')
-      )
-        return;
+      if (!isPageKey(e)) return;
       if (e.key === "ArrowLeft") step(-1);
       if (e.key === "ArrowRight") step(1);
       if (e.key === "t") setAnchor(new Date());
