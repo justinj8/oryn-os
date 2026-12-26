@@ -6,6 +6,7 @@ It talks plain HTTP with ``httpx``, so there is no extra SDK to install or keep 
 """
 
 import json
+import uuid
 from typing import Any
 
 import httpx
@@ -126,7 +127,10 @@ class OpenAICompatProvider:
             except json.JSONDecodeError:
                 args = {"_unparsed": fn.get("arguments")}
             calls.append(
-                ToolCall(id=c.get("id") or f"call_{len(calls)}", name=from_wire(fn.get("name", "")), arguments=args)
+                # Every call in a thread needs its own id: results, approvals and idempotency keys go by it.
+                ToolCall(
+                    id=c.get("id") or f"call_{uuid.uuid4().hex}", name=from_wire(fn.get("name", "")), arguments=args
+                )
             )
         stop = STOP_REASONS.get(choice.get("finish_reason") or "stop", "end_turn")
         if msg.get("refusal"):

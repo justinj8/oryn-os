@@ -5,6 +5,7 @@ Notes on the request shape (Claude Opus 5.5 era):
   ``output_config.effort`` explicitly (the model default is ``medium``);
 * forced ``tool_choice`` is rejected, so structured output uses ``output_config.format``;
 * server-side refusal fallbacks are enabled (``fallbacks: "default"``);
+* an agent's calls repeat its tools and instructions, and then the conversation so far, so both are cached;
 * assistant content blocks are replayed unchanged (``ChatMessage.raw``) so thinking blocks
   stay valid across turns.
 """
@@ -20,6 +21,7 @@ from oryn.llm.types import ChatMessage, LLMResult, ReplayContext, ToolCall, Usag
 from oryn.tools.registry import ToolSpec, default_registry, from_wire, to_wire
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+CACHE = {"type": "ephemeral"}
 # Running out of context cuts an answer short just as the output limit does.
 STOP_REASONS = {"model_context_window_exceeded": "max_tokens"}
 
@@ -39,6 +41,15 @@ def _strict_schema(schema: dict[str, Any]) -> dict[str, Any]:
         return node
 
     return walk(schema)
+
+
+def _failed(content: str) -> bool:
+    """Tools report a failure as ``{"error": …}``."""
+    try:
+        result = json.loads(content)
+    except ValueError:
+        return False
+    return isinstance(result, dict) and bool(result.get("error"))
 
 
 class AnthropicProvider:
@@ -75,6 +86,8 @@ class AnthropicProvider:
                     "tool_use_id": m.tool_call_id,
                     "content": m.with_time(),
                 }
+                if _failed(m.content):
+                    result["is_error"] = True
                 if out and out[-1]["role"] == "user" and isinstance(out[-1]["content"], list):
                     out[-1]["content"].append(result)
                 else:
@@ -109,7 +122,12 @@ class AnthropicProvider:
             "fallbacks": "default",
         }
         if tools:
+            # One mark after the tools and instructions, which every run of this agent shares, and one that
+            # follows the end of the conversation. A call without tools is a one-off, not worth storing.
             kwargs["tools"] = [reg.json_schema(t) for t in tools]
+            kwargs["cache_control"] = CACHE
+            if system:
+                kwargs["system"] = [{"type": "text", "text": system, "cache_control": CACHE}]
         try:
             resp = await self.client.beta.messages.create(**kwargs)
         except anthropic.APIStatusError as e:
@@ -128,10 +146,17 @@ class AnthropicProvider:
                 args = block.input if isinstance(block.input, dict) else json.loads(str(block.input))
                 calls.append(ToolCall(id=block.id, name=from_wire(block.name), arguments=args))
         stop = resp.stop_reason or "end_turn"
+        read = resp.usage.cache_read_input_tokens or 0
+        written = resp.usage.cache_creation_input_tokens or 0
         return LLMResult(
             text="".join(text_parts),
             tool_calls=calls,
-            usage=Usage(input_tokens=resp.usage.input_tokens, output_tokens=resp.usage.output_tokens),
+            usage=Usage(
+                input_tokens=resp.usage.input_tokens + read + written,  # its own count leaves out both
+                output_tokens=resp.usage.output_tokens,
+                cache_read_tokens=read,
+                cache_write_tokens=written,
+            ),
             model=resp.model,
             simulated=False,
             stop_reason=STOP_REASONS.get(stop, stop),

@@ -33,7 +33,7 @@ from oryn.agents.state import (
 )
 from oryn.connectors.errors import ErrorClass, classify_error
 from oryn.core.tenancy import Role
-from oryn.llm.pricing import cost_usd
+from oryn.llm.pricing import cost_usd, price_note
 from oryn.llm.types import ChatMessage, LLMResult, ReplayContext, ToolCall
 from oryn.models import Agent, MemoryScope, OutcomeType, SpanKind
 from oryn.policies.approval import ProposedAction, evaluate_approval
@@ -181,22 +181,24 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
                 await deps.spans.end(span, {"error": str(e)}, status="error")
                 if last:
                     raise
-                note = await deps.spans.start(
+                switch = await deps.spans.start(
                     SpanKind.decision,
                     f"model fallback: {model} → {scope.models[i + 1]}",
                     {"error": str(e)},
                     scope.agent_span,
                     scope.agent_id,
                 )
-                await deps.spans.end(note, {"next": scope.models[i + 1]})
+                await deps.spans.end(switch, {"next": scope.models[i + 1]})
                 continue
             cost = cost_usd(res.model, res.usage)
+            note = price_note(res.model)
             await deps.spans.end(
                 span,
                 {
                     "text": res.text,
                     "tool_calls": [c.model_dump() for c in res.tool_calls],
                     "stop_reason": res.stop_reason,
+                    **({"cost_note": note} if note else {}),
                 },
                 usage=res.usage,
                 cost=cost,

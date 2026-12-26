@@ -238,7 +238,7 @@ async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
     try:
         final = await graph.ainvoke(
             initial_state(messages, thread.iterations, prior_usage, Decimal(thread.cost_usd)),
-            {"recursion_limit": 4 * MAX_AGENT_ITERATIONS + 4},
+            {"recursion_limit": 4 * MAX_AGENT_ITERATIONS * scope.budget_multiplier + 4},
         )
     except Exception as e:
         await deps.spans.end(agent_span, {"error": str(e)}, status="error")

@@ -191,3 +191,23 @@ async def test_fault_injector_fail_attempts_is_deterministic() -> None:
     with pytest.raises(RetryableConnectorError, match="outage"):
         await down.maybe_fail("op")
     await FaultInjector(0.0, 0, random.Random(1), fail_attempts=2, attempt=3).maybe_fail("op")
+
+
+async def test_docs_search_returns_the_passage_that_answers(session, tenant, no_faults) -> None:
+    filler = "We are proud of our work and our people. " * 30
+    answer = "Cancellations need 24 hours of notice, or a $75 fee applies."
+    session.add(SbDocument(tenant_id=tenant.id, title="Handbook", body=f"{filler}\n\n{answer}\n\n{filler}"))
+    session.add(SbDocument(tenant_id=tenant.id, title="Cancellation notes", body="Ask the front desk."))
+    await session.flush()
+    hits = await SandboxDocs(session, tenant.id, no_faults).search("what is the cancellations fee notice?", k=2)
+    long = next(h for h in hits if h.title == "Handbook").snippet
+    assert answer in long and len(long) <= 700
+    assert long.startswith("…") and long.endswith("…")
+
+
+async def test_docs_search_returns_a_short_article_whole(session, tenant, no_faults) -> None:
+    body = "Refunds within 30 days of service. " * 10
+    session.add(SbDocument(tenant_id=tenant.id, title="Refund policy", body=body.strip()))
+    await session.flush()
+    hits = await SandboxDocs(session, tenant.id, no_faults).search("refund", k=1)
+    assert hits[0].snippet == body.strip()

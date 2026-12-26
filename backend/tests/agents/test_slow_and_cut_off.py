@@ -108,6 +108,14 @@ def test_the_step_has_time_for_several_slow_calls() -> None:
     assert model_call.seconds_to_answer("grok-4.7", False) < first  # Claude thinks before it answers
 
 
+async def test_a_budget_a_person_extended_can_be_used(world, session_for) -> None:
+    t, run_id = world
+    looks = [ToolCall(id=f"c{i}", name="crm.find_contact", arguments={"email": f"d{i}@example.com"}) for i in range(23)]
+    llm = Turns(*(say("", c) for c in looks), say("Found them."))
+    out = await _run(session_for, t, _inp(t, run_id, budget_extensions=2), llm)
+    assert out.status == "finished" and out.iterations == 24
+
+
 # ---------------------------------------------------------------- cut off at the output limit
 
 
