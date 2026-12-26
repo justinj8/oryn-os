@@ -31,11 +31,12 @@ async def talk(
     contact: dict[str, Any] | None = None,
     address: str | None = None,
     agent_key: str | None = None,
+    session_id: str | None = None,
 ) -> tuple[AgentReply, uuid.UUID]:
-    """The agent's reply and the run it is part of. A slow reply is a 503 that names the run: the message was
-    taken, and the answer can be read later."""
+    """The agent's reply and the run it is part of. Without a reply it is a 503 that says how to get one."""
     began = datetime.now(UTC)
     reply: AgentReply | None = None
+    why = ""
     try:
         async with asyncio.timeout(REPLY_WAIT_S):
             reply = await send_message(
@@ -50,17 +51,27 @@ async def talk(
                 started_by_user_id=ctx.user_id,
             )
     except WorkflowUpdateFailedError as e:
-        raise HTTPException(
-            status.HTTP_409_CONFLICT, "This conversation has ended. Start a new one with a new session."
-        ) from e
-    except (TimeoutError, WorkflowUpdateRPCTimeoutOrCancelledError, RPCError) as e:
+        if "conversation is closed" in str(e.cause):
+            raise HTTPException(status.HTTP_409_CONFLICT, "This conversation has just ended. Send it again.") from e
+        why = "The agent couldn't answer. Try again in a minute, with the same message_id."
+        log.warning("talk.failed", channel=channel, error=type(e.cause).__name__)
+    except (TimeoutError, WorkflowUpdateRPCTimeoutOrCancelledError) as e:
+        why = (
+            "The agent hasn't replied yet. Its reply will join this conversation when it's ready. Sending the same "
+            "message_id again waits for that reply; it doesn't ask twice."
+        )
         log.warning("talk.no_reply", channel=channel, error=type(e).__name__)
+    except RPCError as e:
+        why = "Agents can't be reached right now. Try again in a minute, with the same message_id."
+        log.warning("talk.unreachable", channel=channel, error=str(e.status))
     run_id = await _run_of(ctx, channel, external_id, began)
     if reply is None or run_id is None:
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE,
             {
-                "message": "The agent hasn't replied yet. Its reply will join this conversation when it's ready.",
+                "message": why,
+                "message_id": msg.message_id,
+                **({"session_id": session_id} if session_id else {}),
                 "run_id": str(run_id) if run_id else None,
             },
             headers={"Retry-After": "10"},

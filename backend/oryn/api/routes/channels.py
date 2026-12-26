@@ -120,6 +120,10 @@ async def inbound_email(
     if tenant.id != ctx.tenant_id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "credentials do not belong to this tenant")
     text = f"{body.subject}\n\n{body.text}".strip() if body.subject else body.text
+    if not text.strip():
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "This email has no text, so there's nothing to answer."
+        )
     sender = body.from_.lower()
     reply, _ = await talk(
         client,
