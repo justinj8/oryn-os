@@ -1148,7 +1148,7 @@ export interface paths {
         };
         /**
          * Search
-         * @description Pending approvals first (they need a person), then runs, agents and workflows. RLS scopes every query.
+         * @description Pending requests first (they need a person), then runs, agents, workflows and schedules. RLS scopes it all.
          */
         get: operations["search_api_search_get"];
         put?: never;
@@ -1268,6 +1268,46 @@ export interface paths {
         head?: never;
         /** Update Schedule */
         patch: operations["update_schedule_api_schedules__schedule_id__patch"];
+        trace?: never;
+    };
+    "/api/schedules/{schedule_id}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pause Schedule
+         * @description Stop starting runs until it is resumed. Runs already going carry on.
+         */
+        post: operations["pause_schedule_api_schedules__schedule_id__pause_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/schedules/{schedule_id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume Schedule
+         * @description Start again from the next time it is due. Runs missed while it was paused are not made up.
+         */
+        post: operations["resume_schedule_api_schedules__schedule_id__resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/schedules/{schedule_id}/skip": {
@@ -3024,7 +3064,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "approval" | "run" | "agent" | "workflow";
+            kind: "approval" | "run" | "agent" | "workflow" | "schedule";
             /** Id */
             id: string;
             /** Title */
@@ -3931,9 +3971,10 @@ export interface operations {
             query?: {
                 status?: components["schemas"]["RunStatus"] | null;
                 workflow_id?: string | null;
-                /** @description Case-insensitive match on the run title */
+                /** @description Title, or the customer's name, company, email or phone */
                 q?: string | null;
                 limit?: number;
+                /** @description `next_cursor` of the page before, or a time */
                 before?: string | null;
             };
             header?: {
@@ -6439,6 +6480,74 @@ export interface operations {
                 "application/json": components["schemas"]["SchedulePatch"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScheduleOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    pause_schedule_api_schedules__schedule_id__pause_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                schedule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScheduleOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resume_schedule_api_schedules__schedule_id__resume_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                schedule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

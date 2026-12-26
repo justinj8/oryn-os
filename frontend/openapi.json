@@ -812,10 +812,10 @@
                   "type": "null"
                 }
               ],
-              "description": "Case-insensitive match on the run title",
+              "description": "Title, or the customer's name, company, email or phone",
               "title": "Q"
             },
-            "description": "Case-insensitive match on the run title"
+            "description": "Title, or the customer's name, company, email or phone"
           },
           {
             "name": "limit",
@@ -836,14 +836,16 @@
               "anyOf": [
                 {
                   "type": "string",
-                  "format": "date-time"
+                  "maxLength": 100
                 },
                 {
                   "type": "null"
                 }
               ],
+              "description": "`next_cursor` of the page before, or a time",
               "title": "Before"
-            }
+            },
+            "description": "`next_cursor` of the page before, or a time"
           },
           {
             "name": "authorization",
@@ -5675,7 +5677,7 @@
           "search"
         ],
         "summary": "Search",
-        "description": "Pending approvals first (they need a person), then runs, agents and workflows. RLS scopes every query.",
+        "description": "Pending requests first (they need a person), then runs, agents, workflows and schedules. RLS scopes it all.",
         "operationId": "search_api_search_get",
         "parameters": [
           {
@@ -6423,6 +6425,158 @@
         "responses": {
           "204": {
             "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/schedules/{schedule_id}/pause": {
+      "post": {
+        "tags": [
+          "schedules"
+        ],
+        "summary": "Pause Schedule",
+        "description": "Stop starting runs until it is resumed. Runs already going carry on.",
+        "operationId": "pause_schedule_api_schedules__schedule_id__pause_post",
+        "parameters": [
+          {
+            "name": "schedule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Schedule Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Tenant-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/schedules/{schedule_id}/resume": {
+      "post": {
+        "tags": [
+          "schedules"
+        ],
+        "summary": "Resume Schedule",
+        "description": "Start again from the next time it is due. Runs missed while it was paused are not made up.",
+        "operationId": "resume_schedule_api_schedules__schedule_id__resume_post",
+        "parameters": [
+          {
+            "name": "schedule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Schedule Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Tenant-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleOut"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -8917,7 +9071,8 @@
           "answer": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 5000
               },
               {
                 "type": "null"
@@ -8928,7 +9083,8 @@
           "choice": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100
               },
               {
                 "type": "null"
@@ -10674,8 +10830,7 @@
           "next_cursor": {
             "anyOf": [
               {
-                "type": "string",
-                "format": "date-time"
+                "type": "string"
               },
               {
                 "type": "null"
@@ -11099,6 +11254,7 @@
             "anyOf": [
               {
                 "type": "integer",
+                "maximum": 1000000.0,
                 "minimum": 1.0
               },
               {
@@ -11290,6 +11446,7 @@
             "anyOf": [
               {
                 "type": "integer",
+                "maximum": 1000000.0,
                 "minimum": 1.0
               },
               {
@@ -11350,7 +11507,8 @@
               "approval",
               "run",
               "agent",
-              "workflow"
+              "workflow",
+              "schedule"
             ],
             "title": "Kind"
           },
