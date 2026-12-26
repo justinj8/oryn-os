@@ -126,7 +126,9 @@ class OrynActivities:
                 run.status = inp.status
                 run.wake_at = inp.wake_at  # every step start clears it; a wait step sets it
                 if inp.reopen:
-                    run.ended_at = None
+                    run.ended_at = run.error = None
+                    if inp.status == RunStatus.running:  # how the last episode ended says nothing about this one
+                        run.outcome_summary = None
         await self._publish(
             "run.updated", inp.tenant_id, inp.run_id, {"status": inp.status.value, "current_step": inp.current_step}
         )

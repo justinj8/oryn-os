@@ -5,14 +5,15 @@ import uuid
 from collections import Counter
 from datetime import UTC, datetime
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import or_, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oryn.core.db import tenant_session
 from oryn.models import Approval, ApprovalStatus, Run, RunStatus, SbActionLog
 from oryn.observability.bus import LiveEvent, get_event_bus
 
-LIVE = (RunStatus.running, RunStatus.waiting_approval)
+# A run in one of these has not ended: an escalated chat stays open for the person it was handed to.
+OPEN = (RunStatus.running, RunStatus.waiting_approval, RunStatus.escalated)
 
 # What people are told about actions a stopped run leaves behind: (one of them, several of them).
 DONE = {
@@ -58,16 +59,27 @@ async def already_done(s: AsyncSession, run_id: uuid.UUID) -> str:
 
 
 async def end_run(
-    tenant_id: uuid.UUID, run_id: uuid.UUID, status: RunStatus, summary: str, error: str | None = None
+    tenant_id: uuid.UUID,
+    run_id: uuid.UUID,
+    status: RunStatus,
+    summary: str,
+    error: str | None = None,
+    seen: datetime | None = None,
 ) -> bool:
     """End a run whose workflow is gone, and withdraw what it was asking people. False if it had already
-    ended (whoever ends a run first wins)."""
+    ended (whoever ends a run first wins), or has changed since ``seen``, the ``updated_at`` it had when the
+    caller decided to end it."""
     now = datetime.now(UTC)
     async with tenant_session(tenant_id) as s:
         done = await already_done(s, run_id)
         ended = await s.execute(
             update(Run)
-            .where(Run.id == run_id, Run.status.in_(LIVE))
+            .where(
+                Run.id == run_id,
+                Run.ended_at.is_(None),
+                Run.status.in_(OPEN),
+                Run.updated_at == seen if seen else true(),
+            )
             .values(status=status, outcome_summary=f"{summary} {done}".strip(), error=error, ended_at=now, wake_at=None)
             .returning(Run.id)
         )

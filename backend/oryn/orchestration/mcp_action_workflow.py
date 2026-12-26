@@ -48,6 +48,11 @@ class McpActionWorkflow:
     def cancel(self) -> None:
         self.cancelled = True
 
+    @workflow.query
+    def pending_approval_ids(self) -> list[str]:
+        """The requests it is waiting on. The recovery loop asks, to find decisions that never arrived."""
+        return [str(self.pending)] if self.pending else []
+
     def _add_pending(self, approval_id) -> None:
         self.pending = approval_id
 

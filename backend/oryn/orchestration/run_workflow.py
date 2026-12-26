@@ -136,6 +136,11 @@ class OrynRunWorkflow:
             steps_done=self.steps_done,
         )
 
+    @workflow.query
+    def pending_approval_ids(self) -> list[str]:
+        """The requests it is waiting on. The recovery loop asks, to find decisions that never arrived."""
+        return [str(a) for a in self.pending_approvals]
+
     # ------------------------------------------------------------------ helpers
     @property
     def _base(self) -> dict[str, Any]:

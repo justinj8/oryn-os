@@ -147,6 +147,11 @@ class ConversationWorkflow:
             "blackboard": self.blackboard,
         }
 
+    @workflow.query
+    def pending_approval_ids(self) -> list[str]:
+        """The requests it is waiting on. The recovery loop asks, to find decisions that never arrived."""
+        return [str(a) for a in self.pending_approvals]
+
     @workflow.update
     async def send(self, msg: UserMessage) -> AgentReply:
         async with self.lock:  # one turn at a time, in arrival order
