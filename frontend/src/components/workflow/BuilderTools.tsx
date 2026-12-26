@@ -6,6 +6,7 @@ import { useAuth } from "@/auth/AuthProvider";
 import { Button, cx, ErrorNote, Skeleton, Tag } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 import { ago, humanize } from "@/lib/format";
+import { ReadBack } from "./ReadBack";
 import type { Definition } from "./WorkflowGraph";
 
 type Finding = S["Finding"];
@@ -42,10 +43,10 @@ export function HealthCheck({ workflowId, definition }: { workflowId: string; de
     queryFn: () => api.post<S["CheckResult"]>("/api/workflows/check", { definition, workflow_id: workflowId }),
   });
   if (!q.data) return null;
-  if (!q.data.findings.length && !q.data.errors.length)
-    return <p className="mt-4 text-[13px] text-clear">Checked against this workspace: nothing looks off.</p>;
   return (
     <>
+      <ReadBack lines={q.data.explanation} title="What it does" />
+      {!q.data.findings.length && !q.data.errors.length && <p className="mt-3 text-[13px] text-clear">Checked against this workspace: nothing looks off.</p>}
       {q.data.errors.map((e) => (
         <p key={e} className="mt-2 text-sm text-fail">
           {e}

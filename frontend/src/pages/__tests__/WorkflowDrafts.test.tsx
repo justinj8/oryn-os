@@ -1,0 +1,243 @@
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { Route, Routes } from "react-router-dom";
+import { setAuth } from "@/api/client";
+import WorkflowBuilder from "@/pages/WorkflowBuilder";
+import Workflows from "@/pages/Workflows";
+import { renderWithApp } from "@/test/render";
+
+function signInAs(role: string) {
+  localStorage.setItem("oryn.token", "tok");
+  localStorage.setItem("oryn.tenant", "t1");
+  localStorage.setItem("oryn.session", JSON.stringify({ user: { id: "u", email: "e", name: "N" }, memberships: [{ tenant_id: "t1", slug: "n", name: "N", role }] }));
+  setAuth({ token: "tok", tenantId: "t1" });
+}
+
+const STEPS = [
+  { id: "sales", type: "agent", role: "sales", goal: "Qualify the lead" },
+  { id: "tell", type: "notify", channel: "email", template: "follow_up" },
+];
+const DEFINITION = { name: "New lead workflow", trigger: { event: "lead.created" }, steps: STEPS };
+const WORKFLOW = {
+  id: "w1",
+  name: "New lead workflow",
+  trigger_event: "lead.created",
+  enabled: true,
+  current_version: 1,
+  runs_total: 3,
+  updated_at: new Date().toISOString(),
+  archived_at: null as string | null,
+  definition: DEFINITION as Record<string, unknown>,
+  source_text: "When a new lead arrives, have sales qualify it.",
+  versions: [{ id: "v1", version: 1, created_at: new Date().toISOString(), source_text: "" }],
+};
+const DRAFT = {
+  definition: DEFINITION,
+  warnings: ["Didn't understand: 'Do a backflip' — it was not added."],
+  errors: [],
+  clauses: [],
+  findings: [],
+  explanation: ["When a new lead comes in, Sales is asked to qualify the lead.", "The customer is emailed: “Hi”"],
+  left_out: [{ text: "Do a backflip", reason: "Didn't understand: 'Do a backflip' — it was not added." }],
+};
+const MESSAGES = [
+  { template: "follow_up", subject: "Following up", body: "Hi {{first_name}}, just checking in.", for_team: false },
+  { template: "team_update", subject: "Update", body: "{{update}}", for_team: true },
+];
+
+type Sent = { method: string; path: string; query: string; body: Record<string, unknown> | undefined };
+
+function serve(over: Record<string, unknown> = {}) {
+  const sent: Sent[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+    const url = new URL(String(input), "http://t");
+    const method = init?.method ?? "GET";
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    sent.push({ method, path: url.pathname, query: url.search, body });
+    const answers: Record<string, unknown> = {
+      "GET /api/workflows/w1": WORKFLOW,
+      "PATCH /api/workflows/w1": { ...WORKFLOW, ...body },
+      "POST /api/workflows": { ...WORKFLOW, id: "w1" },
+      "POST /api/workflows/w1/versions": { ...WORKFLOW, current_version: 2 },
+      "POST /api/workflows/draft": DRAFT,
+      "POST /api/workflows/check": { errors: [], findings: [], explanation: ["Checked sentence."] },
+      "GET /api/workflows/messages": MESSAGES,
+      "GET /api/workflows/examples": ["An example"],
+      "GET /api/schedules/defaults": { timezone: "America/Chicago" },
+      "POST /api/schedules/preview": { description: "Every Friday at 16:00", next_runs: [], errors: [] },
+      ...over,
+    };
+    return Promise.resolve(new Response(JSON.stringify(answers[`${method} ${url.pathname}`] ?? []), { status: 200, headers: { "content-type": "application/json" } }));
+  });
+  return sent;
+}
+
+const open = (path: string) =>
+  renderWithApp(
+    <Routes>
+      <Route path="/workflows" element={<Workflows />} />
+      <Route path="/workflows/new" element={<WorkflowBuilder />} />
+      <Route path="/workflows/:workflowId" element={<WorkflowBuilder />} />
+    </Routes>,
+    path,
+  );
+const click = (name: string | RegExp) => act(async () => userEvent.click(await screen.findByRole("button", { name })));
+async function build(text: string) {
+  fireEvent.change(await screen.findByLabelText("Workflow description"), { target: { value: text } });
+  await click("Build workflow");
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  signInAs("admin");
+});
+
+test("a draft is read back in sentences, and what was left out must be accepted to save", async () => {
+  const sent = serve();
+  open("/workflows/new");
+  await build("When a new lead arrives, have sales qualify it. Do a backflip.");
+  const readBack = await screen.findByRole("region", { name: "What it will do" });
+  expect(within(readBack).getByText("When a new lead comes in, Sales is asked to qualify the lead.")).toBeInTheDocument();
+  const missing = screen.getByRole("region", { name: "Not in this draft" });
+  expect(within(missing).getByText("“Do a backflip”")).toBeInTheDocument();
+  // Said once, not again as a warning.
+  expect(screen.getAllByText(/Didn't understand/)).toHaveLength(1);
+  expect(screen.queryByRole("button", { name: "Save workflow" })).not.toBeInTheDocument();
+  await click("Save without these");
+  await waitFor(() => expect(sent.some((s) => s.method === "POST" && s.path === "/api/workflows")).toBe(true));
+});
+
+test("something added by hand no longer counts as left out", async () => {
+  serve();
+  open("/workflows/new");
+  await build("When a new lead arrives, have sales qualify it. Do a backflip.");
+  expect(await screen.findByRole("button", { name: "Save without these" })).toBeInTheDocument();
+  await act(() => userEvent.click(screen.getByRole("button", { name: /I've added this/ })));
+  expect(screen.queryByRole("region", { name: "Not in this draft" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Save workflow" })).toBeInTheDocument();
+});
+
+test("a draft survives a reload and can be discarded", async () => {
+  serve();
+  const first = open("/workflows/new");
+  await build("When a new lead arrives, have sales qualify it. Do a backflip.");
+  await screen.findByRole("region", { name: "What it will do" });
+  first.unmount();
+
+  const second = open("/workflows/new");
+  expect(await screen.findByText(/Your unsaved draft/)).toBeInTheDocument();
+  expect(screen.getByLabelText("Workflow description")).toHaveValue("When a new lead arrives, have sales qualify it. Do a backflip.");
+  expect(screen.getByRole("button", { name: "Save without these" })).toBeInTheDocument();
+  await click("Discard draft");
+  expect(screen.getByLabelText("Workflow description")).toHaveValue("");
+  second.unmount();
+  open("/workflows/new");
+  expect(await screen.findByLabelText("Workflow description")).toHaveValue("");
+  expect(screen.queryByText(/Your unsaved draft/)).not.toBeInTheDocument();
+});
+
+test("a draft belongs to one workflow and one person, and is gone once saved", async () => {
+  serve();
+  const first = open("/workflows/w1");
+  fireEvent.change(await screen.findByDisplayValue("New lead workflow"), { target: { value: "Lead intake" } });
+  first.unmount();
+  const other = open("/workflows/new");
+  expect(await screen.findByLabelText("Workflow description")).toHaveValue("");
+  expect(screen.queryByText(/Your unsaved draft/)).not.toBeInTheDocument();
+  other.unmount();
+
+  const again = open("/workflows/w1");
+  expect(await screen.findByDisplayValue("Lead intake")).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save as new version" })).toBeEnabled());
+  await click("Save as new version");
+  await waitFor(() => expect(Object.keys(localStorage).filter((k) => k.startsWith("oryn.workflow-draft"))).toEqual([]));
+  again.unmount();
+});
+
+test("a draft started from an older version says so", async () => {
+  serve();
+  const first = open("/workflows/w1");
+  fireEvent.change(await screen.findByDisplayValue("New lead workflow"), { target: { value: "Lead intake" } });
+  first.unmount();
+  vi.restoreAllMocks();
+  serve({ "GET /api/workflows/w1": { ...WORKFLOW, current_version: 4 } });
+  open("/workflows/w1");
+  expect(await screen.findByText(/started from version 1, and the workflow is now at version 4/)).toBeInTheDocument();
+});
+
+test("rebuilding from the text asks before replacing steps changed by hand", async () => {
+  const sent = serve();
+  open("/workflows/new");
+  await build("When a new lead arrives, have sales qualify it.");
+  fireEvent.change(await screen.findByDisplayValue("New lead workflow"), { target: { value: "Mine" } });
+  await click("Build workflow");
+  expect(sent.filter((s) => s.path === "/api/workflows/draft")).toHaveLength(1);
+  await click("Keep my changes");
+  expect(screen.getByDisplayValue("Mine")).toBeInTheDocument();
+  await click("Build workflow");
+  await click("Replace them");
+  await waitFor(() => expect(sent.filter((s) => s.path === "/api/workflows/draft")).toHaveLength(2));
+  expect(await screen.findByDisplayValue("New lead workflow")).toBeInTheDocument();
+});
+
+test("the name is saved with the workflow", async () => {
+  const sent = serve();
+  open("/workflows/w1");
+  fireEvent.change(await screen.findByDisplayValue("New lead workflow"), { target: { value: "Lead intake" } });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save as new version" })).toBeEnabled());
+  await click("Save as new version");
+  const saved = sent.find((s) => s.path === "/api/workflows/w1/versions");
+  expect((saved!.body!.definition as { name: string }).name).toBe("Lead intake");
+});
+
+test("a message step offers the ready-made messages, your own words, and who gets it", async () => {
+  const sent = serve();
+  open("/workflows/w1");
+  await click(/Edit step tell/);
+  const editor = screen.getByRole("region", { name: "Edit step tell" });
+  expect(await within(editor).findByText("Hi {{first_name}}, just checking in.")).toBeInTheDocument();
+  await act(() => userEvent.selectOptions(within(editor).getByLabelText("Who gets it"), "role:owner"));
+  await act(() => userEvent.selectOptions(within(editor).getByLabelText("Message"), "Your own words"));
+  fireEvent.change(within(editor).getByLabelText(/What it says/), { target: { value: "A big one came in" } });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save as new version" })).toBeEnabled());
+  await click("Save as new version");
+  const saved = sent.find((s) => s.path === "/api/workflows/w1/versions")!.body!.definition as typeof DEFINITION;
+  expect(saved.steps[1]).toEqual({ id: "tell", type: "notify", channel: "email", template: "own_words", message: "A big one came in", to: "role:owner" });
+});
+
+test("a workflow on a timetable shows its days and times, and they can be changed", async () => {
+  const weekly = { ...DEFINITION, trigger: { event: "schedule.weekly", cadence: { kind: "weekly", weekdays: [1], times: ["09:00"] } } };
+  const sent = serve({ "GET /api/workflows/w1": { ...WORKFLOW, trigger_event: "schedule.weekly", definition: weekly } });
+  open("/workflows/w1");
+  await click("Change days and times");
+  await act(() => userEvent.click(screen.getByRole("button", { name: "Fri" })));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save as new version" })).toBeEnabled());
+  await click("Save as new version");
+  const saved = sent.find((s) => s.path === "/api/workflows/w1/versions")!.body!.definition as typeof weekly;
+  expect(saved.trigger).toEqual({ event: "schedule.weekly", cadence: { kind: "weekly", weekdays: [1, 4], times: ["09:00"] } });
+});
+
+test("archiving asks first, then puts the workflow away; it can be brought back", async () => {
+  const sent = serve({ "GET /api/workflows": [WORKFLOW] });
+  const page = open("/workflows/w1");
+  await click("Archive");
+  expect(sent.some((s) => s.method === "PATCH")).toBe(false);
+  await click("Archive it");
+  await waitFor(() => expect(sent.find((s) => s.method === "PATCH")?.body).toEqual({ archived: true }));
+  page.unmount();
+  vi.restoreAllMocks();
+
+  const away = { ...WORKFLOW, archived_at: new Date().toISOString(), enabled: false };
+  const after = serve({ "GET /api/workflows": [away], "GET /api/workflows/w1": away });
+  const list = open("/workflows");
+  await click("Show archived");
+  expect(after.some((s) => s.path === "/api/workflows" && s.query === "?archived=true")).toBe(true);
+  await click("Bring back");
+  await waitFor(() => expect(after.find((s) => s.method === "PATCH")?.body).toEqual({ archived: false }));
+  list.unmount();
+
+  open("/workflows/w1");
+  expect(await screen.findByText(/This workflow is archived/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Edit step/ })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Bring it back" })).toBeInTheDocument();
+});

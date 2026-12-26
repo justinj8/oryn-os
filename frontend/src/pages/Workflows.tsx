@@ -1,15 +1,19 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus } from "lucide-react";
+import { ArchiveRestore, Plus } from "lucide-react";
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
-import { Empty, ErrorNote, PageHeader, Skeleton, Switch } from "@/components/ui";
+import { Button, Empty, ErrorNote, PageHeader, Skeleton, Switch } from "@/components/ui";
+import { useToast } from "@/components/ui/toast";
+import { isScheduled } from "@/components/workflow/Timetable";
 import { ago, num } from "@/lib/format";
 
 export default function Workflows() {
   const { can, tenant } = useAuth();
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["workflows", tenant?.tenant_id], queryFn: () => api.get<S["WorkflowOut"][]>("/api/workflows") });
+  const rows = q.data?.filter((w) => !w.archived_at);
   const toggle = useMutation({
     mutationFn: (w: S["WorkflowOut"]) => api.patch(`/api/workflows/${w.id}`, { enabled: !w.enabled }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["workflows"] }),
@@ -30,7 +34,7 @@ export default function Workflows() {
       <ErrorNote error={q.error} />
       {q.isLoading ? (
         <Skeleton className="h-40" />
-      ) : q.data?.length ? (
+      ) : rows?.length ? (
         <div className="card overflow-x-auto">
           <table className="w-full text-sm">
             <thead className="text-left text-[13px] text-ink-3">
@@ -44,7 +48,7 @@ export default function Workflows() {
               </tr>
             </thead>
             <tbody>
-              {q.data.map((w) => (
+              {rows.map((w) => (
                 <tr key={w.id} className="border-t border-line/70 transition-colors hover:bg-sunk/50">
                   <td className="px-5 py-3.5">
                     <Link to={`/workflows/${w.id}`} className="font-medium hover:text-accent">
@@ -52,7 +56,11 @@ export default function Workflows() {
                     </Link>
                   </td>
                   <td className="px-5 py-3.5">
-                    <code className="rounded-md bg-sunk px-1.5 py-0.5 text-[13px] text-ink-2">{w.trigger_event}</code>
+                    {isScheduled(w.trigger_event) ? (
+                      <span className="text-ink-2">On its days and times</span>
+                    ) : (
+                      <code className="rounded-md bg-sunk px-1.5 py-0.5 text-[13px] text-ink-2">{w.trigger_event}</code>
+                    )}
                   </td>
                   <td className="px-5 py-3.5 text-right">v{w.current_version}</td>
                   <td className="px-5 py-3.5 text-right">{num(w.runs_total)}</td>
@@ -68,6 +76,56 @@ export default function Workflows() {
       ) : (
         <Empty title="No workflows yet">Create one by describing it — for example, “When a new lead arrives, have the sales agent qualify it.”</Empty>
       )}
+      <Archived />
     </>
+  );
+}
+
+/** Workflows put away. Their versions and past runs are still there. */
+function Archived() {
+  const { can, tenant } = useAuth();
+  const toast = useToast();
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const q = useQuery({
+    queryKey: ["workflows", tenant?.tenant_id, "archived"],
+    queryFn: () => api.get<S["WorkflowOut"][]>("/api/workflows", { archived: true }),
+    enabled: open,
+  });
+  const restore = useMutation({
+    mutationFn: (w: S["WorkflowOut"]) => api.patch(`/api/workflows/${w.id}`, { archived: false }),
+    onSuccess: (_, w) => {
+      toast(`“${w.name}” is back. It's off until you turn it on.`);
+      qc.invalidateQueries({ queryKey: ["workflows"] });
+      qc.invalidateQueries({ queryKey: ["workflow", w.id] });
+    },
+    onError: (e) => toast((e as Error).message, "error"),
+  });
+  const rows = q.data?.filter((w) => w.archived_at) ?? [];
+  return (
+    <div className="mt-4">
+      <Button size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open ? "Hide archived" : "Show archived"}
+      </Button>
+      <ErrorNote error={q.error} />
+      {open && q.data && !rows.length && <p className="mt-2 px-3 text-sm text-ink-3">Nothing is archived.</p>}
+      {rows.length > 0 && (
+        <ul className="card mt-2 divide-y divide-line/70" aria-label="Archived workflows">
+          {rows.map((w) => (
+            <li key={w.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-5 py-3 text-sm">
+              <Link to={`/workflows/${w.id}`} className="min-w-0 flex-1 basis-40 font-medium hover:text-accent">
+                {w.name}
+              </Link>
+              <span className="text-ink-3">Archived {ago(w.archived_at)}</span>
+              {can("admin") && (
+                <Button size="sm" onClick={() => restore.mutate(w)} disabled={restore.isPending}>
+                  <ArchiveRestore size={14} aria-hidden /> Bring back
+                </Button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }

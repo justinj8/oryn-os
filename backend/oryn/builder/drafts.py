@@ -20,7 +20,7 @@ in `not_covered`: the person's own words, one entry each. Leave `not_covered` em
 Steps run in order unless `next` (or a condition's then/else) says otherwise; use "end" to stop.
 Agents (put the key in an agent step's "role"):
 {agents}
-Something that runs at set times has trigger.event "schedule.weekly" (or "schedule.daily", "schedule.custom") and
+Something that runs at set times has trigger.event "schedule." and its kind ("schedule.weekly"), and
 trigger.cadence: {"kind": "weekly", "weekdays": [0-6, 0 is Monday], "times": ["16:00"]},
 {"kind": "daily", "times": [...]}, {"kind": "monthly", "days_of_month": [1-31, or -1 for the last day], "times": [...]}
 or {"kind": "interval", "every": 2, "unit": "hours" | "days" | "weeks"}. Times are in the workspace's time zone.
