@@ -187,9 +187,10 @@ class OrynRunWorkflow:
         )
 
     def _subjects(self) -> list[tuple[MemoryScope, str]]:
+        """Whose memories the agents see. Only the event says who the run is about: the blackboard is written by
+        a model, and must not be able to pull up somebody else's."""
         assert self.inp
-        email = self.inp.trigger.get("email") or self.blackboard.get("contact_email")
-        phone = self.inp.trigger.get("phone") or self.blackboard.get("contact_phone")
+        email, phone = self.inp.trigger.get("email"), self.inp.trigger.get("phone")
         keys = []
         if email:
             keys.append((MemoryScope.contact, f"contact:{str(email).lower()}"))

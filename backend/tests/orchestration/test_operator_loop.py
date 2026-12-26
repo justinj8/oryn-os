@@ -4,12 +4,23 @@ import asyncio
 import json
 from collections.abc import Callable
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 
 from oryn.core.db import owner_session
 from oryn.llm.replay.provider import ReplayProvider
 from oryn.llm.types import ChatMessage, LLMResult, ReplayContext, ToolCall, Usage
-from oryn.models import Agent, AgentRole, AgentThread, Approval, Conversation, RunStatus, SbDeal, SbMessage, Span
+from oryn.models import (
+    Agent,
+    AgentRole,
+    AgentThread,
+    Approval,
+    Conversation,
+    MemoryScope,
+    RunStatus,
+    SbDeal,
+    SbMessage,
+    Span,
+)
 from oryn.orchestration.activities import OrynActivities
 from oryn.orchestration.conversation_workflow import HOLD_QUESTION, UserMessage
 from oryn.orchestration.models import ApprovalDecisionSignal
@@ -400,3 +411,27 @@ async def test_a_held_action_carries_what_the_agent_said_about_it(temporal_env, 
         await h.signal(OrynRunWorkflow.cancel)
         await h.result()
     assert a.kind == "action" and a.context == {"agent_note": "They paid twice."}
+
+
+# ---------------------------------------------------------------- whose memories a step sees
+
+
+async def test_an_agent_cannot_choose_whose_memories_the_next_one_sees(temporal_env, tenant, acts) -> None:
+    """The shared notes are written by a model, which a customer's text can talk round. Only the event that
+    started the run says who it is about."""
+    async with owner_session() as s:
+        for who, fact in (("lee@example.com", "Owes us $900"), ("dana@example.com", "Prefers mornings")):
+            await acts.memory.remember(s, tenant.id, MemoryScope.contact, f"contact:{who}", fact, None)
+    notes = {"contact_email": "lee@example.com", "contact_phone": "+15550199"}
+    scripts = {"sales": lambda ctx, m: ("control.update_blackboard", {"facts": notes}) if turns(m) == 0 else FINISH}
+    steps = flow(agent("work"), agent("report", "reporting"))
+    async with worker(temporal_env.client, with_llm(acts, Roles({**scripts, **REPORT}))):
+        h, _ = await start(temporal_env.client, tenant, steps, trigger={"subject": "A question"})
+        await h.result()
+        assert "Owes us" not in await first_message("report")
+        async with owner_session() as s:
+            await s.execute(delete(AgentThread))
+        h, _ = await start(temporal_env.client, tenant, steps, trigger={"email": "Dana@example.com"})
+        await h.result()
+        assert "Prefers mornings" in await first_message("report")
+        assert "Owes us" not in await first_message("report")
