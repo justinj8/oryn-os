@@ -1,7 +1,8 @@
+import zlib
 from datetime import datetime
 
 from oryn.llm.replay.intents import Intent, classify, slot_choice
-from oryn.llm.replay.state import ReplayMove, ReplayState, move
+from oryn.llm.replay.state import Call, ReplayMove, ReplayState, move
 
 
 def _fmt(iso: str) -> str:
@@ -36,17 +37,27 @@ def next_move(st: ReplayState) -> ReplayMove:
     return _conversation(st) if conversational else _task(st)
 
 
+def _taken(booked: Call | None) -> bool:
+    return booked is not None and "error" in (booked.result or {})
+
+
+def _look_for_slots(st: ReplayState) -> ReplayMove:
+    return move("calendar.find_slots", duration_min=30, within_days=5, prefer=_prefer(st))
+
+
 def _task(st: ReplayState) -> ReplayMove:
     contact_id, email, name = _contact(st)
-    if not st.done("calendar.find_slots"):
-        return move("calendar.find_slots", duration_min=30, within_days=5, prefer=_prefer(st))
-    slots = st.result("calendar.find_slots").get("slots") or []
-    if not slots:
-        return move("control.escalate_to_human", reason="No availability in the next 5 business days.")
     booked = st.last("calendar.book")
-    if booked is None or (booked.result or {}).get("error"):
-        idx = 0 if booked is None else min(1, len(slots) - 1)  # slot taken? try the next one
-        s = slots[idx]
+    # Look again when a slot went to someone else: the openings have changed.
+    if not st.done("calendar.find_slots") or (_taken(booked) and st.turn_calls[-1].name == "calendar.book"):
+        return _look_for_slots(st)
+    if booked is None or _taken(booked):
+        tried = {c.call.arguments.get("starts_at") for c in st.turn_calls if c.name == "calendar.book"}
+        slots = [s for s in st.result("calendar.find_slots").get("slots") or [] if s["starts_at"] not in tried]
+        if not slots:
+            return move("control.escalate_to_human", reason="No availability in the next 5 business days.")
+        # The soonest one first. After losing it, everyone else who lost it is choosing too, so spread out.
+        s = slots[zlib.crc32((email or name).encode()) % len(slots) if tried else 0]
         return move(
             "calendar.book",
             starts_at=s["starts_at"],
@@ -95,12 +106,8 @@ def _conversation(st: ReplayState) -> ReplayMove:
                 title=f"Appointment: {name}",
                 contact_id=contact_id,
             )
-        if "error" in (booked.result or {}):
-            return move(
-                "control.finish",
-                summary="Slot was taken",
-                reply="Sorry — that slot was just taken. Want me to look for other times?",
-            )
+        if _taken(booked):
+            return _offer(st, "Sorry, that time was just taken. ")
         when = _fmt((booked.result or {}).get("starts_at", ""))
         return move(
             "control.finish",
@@ -110,8 +117,12 @@ def _conversation(st: ReplayState) -> ReplayMove:
             outcome_value_usd=float(st.bb.get("deal_amount_usd") or 0),
         )
 
+    return _offer(st)
+
+
+def _offer(st: ReplayState, opening: str = "") -> ReplayMove:
     if not st.done("calendar.find_slots"):
-        return move("calendar.find_slots", duration_min=30, within_days=5, prefer=_prefer(st))
+        return _look_for_slots(st)
     found = st.result("calendar.find_slots").get("slots") or []
     if not found:
         return move("control.escalate_to_human", reason="No availability found.")
@@ -119,5 +130,5 @@ def _conversation(st: ReplayState) -> ReplayMove:
     return move(
         "control.finish",
         summary="Offered appointment slots.",
-        reply=f"I have these openings: {options}. Which works best?",
+        reply=f"{opening}I have these openings: {options}. Which works best?",
     )

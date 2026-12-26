@@ -37,9 +37,11 @@ const titleFor = (w: Workflow, p: Json) => {
   return who ? `${w.name} for ${who}` : w.name;
 };
 /** Something happened: every workflow that is on and wants it starts a run about it. */
-export function fire(type: string, payload: Json, by: string | null): string[] {
-  const listening = db.workflows.all().filter((w) => w.enabled && w.trigger_event === type && wants(w.definition as Definition, payload));
-  return listening.map((w) => startFlow(w.definition as Definition, titleFor(w, payload), payload, { run: { started_by: by }, workflow_id: w.id }).id);
+export function fire(type: string, payload: Json, by: string | null): S["IngestOut"] {
+  const listening = db.workflows.all().filter((w) => w.enabled && w.trigger_event === type);
+  const wanted = listening.filter((w) => wants(w.definition as Definition, payload));
+  const run_ids = wanted.map((w) => startFlow(w.definition as Definition, titleFor(w, payload), payload, { run: { started_by: by }, workflow_id: w.id }).id);
+  return { event_id: uuid(), created: true, run_ids, listening: listening.length };
 }
 
 function cancel(id: string) {
@@ -61,8 +63,8 @@ function rerun(id: string): S["IngestOut"] {
   const d = w.definition as Definition;
   if (!w.enabled || !wants(d, run.trigger)) throw new DemoError(409, "the workflow is turned off or no longer matches this event");
   const again = startFlow(d, titleFor(w, run.trigger), run.trigger, { run: { started_by: me().id }, workflow_id: w.id });
-  audit("run.rerun", "run", id, null, { run_id: again.id });
-  return { event_id: uuid(), created: true, run_ids: [again.id] };
+  audit("run.rerun", "run", id, null, { new_run_ids: [again.id] });
+  return { event_id: uuid(), created: true, run_ids: [again.id], listening: null };
 }
 
 // ---- live traffic: when switched on, new work keeps arriving as it would from real customers --------
@@ -99,7 +101,7 @@ export const runRoutes = (done: () => void): Route[] => [
   ["POST", "/api/runs/:id/rerun", "operator", (r) => rerun(r.id)],
   ["GET", "/api/approvals", null, (r) => requests().filter((a) => !r.query.status || a.status === r.query.status)],
   ["POST", "/api/approvals/:id/decision", "operator", (r) => decide(r.id, r.body)],
-  ["POST", "/api/simulate/events", "operator", (r): S["IngestOut"] => ({ event_id: uuid(), created: true, run_ids: fire(String(r.body.type), (r.body.payload as Json) ?? {}, me().id) })],
+  ["POST", "/api/simulate/events", "operator", (r) => fire(String(r.body.type), (r.body.payload as Json) ?? {}, me().id)],
   ["GET", "/api/simulate/traffic", null, () => ({ enabled: traffic().enabled, rate_per_min: traffic().rate_per_min })],
   [
     "POST",

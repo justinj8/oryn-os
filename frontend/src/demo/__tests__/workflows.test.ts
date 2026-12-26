@@ -85,7 +85,7 @@ test("new versions, what changed, and going back", async () => {
   const back = await post<Detail>(`/api/workflows/${lead.id}/rollback`, { version: v });
   expect(back).toMatchObject({ current_version: v + 2, source_text: `Rolled back to version ${v}.`, definition: before.definition });
   expect(await why()).toContain("discount 15% exceeds 10% policy");
-  expect((await get<S["AuditOut"][]>("/api/audit")).map((a) => a.action).slice(0, 2)).toEqual(["workflow.rolled_back", "workflow.versioned"]);
+  expect((await get<S["AuditPage"]>("/api/audit")).items.map((a) => a.action).slice(0, 2)).toEqual(["workflow.rolled_back", "workflow.versioned"]);
 });
 
 test("a workflow that can't work isn't saved, and says why", async () => {

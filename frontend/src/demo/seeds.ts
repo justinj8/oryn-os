@@ -5,15 +5,16 @@
  */
 import { seedAgents } from "./agents";
 import { occurrences, windowOf, type Cadence } from "./cadence";
-import type { Definition } from "./flow";
+import { knew, type Definition } from "./flow";
 import { fire } from "./runs";
 import { BUSINESS_TZ, schedule, startScheduled } from "./scheduling";
-import { db, now, nowMs, onSeed, pretend, uuid, type Schedule } from "./world";
+import { audit, db, now, nowMs, onSeed, pretend, uuid, type Role, type Schedule } from "./world";
 
 const MINUTE = 60_000;
 const DAY = 1440 * MINUTE;
+const someone = (role: Role) => db.members.all().find((m) => m.role === role)!.id;
 /** The operator account sent these, so an owner or admin can decide them. */
-const operator = () => db.members.all().find((m) => m.role === "operator")!.id;
+const operator = () => someone("operator");
 
 const PARTNER_LEADS: Definition = {
   name: "Partner lead workflow",
@@ -24,7 +25,10 @@ const PARTNER_LEADS: Definition = {
 
 function schedules() {
   const weekly = db.workflows.all().find((w) => w.trigger_event === "schedule.weekly");
-  const add = (name: string, cadence: Cadence, extra: Partial<Schedule>) => db.schedules.put(schedule(name, cadence, { timezone: BUSINESS_TZ, ...extra }));
+  const add = (name: string, cadence: Cadence, extra: Partial<Schedule>) => {
+    const s = db.schedules.put(schedule(name, cadence, { timezone: BUSINESS_TZ, ...extra }));
+    audit("schedule.created", "schedule", s.id, null, { name }, someone("admin"));
+  };
   const ask = { then: "ask", retries: 0, goto: null, ask_role: "operator" };
   add("Morning invoice sweep", { kind: "daily", times: ["08:30"], weekdays: [0, 1, 2, 3, 4] }, { agent_role: "ops", goal: "Check for overdue invoices and text each customer a friendly payment reminder.", on_failure: ask });
   add("Month-end numbers", { kind: "monthly", times: ["17:00"], days_of_month: [-1] }, { agent_role: "reporting", goal: "Email the owner a summary of this month's bookings, refunds and revenue.", model: "gpt-6.1-sol", on_failure: ask });
@@ -35,6 +39,31 @@ function partnerWorkflow() {
   const id = uuid();
   const definition = PARTNER_LEADS as unknown as Record<string, unknown>;
   db.workflows.put({ id, name: PARTNER_LEADS.name, trigger_event: PARTNER_LEADS.trigger.event, enabled: true, current_version: 1, updated_at: now(), definition, source_text: null, versions: [{ id: uuid(), version: 1, created_at: now(), source_text: null }], definitions: { 1: definition } });
+  audit("workflow.created", "workflow", id, null, { name: PARTNER_LEADS.name }, someone("owner"));
+}
+
+/** What people have taught the agents so far. Each is something the agent can be seen doing. */
+const LESSONS: [agent: string, by: Role, content: string][] = [
+  ["sales", "owner", "Don't book a visit for a budget under $3,000. Add them to the list to follow up later."],
+  ["scheduler", "operator", "Offer three times, not one, so people can choose."],
+  ["support", "admin", "When you refund someone, tell them the amount and the invoice number."],
+  ["ops", "admin", "Keep payment reminders friendly, and always name the invoice."],
+];
+function lessons() {
+  for (const [agent_key, by, content] of LESSONS) {
+    db.lessons.put({ id: uuid(), agent_key, content, created_by: someone(by), created_at: now(), source_run_id: null });
+    audit("agent.taught", "agent", db.agents.all().find((a) => a.key === agent_key)!.id, null, { lesson: content }, someone(by));
+  }
+}
+
+/** The recorded runs were made before traces said what an agent knew, so that is worked out here. */
+function recordedKnowledge() {
+  for (const { spans, trigger, detail } of db.runs.all())
+    for (const s of spans.filter((x) => x.kind === "agent" && !x.input?.knew)) {
+      const agent = db.agents.get(s.agent_id);
+      const model = spans.find((x) => x.parent_span_id === s.id && x.kind === "llm_call")?.name;
+      if (agent) s.input = { ...s.input, knew: knew(agent, model ?? agent.model, s.input?.resume ? null : { trigger: trigger ?? {}, blackboard: detail.blackboard }, false, s.started_at) };
+    }
 }
 
 /** The scheduled tasks' own latest runs, at the times they were due. */
@@ -51,9 +80,12 @@ onSeed(() => {
   const before = (minutes: number, seed: number, fn: () => void) => pretend(t - minutes * MINUTE, seed, fn);
   before(68 * 1440, 1, () => {
     seedAgents();
+    for (const m of db.members.all()) audit("member.joined", "user", m.id, null, { role: m.role }, m.id);
     schedules();
     partnerWorkflow();
   });
+  before(66 * 1440, 6, lessons);
+  recordedKnowledge();
   pastRuns(t, 100);
 
   // A discount over the policy, a question only a person can answer, a text that wouldn't send, a spending limit.

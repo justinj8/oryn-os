@@ -7,9 +7,12 @@
  * it answers, and a request nobody answers fails: it must never look as if something was saved when it wasn't.
  */
 import { agentRoutes } from "./agents";
+import { auditRoutes } from "./audit";
 import { channelRoutes } from "./channels";
 import { open } from "./engine";
+import { lessonRoutes } from "./lessons";
 import { metricRoutes } from "./metrics";
+import { peopleRoutes } from "./people";
 import { practiceRoutes } from "./practice";
 import { match, type Query, type Route } from "./router";
 import { flow, runRoutes } from "./runs";
@@ -17,11 +20,16 @@ import { scheduleRoutes, tick } from "./scheduling";
 import "./seeds";
 import { workflowRoutes } from "./workflows";
 import { workspaceRoutes } from "./workspace";
-import { DemoError, forget, need, settle, type Json } from "./world";
+import { DemoError, forget, isStranger, need, settle, type Json } from "./world";
 
 export { DemoError, onDemoEvent, type DemoEvent } from "./world";
 
-const routes: Route[] = [...workspaceRoutes, ...runRoutes(settle), ...metricRoutes, ...practiceRoutes, ...agentRoutes, ...workflowRoutes, ...scheduleRoutes, ...channelRoutes];
+const routes: Route[] = [...peopleRoutes, ...auditRoutes, ...workspaceRoutes, ...runRoutes(settle), ...metricRoutes, ...practiceRoutes, ...agentRoutes, ...lessonRoutes, ...workflowRoutes, ...scheduleRoutes, ...channelRoutes];
+
+/** Whether some route answers this request, for the test that looks for screens the demo can't fill. */
+export const answers = (method: string, path: string) => match(routes, method, path) !== null;
+/** Requests from people who aren't signed in: a sign-in, an invite, a customer writing in. */
+const PUBLIC = /^\/api\/(auth\/(login|invites)|chat|webhooks)\b/;
 
 let ready = false;
 function begin() {
@@ -45,6 +53,7 @@ export async function demoRequest(method: string, path: string, query: Query = {
     throw new DemoError(405, "The hosted demo can't do this, so nothing was changed. It works when you run Oryn OS yourself.");
   }
   const [, , role, answer] = hit.route;
+  if (isStranger() && !PUBLIC.test(path)) throw new DemoError(401, "Sign in again.");
   if (role) need(role);
   const out = structuredClone(await answer({ id: hit.id, part: hit.part, query, body: (body ?? {}) as Json }));
   if (method !== "GET") settle();

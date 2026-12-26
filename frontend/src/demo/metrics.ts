@@ -20,9 +20,33 @@ function percentile(sorted: number[], p: number): number | null {
   return low + (sorted[Math.ceil(at)] - low) * (at % 1);
 }
 
+const RESULTS: Record<string, [string, string]> = {
+  meeting_booked: ["meeting", "booked"],
+  deal_created: ["deal", "created"],
+  ticket_resolved: ["ticket", "resolved"],
+  invoice_collected: ["invoice", "collected"],
+  report_delivered: ["report", "delivered"],
+  lead_nurtured: ["lead", "followed up"],
+};
+/** How the hours saved were worked out, in words. */
+function basis(outcomes: S["OutcomeOut"][]): string {
+  const counted = Object.keys(RESULTS)
+    .map((type) => outcomes.filter((o) => o.type === type))
+    .map((rows) => ({ type: rows[0]?.type, n: rows.length, minutes: sum(rows, (o) => o.minutes_saved) }))
+    .filter((x) => x.minutes > 0)
+    .sort((a, b) => b.minutes - a.minutes);
+  if (!counted.length) return "An estimate: each result counts for the minutes it usually takes a person. No results in this period yet.";
+  const parts = counted.map(({ type, n, minutes }) => {
+    const [[noun, verb], each] = [RESULTS[type], Math.round(minutes / n)];
+    return `${n.toLocaleString("en-US")} ${noun}${n > 1 ? "s" : ""} ${verb} at ${each} minute${each === 1 ? "" : "s"}${n > 1 ? " each" : ""}`;
+  });
+  const listed = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : parts[0];
+  return `An estimate, not a measurement: ${listed}, with an hour of work valued at $${HOURLY_RATE}.`;
+}
+
 function overview(days: number, back = 0): S["OverviewMetrics"] {
   const from = new Date(Date.parse(since(days)) - back * days * DAY).toISOString();
-  const until = back ? since(days) : "9999";
+  const until = back ? new Date(nowMs() - back * days * DAY).toISOString() : "9999"; // today isn't over, so neither is the day it's compared with
   const within = (iso: string) => iso >= from && iso < until;
   const runs = db.runs.all().filter((r) => real(r) && within(r.detail.started_at));
   const of = (status: S["RunStatus"]) => runs.filter((r) => r.detail.status === status);
@@ -53,6 +77,7 @@ function overview(days: number, back = 0): S["OverviewMetrics"] {
     tokens_in: sum(runs, (r) => r.detail.total_input_tokens),
     tokens_out: sum(runs, (r) => r.detail.total_output_tokens),
     simulated_cost: true,
+    simulated_share: cost > 0 ? 1 : null,
     approvals_pending: db.approvals.all().filter((a) => a.status === "pending").length,
     avg_approval_wait_s: decided.length ? sum(decided, (a) => Date.parse(a.decided_at!) - Date.parse(a.requested_at)) / decided.length / 1000 : null,
     retry_rate: runs.length ? runs.filter((r) => r.spans.some((s) => s.kind === "retry")).length / runs.length : null,
@@ -62,6 +87,7 @@ function overview(days: number, back = 0): S["OverviewMetrics"] {
     invoices_collected_usd: value(won("invoice_collected")),
     reports_delivered: won("report_delivered").length,
     minutes_saved: minutes,
+    savings_basis: basis(outcomes),
     hourly_rate_usd: HOURLY_RATE,
     labor_savings_usd: labor,
     roi_multiple: cost > 0 ? labor / cost : null,

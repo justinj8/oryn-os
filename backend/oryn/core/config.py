@@ -1,5 +1,7 @@
 """Runtime configuration. Every setting has an offline-friendly default."""
 
+import base64
+import binascii
 from functools import lru_cache
 from typing import Literal
 
@@ -21,6 +23,7 @@ class Settings(BaseSettings):
     temporal_task_queue: str = "oryn-main"
     temporal_backfill_queue: str | None = None  # default: "<task queue>-backfill"
 
+    # The defaults of these two are published in this file, so get_settings() refuses them when ENV=prod.
     jwt_secret: SecretStr = SecretStr("dev-only-change-me-oryn-jwt-secret-32b")
     jwt_ttl_minutes: int = 720
     # Fernet key for connector secrets; dev default is a fixed, documented, non-secret key.
@@ -74,6 +77,39 @@ class Settings(BaseSettings):
         return "replay"
 
 
+class InsecureSettings(RuntimeError):
+    pass
+
+
+def _is_fernet_key(value: str) -> bool:
+    try:
+        return len(base64.urlsafe_b64decode(value.encode())) == 32
+    except (binascii.Error, ValueError):
+        return False
+
+
+def _require_own_secrets(s: Settings) -> None:
+    """Anyone who has read this repository could sign in as anyone if production ran on its default secrets."""
+    published = {name: Settings.model_fields[name].default.get_secret_value() for name in ("jwt_secret", "fernet_key")}
+    jwt, fernet = s.jwt_secret.get_secret_value(), s.fernet_key.get_secret_value()
+    missing = []
+    if jwt == published["jwt_secret"] or len(jwt) < 32:
+        missing.append('JWT_SECRET, made with: python -c "import secrets; print(secrets.token_urlsafe(48))"')
+    if fernet == published["fernet_key"] or not _is_fernet_key(fernet):
+        missing.append(
+            "FERNET_KEY, made with: "
+            'python -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"'
+        )
+    if missing:
+        raise InsecureSettings(
+            "Oryn OS won't start with ENV=prod until it has its own secrets. Set these in .env or your host's "
+            "settings, and keep them the same between restarts:\n  " + "\n  ".join(missing)
+        )
+
+
 @lru_cache
 def get_settings() -> Settings:
-    return Settings()
+    s = Settings()
+    if s.env == "prod":
+        _require_own_secrets(s)
+    return s

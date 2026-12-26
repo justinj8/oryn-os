@@ -11,6 +11,14 @@ from oryn.models import Agent, Approval, ApprovalStatus, Outcome, OutcomeType, R
 
 FINISHED = (RunStatus.completed, RunStatus.failed, RunStatus.escalated, RunStatus.cancelled)
 DEFAULT_HOURLY_RATE = 45.0
+RESULT_WORDS = {
+    OutcomeType.meeting_booked: ("meeting", "booked"),
+    OutcomeType.deal_created: ("deal", "created"),
+    OutcomeType.ticket_resolved: ("ticket", "resolved"),
+    OutcomeType.invoice_collected: ("invoice", "collected"),
+    OutcomeType.report_delivered: ("report", "delivered"),
+    OutcomeType.lead_nurtured: ("lead", "followed up"),
+}
 
 
 class OverviewMetrics(BaseModel):
@@ -27,7 +35,8 @@ class OverviewMetrics(BaseModel):
     cost_per_completed_run_usd: float | None
     tokens_in: int
     tokens_out: int
-    simulated_cost: bool
+    simulated_cost: bool  # true when none of it is real
+    simulated_share: float | None  # how much of the model cost is simulated, 0 to 1; none when nothing was spent
     approvals_pending: int
     avg_approval_wait_s: float | None
     retry_rate: float | None
@@ -36,10 +45,11 @@ class OverviewMetrics(BaseModel):
     tickets_resolved: int
     invoices_collected_usd: float
     reports_delivered: int
-    minutes_saved: int
+    minutes_saved: int  # an estimate, like the two figures worked out from it: ``savings_basis`` says how
     hourly_rate_usd: float
     labor_savings_usd: float
     roi_multiple: float | None
+    savings_basis: str
     outcomes_value_usd: float = 0
     # The same metrics for the period just before this one, so every figure can show its change.
     previous: "OverviewMetrics | None" = None
@@ -63,8 +73,28 @@ class AgentLeaderboardRow(BaseModel):
     avg_llm_calls: float | None
 
 
-def _since(range_days: int) -> datetime:
-    return datetime.now(UTC) - timedelta(days=range_days)
+def _since(range_days: int, until: datetime | None = None) -> datetime:
+    """Midnight (UTC) at the start of the first of ``range_days`` days, the last being today. Every figure starts here,
+    so the totals, the chart and the list of agents agree."""
+    last = (until or datetime.now(UTC)).astimezone(UTC).date()
+    return datetime.combine(last - timedelta(days=range_days - 1), datetime.min.time(), UTC)
+
+
+def _savings_basis(counted: list[tuple[OutcomeType, int, int]], hourly_rate: float) -> str:
+    """How the hours saved were worked out, in words: ``counted`` is (type, how many, minutes in all)."""
+    parts = []
+    for kind, n, minutes in counted:
+        noun, verb = RESULT_WORDS[kind]
+        average = round(minutes / n)
+        time = f"{average} minute{'' if average == 1 else 's'}{' each' if n > 1 else ''}"
+        parts.append(f"{n:,} {noun}{'s' if n > 1 else ''} {verb} at {time}")
+    if not parts:
+        return (
+            "An estimate: each result counts for the minutes it usually takes a person. No results in this period yet."
+        )
+    listed = f"{', '.join(parts[:-1])} and {parts[-1]}" if len(parts) > 1 else parts[0]
+    rate = f"${hourly_rate:,.2f}".removesuffix(".00")
+    return f"An estimate, not a measurement: {listed}, with an hour of work valued at {rate}."
 
 
 async def _tenant_settings(s: AsyncSession) -> dict:
@@ -76,12 +106,13 @@ async def _tenant_settings(s: AsyncSession) -> dict:
 async def overview(
     s: AsyncSession, range_days: int, *, until: datetime | None = None, compare: bool = False
 ) -> OverviewMetrics:
-    """Metrics for the ``range_days`` ending at ``until`` (default: now).
+    """Metrics for the ``range_days`` days up to ``until`` (default: now).
 
-    With ``compare`` the result carries ``previous``: the same window shifted back by its own length.
+    With ``compare`` the result carries ``previous``: the same window shifted back by its own length. Today isn't
+    over, so it stops at the same time of day.
     Point-in-time figures (pending approvals) describe now in both, since history isn't kept for them.
     """
-    since = (until - timedelta(days=range_days)) if until else _since(range_days)
+    since = _since(range_days, until)
     in_window = (Run.started_at >= since) & (Run.kind != "practice")  # practice runs never count
     if until is not None:
         in_window = in_window & (Run.started_at < until)
@@ -106,6 +137,14 @@ async def overview(
                 func.coalesce(func.sum(Run.total_output_tokens), 0),
                 func.count().filter(Run.simulated_cost.is_(False)),
             ).where(in_window)
+        )
+    ).one()
+    # From the model calls themselves: one run can mix real and simulated ones.
+    spent, simulated = (
+        await s.execute(
+            select(func.sum(Span.cost_usd), func.sum(Span.cost_usd).filter(Span.simulated))
+            .join(Run, Run.id == Span.run_id)
+            .where(Span.kind == SpanKind.llm_call, in_window)
         )
     ).one()
     pending = (
@@ -151,6 +190,17 @@ async def overview(
     ).one()
     meetings, pipeline, tickets, collected, reports, minutes, outcome_value = agg
 
+    minutes_sum = func.sum(Outcome.minutes_saved)
+    counted = (
+        await s.execute(
+            select(Outcome.type, func.count(), minutes_sum)
+            .where(o)
+            .group_by(Outcome.type)
+            .having(minutes_sum > 0)
+            .order_by(minutes_sum.desc(), Outcome.type)
+        )
+    ).all()
+
     rate = float((await _tenant_settings(s)).get("hourly_rate_usd", DEFAULT_HOURLY_RATE))
     labor = minutes / 60 * rate
     cost_f = float(cost)
@@ -169,6 +219,7 @@ async def overview(
         tokens_in=int(tin),
         tokens_out=int(tout),
         simulated_cost=real_cost_runs == 0,
+        simulated_share=float((simulated or 0) / spent) if spent else None,
         approvals_pending=pending,
         avg_approval_wait_s=float(wait) if wait is not None else None,
         retry_rate=retried / total if total else None,
@@ -181,8 +232,11 @@ async def overview(
         hourly_rate_usd=rate,
         labor_savings_usd=labor,
         roi_multiple=labor / cost_f if cost_f > 0 else None,
+        savings_basis=_savings_basis([(kind, n, m) for kind, n, m in counted], rate),
         outcomes_value_usd=float(outcome_value),
-        previous=await overview(s, range_days, until=since) if compare else None,
+        previous=await overview(s, range_days, until=(until or datetime.now(UTC)) - timedelta(days=range_days))
+        if compare
+        else None,
     )
 
 
@@ -190,9 +244,8 @@ OverviewMetrics.model_rebuild()
 
 
 async def timeseries(s: AsyncSession, range_days: int) -> list[TimeseriesPoint]:
-    today = datetime.now(UTC).date()
-    days = [today - timedelta(days=i) for i in range(range_days - 1, -1, -1)]
-    since = datetime.combine(days[0], datetime.min.time(), UTC)
+    since = _since(range_days)
+    days = [since.date() + timedelta(days=i) for i in range(range_days)]
     day_expr = func.date(func.timezone("UTC", Run.started_at))
     runs = {
         d: (n, c, cost)

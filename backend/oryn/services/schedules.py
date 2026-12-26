@@ -21,7 +21,7 @@ from temporalio.service import RPCError, RPCStatusCode
 from oryn.core.logging import log
 from oryn.core.tenancy import Role
 from oryn.llm.catalog import UnknownModel, require
-from oryn.models import AgentKey, Event, Run, RunStatus, Schedule, Tenant, Workflow, WorkflowVersion
+from oryn.models import DEFAULT_TIMEZONE, AgentKey, Event, Run, RunStatus, Schedule, Tenant, Workflow, WorkflowVersion
 from oryn.orchestration.models import PreparedRun, RunInput
 from oryn.scheduling.cadence import Cadence, describe, next_occurrence, occurrences, validate
 from oryn.workflows.dsl import AgentStep, ApprovalStep, FailurePolicy, Trigger, WorkflowDefinition
@@ -142,7 +142,7 @@ def validation_errors(spec: ScheduleSpec, tz: str, now: datetime) -> list[str]:
 
 async def tenant_timezone(s: AsyncSession, tenant_id: uuid.UUID) -> str:
     t = await s.get(Tenant, tenant_id)
-    return str((t.settings or {}).get("timezone") or "UTC") if t else "UTC"
+    return t.timezone if t else DEFAULT_TIMEZONE
 
 
 # ------------------------------------------------------------------ preparing a run

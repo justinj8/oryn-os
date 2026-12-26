@@ -77,7 +77,7 @@ function sales(st: State): Move {
   }
   if (email && !last(st, "control.remember")) {
     const prefers = t.preferred_time ? ` Prefers ${t.preferred_time} appointments.` : "";
-    return move("control.remember", { fact: `Interested in ${need}; budget about $${Math.round(budget).toLocaleString("en-US")}.${prefers}`, scope: "contact", subject_key: `contact:${String(email).toLowerCase()}` });
+    return move("control.remember", { fact: `Interested in ${need}; budget about $${Math.round(budget).toLocaleString("en-US")}.${prefers}` });
   }
   if (qualified)
     return move("control.handoff", {
@@ -114,18 +114,20 @@ function prefers(st: State): string {
   return String(st.blackboard.prefer ?? st.trigger.preferred_time ?? "any");
 }
 
+const lookForSlots = (st: State) => move("calendar.find_slots", { prefer: prefers(st), within_days: 5, duration_min: 30 });
+const slotsFound = (c: Call | undefined) => (result(c).slots as Slot[]) ?? [];
+const taken = (booked: Call | undefined) => !!result(booked).error;
+
 function scheduler(st: State): Move {
   if (talking(st)) return schedulerTalking(st);
   const c = who(st);
-  const looked = last(st, "calendar.find_slots");
-  if (!looked) return move("calendar.find_slots", { prefer: prefers(st), within_days: 5, duration_min: 30 });
-  const slots = (result(looked).slots as Slot[]) ?? [];
-  if (!slots.length) return escalate("No availability in the next 5 business days.");
   const tries = turn(st).filter((x) => x.name === "calendar.book");
   const booked = tries[tries.length - 1];
-  if (!booked || result(booked).error) {
-    const s = slots[tries.length]; // taken while we looked? try the next one
-    if (!s) return escalate("Every open time was taken while booking.");
+  // Look again when a slot went to someone else: the openings have changed.
+  if (!last(st, "calendar.find_slots") || (taken(booked) && turn(st).pop() === booked)) return lookForSlots(st);
+  if (!booked || taken(booked)) {
+    const [s] = slotsFound(last(st, "calendar.find_slots")).filter((x) => !tries.some((b) => b.args.starts_at === x.starts_at));
+    if (!s || tries.length > 2) return escalate("No availability in the next 5 business days.");
     return move("calendar.book", { title: `Consultation: ${c.name}`, starts_at: s.starts_at, ends_at: s.ends_at, contact_id: c.id });
   }
   const when = spoken(String(result(booked).starts_at));
@@ -139,23 +141,27 @@ function schedulerTalking(st: State): Move {
   const c = who(st);
   const text = said(st);
   const intent = intentOf(text);
-  const offered = (result(last(st, "calendar.find_slots")).slots as Slot[]) ?? [];
+  const offered = slotsFound(last(st, "calendar.find_slots"));
   const picked = offered.length ? choice(text) : null;
   if (picked !== null && offered[picked] && ["pick", "book", "unknown", "goodbye"].includes(intent)) {
     const booked = now(st, "calendar.book");
     if (!booked) return move("calendar.book", { title: `Appointment: ${c.name === "there" ? "website visitor" : c.name}`, starts_at: offered[picked].starts_at, ends_at: offered[picked].ends_at, contact_id: c.id });
-    if (result(booked).error) return finish("Slot was taken", { reply: "Sorry — that slot was just taken. Want me to look for other times?" });
+    if (taken(booked)) return offer(st, "Sorry, that time was just taken. ");
     const when = spoken(String(result(booked).starts_at));
     return finish(`Booked appointment for ${when}.`, { reply: `Done! You're booked for ${when}. See you then.`, outcome: "meeting_booked", outcome_value_usd: Number(st.blackboard.deal_amount_usd ?? 0) });
   }
   // The customer has moved on to something else: back to the agent that answers questions.
   if (["ask", "refund", "goodbye", "greeting", "person"].includes(intent)) return move("control.handoff", { goal: "Help the customer with their question.", role: "support", context: {} });
+  return offer(st);
+}
+
+function offer(st: State, opening = ""): Move {
   const looked = now(st, "calendar.find_slots");
-  if (!looked) return move("calendar.find_slots", { prefer: prefers(st), within_days: 5, duration_min: 30 });
-  const slots = (result(looked).slots as Slot[]) ?? [];
+  if (!looked) return lookForSlots(st);
+  const slots = slotsFound(looked);
   if (!slots.length) return escalate("No availability found.");
   const options = slots.slice(0, 3).map((s, i) => `(${i + 1}) ${spoken(s.starts_at)}`).join("; ");
-  return finish("Offered appointment slots.", { reply: `I have these openings: ${options}. Which works best?` });
+  return finish("Offered appointment slots.", { reply: `${opening}I have these openings: ${options}. Which works best?` });
 }
 
 // ---- support ----------------------------------------------------------------------------------------

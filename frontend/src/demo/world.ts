@@ -26,6 +26,12 @@ export type Message = { id: string; created_at: string; channel: string; directi
 export type Ticket = { id: string; created_at: string; contact_id: string | null; subject: string; body: string; status: string; resolution: string | null };
 export type Doc = { id: string; created_at: string; title: string; body: string };
 export type Block = { id: string; title: string; starts_at: string; ends_at: string };
+/** Someone with an account. Those who were removed stay, so the log can still say who they were. */
+export type Member = S["MemberOut"] & { id: string; left?: boolean; password?: string };
+export type Invite = { id: string; token: string; email: string; role: Role; created_by: string; created_at: string; expires_at: string; accepted_at: string | null; revoked_at: string | null };
+export type Lesson = { id: string; agent_key: string; content: string; created_by: string; created_at: string; source_run_id: string | null };
+/** What was done, before audit.ts puts it into words. */
+export type Entry = { id: string; actor_user_id: string | null; action: string; target_type: string; target_id: string | null; before: Json | null; after: Json | null; created_at: string };
 
 type Snapshot = { capturedAt: string; tenant: S["MembershipOut"]; get: Record<string, unknown>; runs: Record<string, { detail: S["RunDetail"]; spans: Span[]; trigger?: Json }> };
 
@@ -98,9 +104,11 @@ export const db = {
   documents: table<Doc>(),
   memories: table<S["MemoryOut"]>(),
   connectors: table<S["ConnectorOut"]>(),
-  members: table<S["MemberOut"] & { id: string }>(),
+  lessons: table<Lesson>(),
+  members: table<Member>(),
+  invites: table<Invite>(),
   keys: table<S["ApiKeyOut"]>(),
-  audit: table<S["AuditOut"]>(),
+  audit: table<Entry>(),
   settings: table<{ id: string } & Json>(),
 };
 
@@ -116,6 +124,8 @@ export function omit<T extends object, K extends keyof T>(row: T, ...keys: K[]):
   for (const k of keys) delete out[k];
   return out;
 }
+
+export const newestFirst = <T extends { created_at: string }>(rows: T[]) => rows.sort((a, b) => b.created_at.localeCompare(a.created_at));
 
 // ---- time and ids ---------------------------------------------------------------------------------
 
@@ -193,7 +203,7 @@ function record() {
     .map((r): Run => ({ id: r.detail.id, detail: r.detail, spans: r.spans, trigger: r.trigger ?? null, started_by: null, schedule_id: null }));
   db.runs.reset(runs);
   db.approvals.reset(runs.flatMap((r) => r.detail.approvals));
-  for (const k of ["jobs", "agentVersions", "tests", "suites", "schedules", "blocks", "chats", "settings"] as const) db[k].reset([]);
+  for (const k of ["jobs", "agentVersions", "tests", "suites", "schedules", "blocks", "chats", "lessons", "invites", "settings"] as const) db[k].reset([]);
   db.agents.reset(rows("/api/agents"));
   db.workflows.reset(
     rows<S["WorkflowOut"]>("/api/workflows").map((w) => {
@@ -220,7 +230,7 @@ function record() {
 
 export const STATE_KEY = "oryn.demo";
 /** Raise this when the shape of a saved row changes: older saved states are then dropped, not misread. */
-const VERSION = 3;
+const VERSION = 4;
 const MAX_CHARS = 2_000_000; // browsers allow about 5 MB for the whole site; leave room for uploaded pictures
 
 type State = { v: number; tables: Partial<Record<keyof typeof db, Saved>> };
@@ -279,12 +289,14 @@ export function me(): Person {
   }
   return person ?? { id: "", name: "", email: "", role: "viewer" };
 }
+/** The session is for someone this workspace doesn't know: they joined in a demo that has since been reset. */
+export const isStranger = () => !!me().id && !db.members.all().some((m) => m.id === me().id && !m.left);
 export function need(role: Role) {
   if (rank(me().role) < rank(role)) throw new DemoError(403, `this needs the ${role} role or higher`);
 }
 
-export function audit(action: string, target_type: string, target_id: string | null, before: Json | null = null, after: Json | null = null) {
-  db.audit.put({ id: uuid(), actor_user_id: pretending ? null : me().id, action, target_type, target_id, before, after, created_at: now() });
+export function audit(action: string, target_type: string, target_id: string | null, before: Json | null = null, after: Json | null = null, by = pretending ? null : me().id) {
+  db.audit.put({ id: uuid(), actor_user_id: by, action, target_type, target_id, before, after, created_at: now() });
 }
 
 // ---- live events ----------------------------------------------------------------------------------

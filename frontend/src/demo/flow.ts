@@ -6,10 +6,11 @@ import type { S } from "@/api/client";
 import { POLICY, describe, money, needsApproval, type Need, type Policy } from "./approvals";
 import { evaluate } from "./conditions";
 import { act, closeSpan, end, openRun, program, span, start, type Ask, type Decision, type Program } from "./engine";
+import { lessonsOf } from "./lessons";
 import { DEMO_MODELS } from "./models";
 import { nextMove, type Move, type State } from "./scripts";
 import { TOOL, latency, message, outage, pretendTool } from "./tools";
-import { TOOLS, db, emit, now, nowMs, uuid, type Agent, type Json, type Run, type Thread } from "./world";
+import { TOOLS, db, emit, newestFirst, now, nowMs, uuid, type Agent, type Json, type Run, type Thread } from "./world";
 
 export type FailurePolicy = { then: "stop" | "skip" | "goto" | "ask"; retries: number; goto?: string | null; ask_role?: S["Role"] };
 export type FlowStep = {
@@ -86,7 +87,8 @@ export function* agentStep(c: Ctx, key: string, role: string, goal: string, opts
 function* attemptStep(c: Ctx, t: Thread, agent: Agent, key: string, goal: string, opts: { model?: string | null; inbound?: string | null; resume?: boolean }, attempt: number): Program<Result | { transient: string }> {
   const model = opts.model || agent.model;
   const tools = permitted(agent);
-  const inside = yield* act(() => span(c.runId, { kind: "agent", name: `${agent.name} · ${key}`, agent_id: agent.id, status: "running", input: { goal, resume: !!opts.resume, inbound: opts.inbound ?? null }, ended_at: null, attempt }));
+  const first = !t.calls.length && t.texts.length < 2; // it recalls once; from then on that's in the conversation
+  const inside = yield* act(() => span(c.runId, { kind: "agent", name: `${agent.name} · ${key}`, agent_id: agent.id, status: "running", input: { goal, resume: !!opts.resume, inbound: opts.inbound ?? null, knew: knew(agent, model, first ? c : null, !!c.overrides[agent.key]) }, ended_at: null, attempt }));
   const note = (kind: string, name: string, input: Json | null, output: Json | null) => act(() => span(c.runId, { kind, name: name.slice(0, 200), parent_span_id: inside, agent_id: agent.id, input, output }));
   const spent = { tokens: 0, cost: 0 };
   const close = function* <R extends Result>(out: R): Program<R> {
@@ -130,8 +132,7 @@ function* attemptStep(c: Ctx, t: Thread, agent: Agent, key: string, goal: string
       continue;
     }
     if (name === "control.remember") {
-      if (!c.practice) yield* act(() => remember(args, c.runId));
-      call.result = { ok: true };
+      call.result = yield* act(() => remember(c, String(args.fact)));
       continue;
     }
     if (name === "control.ask_human") {
@@ -208,9 +209,29 @@ function think(model: string, t: Thread, goal: string, c: Ctx, m: Move, id: stri
   };
 }
 
-function remember(args: Json, runId: string) {
-  const same = db.memories.all().find((m) => m.subject_key === args.subject_key && m.content === args.fact);
-  if (!same) db.memories.put({ id: uuid(), scope: String(args.scope ?? "contact"), subject_key: String(args.subject_key), content: String(args.fact), source_run_id: runId, created_at: now() });
+/** Whose record this run's facts go on: the customer it's about, never someone the agent names. */
+const customer = (c: Pick<Ctx, "trigger" | "blackboard">) =>
+  [c.trigger.email ?? c.blackboard.contact_email, c.trigger.phone ?? c.blackboard.contact_phone].filter(Boolean).map((x) => `contact:${String(x).toLowerCase()}`);
+function remember(c: Ctx, content: string): Json {
+  const [subject_key] = customer(c);
+  if (!subject_key) return { error: "Not saved: there's no customer on this run to remember it about.", class: "non_retryable" };
+  if (!c.practice && !db.memories.all().some((m) => m.subject_key === subject_key && m.content === content))
+    db.memories.put({ id: uuid(), scope: "contact", subject_key, content, source_run_id: c.runId, created_at: now() });
+  return { ok: true };
+}
+
+/** What an agent had to go on when it started a turn, for the trace. */
+export function knew(agent: Agent, model: string, about: Pick<Ctx, "trigger" | "blackboard"> | null, unsaved = false, at = now()) {
+  const before = <T extends { created_at: string }>(rows: T[]) => rows.filter((r) => r.created_at <= at);
+  const keys = about && [...customer(about), `agent:${agent.key}`];
+  return {
+    instructions: agent.system_prompt,
+    lessons: before(lessonsOf(agent.key)).map((l) => l.content),
+    memories: keys && before(newestFirst(db.memories.all())).filter((m) => keys.includes(m.subject_key)).slice(0, 5).map((m) => m.content),
+    agent_version: before(db.agentVersions.get(agent.id)?.list ?? [])[0]?.version ?? null,
+    unsaved_changes: unsaved,
+    model,
+  };
 }
 
 /** What the agent is told once a person has decided. */
@@ -232,7 +253,7 @@ export function* carryOut(c: Ctx, p: Pending, d: Decision, key: string): Program
   }
 }
 
-const MINUTES: Record<string, number> = { meeting_booked: 20, deal_created: 10, ticket_resolved: 12, lead_nurtured: 5, report_delivered: 45, invoice_collected: 15 };
+const MINUTES: Record<string, number> = { meeting_booked: 20, deal_created: 15, ticket_resolved: 12, lead_nurtured: 8, report_delivered: 45, invoice_collected: 10 };
 export function outcome(runId: string, type: string, value: number) {
   const run = db.runs.get(runId)!;
   run.detail.outcomes.push({ type, value_usd: value.toFixed(2), minutes_saved: MINUTES[type] ?? 0, occurred_at: now() });

@@ -1,11 +1,10 @@
 import { demoRequest } from "@/demo/server";
 import type { S } from "@/api/client";
+import { remember } from "./helpers";
 
 const get = <T>(path: string) => demoRequest("GET", path) as Promise<T>;
 
-beforeEach(() => {
-  localStorage.setItem("oryn.session", JSON.stringify({ user: { id: "u", email: "owner@northwind.test", name: "Olivia" }, memberships: [{ role: "owner" }] }));
-});
+beforeEach(async () => remember((await demoRequest("POST", "/api/auth/login", {}, { email: "owner@northwind.test" })) as S["SessionOut"]));
 
 test("the demo's agents have keys, a first version and a scorecard from the recording", async () => {
   const agents = await get<S["AgentOut"][]>("/api/agents");

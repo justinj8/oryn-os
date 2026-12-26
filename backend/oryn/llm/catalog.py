@@ -10,6 +10,7 @@ the part after ``open/`` is sent to the endpoint as the model name (``OPEN_MODEL
 to whatever your host calls it, e.g. ``open/gpt-oss-20b`` → ``gpt-oss:20b`` on Ollama).
 """
 
+import re
 from decimal import Decimal
 from typing import Literal
 
@@ -39,6 +40,8 @@ class ModelInfo(BaseModel):
     context_tokens: int
     input_usd: Decimal  # per million tokens
     output_usd: Decimal
+    cache_read: Decimal = Decimal("0.1")  # what re-reading cached input costs, as a share of the input price
+    listed: bool = True  # False: we don't know its price (see resolve)
     vision: bool = False
     open_weights: bool = False
     note: str = ""
@@ -58,9 +61,38 @@ def _m(id_, provider, label, ctx, inp, out, **kw) -> ModelInfo:
 
 CATALOG: list[ModelInfo] = [
     # Anthropic
-    _m("claude-fable-5-2", "anthropic", "Claude Fable 5.2", 1_000_000, "8", "40", vision=True, note="Most capable"),
-    _m("claude-opus-5-5", "anthropic", "Claude Opus 5.5", 1_000_000, "4", "20", vision=True, note="Default"),
-    _m("claude-sonnet-5-5", "anthropic", "Claude Sonnet 5.5", 1_000_000, "2", "10", vision=True),
+    _m(
+        "claude-fable-5-2",
+        "anthropic",
+        "Claude Fable 5.2",
+        1_000_000,
+        "8",
+        "40",
+        cache_read=Decimal("0.025"),
+        vision=True,
+        note="Most capable",
+    ),
+    _m(
+        "claude-opus-5-5",
+        "anthropic",
+        "Claude Opus 5.5",
+        1_000_000,
+        "4",
+        "20",
+        cache_read=Decimal("0.05"),
+        vision=True,
+        note="Default",
+    ),
+    _m(
+        "claude-sonnet-5-5",
+        "anthropic",
+        "Claude Sonnet 5.5",
+        1_000_000,
+        "2",
+        "10",
+        cache_read=Decimal("0.05"),
+        vision=True,
+    ),
     _m("claude-haiku-5-5", "anthropic", "Claude Haiku 5.5", 400_000, "0.10", "0.50", vision=True, note="Fastest"),
     # OpenAI
     _m("gpt-6-astra", "openai", "GPT-6 Astra", 1_050_000, "10", "50", vision=True, note="Most capable"),
@@ -79,13 +111,17 @@ CATALOG: list[ModelInfo] = [
     _m("open/gemma-4-31b", "open", "Gemma 4 31B", 256_000, "0", "0", vision=True, open_weights=True),
 ]
 _BY_ID = {m.id: m for m in CATALOG}
+_DATED = re.compile(r"-(\d{8}|\d{4}-\d{2}-\d{2})$")  # providers answer with the exact release they used
 
 
 def resolve(model: str) -> ModelInfo | None:
     """The catalog entry for a model id. Unlisted ids still resolve when their provider is clear
-    (a newer ``gpt-…``/``grok-…``/``claude-…`` release, or any ``open/<name>``), priced at zero."""
+    (a newer ``gpt-…``/``grok-…``/``claude-…`` release, or any ``open/<name>``). A hosted one is priced at
+    the most we list for its provider: too high beats free, which would switch off every dollar budget."""
     if model in _BY_ID:
         return _BY_ID[model]
+    if dated := _BY_ID.get(_DATED.sub("", model)):
+        return dated.model_copy(update={"id": model})
     provider: Provider | None = (
         "open"
         if model.startswith("open/") and len(model) > 5
@@ -99,15 +135,17 @@ def resolve(model: str) -> ModelInfo | None:
     )
     if provider is None:
         return None
+    peers = [m for m in CATALOG if m.provider == provider]
     return ModelInfo(
         id=model,
         provider=provider,
         label=model.removeprefix("open/"),
         context_tokens=128_000,
-        input_usd=Decimal(0),
-        output_usd=Decimal(0),
+        input_usd=max(m.input_usd for m in peers),
+        output_usd=max(m.output_usd for m in peers),
+        listed=provider == "open",
         open_weights=provider == "open",
-        note="Not in the catalog: priced at $0",
+        note="" if provider == "open" else "Not in the price list: counted at its provider's highest price",
     )
 
 

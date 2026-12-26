@@ -32,7 +32,8 @@ test("the numbers, the audit log and the workflow count move with what you do", 
   expect(after.series.at(-1)!.runs).toBe(before.series.at(-1)!.runs + 1);
   expect(after.series.reduce((n, d) => n + d.runs, 0)).toBe(after.overview.runs_total);
   expect(after.tickets).toBe(before.tickets + 1);
-  expect((await get<S["AuditOut"][]>("/api/audit"))[0]).toMatchObject({ action: "approval.approved", target_id: a.id });
+  expect((await get<S["AuditPage"]>("/api/audit")).items[0]).toMatchObject({ who: "Adam Admin", what: "approved “Refund $450.00”", target_id: a.id });
+  expect(after.overview).toMatchObject({ simulated_share: 1, savings_basis: expect.stringMatching(/^An estimate, not a measurement: .* at 12 minutes each.* valued at \$55\.$/) });
 });
 
 test("what you did is still there after a refresh, and a run carries on", async () => {

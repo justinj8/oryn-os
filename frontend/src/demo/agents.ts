@@ -3,6 +3,7 @@ import type { S } from "@/api/client";
 import { keyFrom } from "@/components/agents/form";
 import { isLive } from "./engine";
 import type { FlowStep } from "./flow";
+import { copyLessons, lessonsOf } from "./lessons";
 import type { Req, Route } from "./router";
 import { DemoError, audit, db, me, now, nowMs, uuid, type Agent, type Json, type Run } from "./world";
 
@@ -184,12 +185,13 @@ export function agent(id: string): Agent {
 }
 const taken = () => db.agents.all().map((a) => a.key);
 
-function create({ body: { note, ...b } }: Req): Agent {
+function create({ body: { note, copied_from, ...b } }: Req): Agent {
   const key = String(b.key || keyFrom(String(b.name), taken()));
   if (taken().includes(key)) throw new DemoError(409, `there's already an agent called '${key}'`);
   const a = db.agents.put({ ...(b as unknown as Agent), id: uuid(), key, model: (b.model as string) || "claude-opus-5-5", channels: [], enabled: true, updated_at: now() });
   record(a, me().name, String(note || "Created"));
   audit("agent.created", "agent", a.id, null, { name: a.name, key, role: a.role });
+  if (copied_from) copyLessons(agent(String(copied_from)).key, key);
   return a;
 }
 
@@ -215,6 +217,7 @@ function remove({ id }: Req) {
   const a = agent(id);
   const used = usage(a);
   if (used.length) throw new DemoError(409, `${a.name} is still used by ${used.slice(0, 3).map((u) => u.name).join(", ")}${used.length > 3 ? " and more" : ""}. Change those first, or turn it off instead.`);
+  for (const l of lessonsOf(a.key)) db.lessons.remove(l.id); // a new agent with the same key starts from nothing
   db.agents.remove(id);
   audit("agent.deleted", "agent", id, { name: a.name, key: a.key });
 }

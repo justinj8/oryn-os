@@ -1,12 +1,19 @@
 import type { S } from "@/api/client";
 import { demoRequest, resetDemo } from "@/demo/server";
 
+const realTimeout = vi.isFakeTimers() ? null : setTimeout;
+/** Scrambling a password takes real time, which moving the clock doesn't give it. */
+const breathe = () => new Promise<void>((r) => (realTimeout ? realTimeout(r, 5) : r()));
+
 /** Sends a request and moves the clock until it's answered. */
 async function ask<T>(method: string, path: string, body?: unknown, query?: Record<string, string | number>): Promise<T> {
   let done = false;
   const answer = demoRequest(method, path, query, body).finally(() => (done = true));
   answer.catch(() => {}); // it may fail while the clock is still moving
-  for (let i = 0; i < 100 && !done; i++) await vi.advanceTimersByTimeAsync(200);
+  for (let i = 0; i < 100 && !done; i++) {
+    await vi.advanceTimersByTimeAsync(200);
+    if (!done && i) await breathe();
+  }
   if (!done) throw new Error(`${method} ${path} was never answered`);
   return (await answer) as T;
 }
@@ -15,9 +22,9 @@ export const post = <T>(path: string, body: unknown = {}) => ask<T>("POST", path
 export const patch = <T>(path: string, body: unknown) => ask<T>("PATCH", path, body);
 export const del = (path: string) => ask<void>("DELETE", path);
 
+export const remember = (s: S["SessionOut"]) => localStorage.setItem("oryn.session", JSON.stringify(s));
 export async function signIn(role: "owner" | "admin" | "operator" | "viewer") {
-  const s = await post<S["SessionOut"]>("/api/auth/login", { email: `${role}@northwind.test`, password: "x" });
-  localStorage.setItem("oryn.session", JSON.stringify(s));
+  remember(await post<S["SessionOut"]>("/api/auth/login", { email: `${role}@northwind.test`, password: "x" }));
 }
 
 /** A Wednesday afternoon, with the demo as a first-time visitor finds it. */
