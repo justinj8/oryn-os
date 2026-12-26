@@ -11,6 +11,7 @@ question, a spent budget or a failed step each become a typed request for a pers
 """
 
 import asyncio
+import contextlib
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from decimal import Decimal
@@ -99,6 +100,7 @@ class OrynRunWorkflow:
         self.outcomes: list[OutcomeType] = []
         self.summaries: list[str] = []
         self.cancel_requested = False
+        self.stop_waiting = False  # cancelled: a wait step ends now instead of sleeping to its end
         self.inp: RunInput | None = None
         # Roles that already finished their work because another agent handed off to them. When the
         # workflow later reaches an explicit step for that role, the handoff has satisfied it.
@@ -121,6 +123,8 @@ class OrynRunWorkflow:
     @workflow.signal
     def cancel(self) -> None:
         self.cancel_requested = True
+        # Checked here rather than at the wait, so a run already asleep when this shipped wakes up too.
+        self.stop_waiting = workflow.patched("cancel-ends-wait")
 
     @workflow.query
     def get_state(self) -> RunState:
@@ -621,7 +625,10 @@ class OrynRunWorkflow:
                             wake_at=workflow.now() + timedelta(seconds=inp.time_offset_seconds) + sleep,
                         ),
                     )
-                    await workflow.sleep(sleep)
+                    with contextlib.suppress(TimeoutError):  # timing out is the wait running its course
+                        await workflow.wait_condition(lambda: self.stop_waiting, timeout=sleep)
+                    if self.stop_waiting:
+                        raise _Stop(RunStatus.cancelled, "Run cancelled while waiting.")
                 elif isinstance(step, NotifyStep):
                     jump = await self._with_failure_policy(
                         step.id,

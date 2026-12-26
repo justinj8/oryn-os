@@ -52,6 +52,7 @@ RECAP_EXCHANGES = 6
 HOLD_MESSAGE = "Thanks — I've asked a manager to approve that, and I'll follow up here as soon as they do."
 HOLD_QUESTION = "Good question — let me check that with the team. I'll follow up here as soon as I know."
 SOMETHING_WRONG = "Sorry, something went wrong on our side. A team member will follow up."
+CLOSED = "This conversation has been closed. Send another message if you still need help."
 
 
 class ConversationInput(BaseModel):
@@ -114,6 +115,8 @@ class ConversationWorkflow:
         self.background: list[asyncio.Task] = []
         self.escalated = inp.escalated
         self.closed = False
+        self.cancels = 0
+        self.cancelled = False
 
     # ------------------------------------------------------------------ handlers
     @workflow.signal
@@ -124,6 +127,16 @@ class ConversationWorkflow:
     @workflow.signal
     def close(self) -> None:
         self.closed = True
+
+    @workflow.signal
+    def cancel(self) -> None:
+        if self.cancelled:
+            return
+        # Chats used to ignore this signal, and one already running must replay that way. patched()
+        # remembers its answer, so each cancel gets its own name: ignoring the first can't mute the next.
+        self.cancels += 1
+        if workflow.patched(f"conversation-cancel-{self.cancels}"):
+            self.cancelled = self.closed = True
 
     @workflow.query
     def state(self) -> dict[str, Any]:
@@ -139,6 +152,8 @@ class ConversationWorkflow:
         async with self.lock:  # one turn at a time, in arrival order
             if msg.message_id in self.replies:
                 return self.replies[msg.message_id]
+            if self.cancelled:  # it was waiting its turn when the chat was cancelled
+                return AgentReply(text=CLOSED, status="ended")
             self.last_activity = workflow.now()
             reply = await self._turn(msg)
             self.replies[msg.message_id] = reply
@@ -256,6 +271,8 @@ class ConversationWorkflow:
                     ),
                 )
             return AgentReply(text=out.reply_text or out.summary, status="ok")
+        if out.status == "pending_action" and out.pending_action and self.cancelled:
+            return AgentReply(text=CLOSED, status="ended")
         if out.status == "pending_action" and out.pending_action:
             requested: dict[str, Any] = {}
             task = asyncio.create_task(self._await_approval(who, out, requested))
@@ -319,6 +336,8 @@ class ConversationWorkflow:
             options=p.options,
         )
         async with self.lock:
+            if self.cancelled:  # nothing is carried out after a cancel, and nobody declined anything
+                return
             if question:
                 outcome = ActionOutcome(
                     kind="question",
@@ -404,17 +423,20 @@ class ConversationWorkflow:
                     )
                 )
         await workflow.wait_condition(workflow.all_handlers_finished)
+        if self.cancelled:  # what was waiting on a person withdraws its request before the run ends
+            await workflow.wait_condition(lambda: not self._busy())
         for t in self.background:
             if not t.done():
                 t.cancel()
+        turns = "1 turn" if self.turns == 1 else f"{self.turns} turns"
+        status, summary = RunStatus.completed, f"Conversation ended after {turns}."
+        if self.cancelled:
+            status, summary = RunStatus.cancelled, f"Conversation cancelled after {turns}."
+        elif self.escalated:
+            status, summary = RunStatus.escalated, self.escalated
         await self._quick(
             OrynActivities.finalize_run,
-            FinalizeInput(
-                **self._base,
-                status=RunStatus.escalated if self.escalated else RunStatus.completed,
-                summary=self.escalated or f"Conversation ended after {self.turns} turns.",
-                blackboard=self.blackboard,
-            ),
+            FinalizeInput(**self._base, status=status, summary=summary, blackboard=self.blackboard),
         )
         return "ended"
 

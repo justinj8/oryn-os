@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oryn.agents.graph import MAX_AGENT_ITERATIONS, build_agent_graph, initial_state
-from oryn.agents.pairing import close_open_calls, customer_text, deliver_decision
+from oryn.agents.pairing import close_open_calls, customer_text, deliver_decision, undecided
 from oryn.agents.prompts import system_prompt, task_message
 from oryn.agents.state import (
     ActionOutcome,
@@ -24,7 +24,7 @@ from oryn.connectors.registry import ConnectorSet
 from oryn.core.config import Settings
 from oryn.llm.types import ChatMessage, LLMProvider, Usage
 from oryn.memory.store import MemoryStore
-from oryn.models import Agent, AgentThread, Autonomy, MemoryScope, SpanKind, Tenant
+from oryn.models import Agent, AgentThread, Approval, ApprovalStatus, Autonomy, MemoryScope, SpanKind, Tenant
 from oryn.observability.sink import SpanSink
 from oryn.tools.registry import ToolRegistry
 
@@ -138,6 +138,18 @@ def _turn_base(thread: AgentThread, new_turn: bool, conversation: bool) -> tuple
     return base.get("iterations", 0), base.get("tokens", 0), Decimal(base.get("cost_usd", "0"))
 
 
+async def _withdrawn(s: AsyncSession, inp: AgentStepInput, calls: set[str]) -> list[ActionOutcome]:
+    """Decisions that will never come: these calls' requests were withdrawn when the chat was cancelled."""
+    if not calls:
+        return []
+    q = select(Approval.idempotency_key).where(
+        Approval.run_id == inp.run_id, Approval.step_id == inp.step_key, Approval.status == ApprovalStatus.cancelled
+    )
+    gone = {key.rsplit(":", 1)[-1] for key in (await s.execute(q)).scalars()}
+    why = "withdrawn when the conversation was closed, before anyone decided"
+    return [ActionOutcome(approved=False, comment=why, tool_call_id=c) for c in sorted(calls & gone)]
+
+
 async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
     s = deps.session
     agent = await _load_agent(s, inp)
@@ -176,6 +188,8 @@ async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
         messages, late = deliver_decision(messages, inp.resume_with, resume_payload(inp.resume_with))
         new_turn = new_turn or late
     if inp.inbound_message:
+        for gone in await _withdrawn(s, inp, undecided(messages)):
+            messages, _ = deliver_decision(messages, gone, resume_payload(gone))
         # Whatever this thread is still waiting on a person for is answered as waiting first.
         messages = [*close_open_calls(messages), ChatMessage(role="user", content=customer_text(inp.inbound_message))]
     base_iterations, base_tokens, base_cost = _turn_base(thread, new_turn, inp.conversation_id is not None)

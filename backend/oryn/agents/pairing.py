@@ -53,6 +53,13 @@ def close_open_calls(messages: list[ChatMessage]) -> list[ChatMessage]:
     return out
 
 
+def undecided(messages: list[ChatMessage]) -> set[str]:
+    """The calls still waiting for a person: held, or answered as waiting with no decision since."""
+    waiting = json.dumps(WAITING)
+    answered = {m.tool_call_id for m in messages if m.role != "assistant" and m.content != waiting}
+    return {c.id for m in messages for c in m.tool_calls} - answered
+
+
 def deliver_decision(messages: list[ChatMessage], r: ActionOutcome, payload: dict) -> tuple[list[ChatMessage], bool]:
     """Put a person's decision on the thread. Returns it and whether the decision came late: the call was
     already answered as waiting, so the decision is a message of its own and starts a new turn."""

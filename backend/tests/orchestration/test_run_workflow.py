@@ -388,3 +388,27 @@ async def test_a_failed_approved_action_follows_the_steps_failure_policy(env, te
         await _approve(h)
         res = await h.result()
     assert res.status == RunStatus.completed and "Skipped 'refund'" in res.summary
+
+
+async def test_cancel_ends_a_wait_at_once(isolated_temporal_env, tenant, acts) -> None:
+    """A cancelled run used to sleep to the end of its wait, and then count as completed."""
+    import asyncio
+
+    env = isolated_temporal_env
+    definition = {
+        "name": "x",
+        "trigger": {"event": "e"},
+        "steps": [{"id": "pause", "type": "wait", "seconds": 86400}],
+    }
+    async with worker(env.client, acts):
+        h, rid = await start(env.client, tenant, definition)
+        for _ in range(100):
+            async with owner_session() as s:
+                if (await s.get(Run, rid)).wake_at:
+                    break
+            await asyncio.sleep(0.05)
+        await h.signal(OrynRunWorkflow.cancel)
+        res = await h.result()
+        d = await h.describe()
+    assert res.status == RunStatus.cancelled
+    assert (d.close_time - d.start_time).total_seconds() < 3600
