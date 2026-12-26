@@ -1,9 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
-import { api, type S } from "@/api/client";
+import { api, DEMO, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import { Button, cx, ErrorNote, PageHeader, Section, Segmented } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
+import { ResetDemo } from "@/demo/ResetDemo";
 import { useScenery, type Sky } from "@/hooks/useScenery";
 import { useTheme, type Theme } from "@/hooks/useTheme";
 import { ago } from "@/lib/format";
@@ -242,6 +243,7 @@ export default function Settings() {
         <Members />
         {can("owner") && <ApiKeys />}
         {can("admin") && <Audit />}
+        {DEMO && <ResetDemo />}
       </div>
     </>
   );
