@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
@@ -37,7 +37,6 @@ from oryn.models import (
     SbActionLog,
     SbMessage,
     Schedule,
-    Span,
     SpanKind,
     Tenant,
 )
@@ -64,6 +63,7 @@ from oryn.orchestration.models import (
     UpdateApprovalInput,
 )
 from oryn.orchestration.templates import notification_scope, render
+from oryn.services.run_records import add_up, already_done
 from oryn.tools.registry import ToolArgsError, ToolContext, ToolRegistry, default_registry
 
 DEFAULT_MINUTES_SAVED = {
@@ -125,7 +125,9 @@ class OrynActivities:
                 run.status = inp.status
                 run.wake_at = inp.wake_at  # every step start clears it; a wait step sets it
                 if inp.reopen:
-                    run.ended_at = None
+                    run.ended_at = run.error = None
+                    if inp.status == RunStatus.running:  # how the last episode ended says nothing about this one
+                        run.outcome_summary = None
         await self._publish(
             "run.updated", inp.tenant_id, inp.run_id, {"status": inp.status.value, "current_step": inp.current_step}
         )
@@ -169,12 +171,28 @@ class OrynActivities:
                     settings=self.settings,
                     heartbeat=activity.heartbeat if activity.in_activity() else (lambda: None),
                 )
-                return await run_agent(inp, deps)
+                out = await run_agent(inp, deps)
         except ApplicationError:
             raise
         except Exception as e:
             log.warning("activity.run_agent_step.failed", error=str(e), step=inp.step_key)
+            await self._add_up_so_far(inp.tenant_id, inp.run_id)  # a failed attempt spent something too
             raise _to_application_error(e) from e
+        await self._add_up_so_far(inp.tenant_id, inp.run_id)
+        return out
+
+    async def _add_up_so_far(self, tenant_id: uuid.UUID, run_id: uuid.UUID) -> None:
+        """Show what a run has cost while it is still going. Its own transaction, after the step's: the step
+        is done by now, and must not be redone because of this."""
+        try:
+            async with tenant_session(tenant_id) as s:
+                # Parallel steps add up one at a time, so the last one counts everything. The weaker lock, because
+                # a step still going holds a share of the row, and nobody should wait for that.
+                run = await s.get(Run, run_id, with_for_update={"key_share": True})
+                if run is not None:
+                    await add_up(s, run)
+        except Exception as e:
+            log.warning("run.add_up_failed", run_id=str(run_id), error=str(e))
 
     # ------------------------------------------------------------------ approvals
     @activity.defn(name="request_approval")
@@ -201,6 +219,7 @@ class OrynActivities:
                 min_role=inp.min_role,
                 status=ApprovalStatus.pending,
                 requested_by_agent_id=inp.agent_id,
+                context={"agent_note": inp.agent_note} if inp.agent_note else {},
                 requested_at=now,
                 expires_at=now + timedelta(seconds=inp.expires_in_s),
                 escalation_level=0,
@@ -377,6 +396,8 @@ class OrynActivities:
             conv = await s.get(Conversation, inp.conversation_id)
             if conv:
                 conv.status = "needs_human"
+            if inp.not_resolved:
+                await s.execute(delete(Outcome).where(Outcome.idempotency_key == inp.not_resolved))
         await self._sink(inp.tenant_id, inp.run_id, inp.time_offset_seconds).event(
             SpanKind.decision,
             f"conversation needs a person: {inp.reason}"[:200],
@@ -464,15 +485,11 @@ class OrynActivities:
             run = await s.get(Run, inp.run_id)
             if run is None:
                 return
-            spans = (await s.execute(select(Span).where(Span.run_id == inp.run_id))).scalars().all()
-            llm = [x for x in spans if x.kind == SpanKind.llm_call]
-            run.total_input_tokens = sum(x.input_tokens for x in llm)
-            run.total_output_tokens = sum(x.output_tokens for x in llm)
-            run.total_cost_usd = sum((x.cost_usd for x in llm), Decimal(0))
-            run.simulated_cost = all(x.simulated for x in llm) if llm else True
-            run.status, run.outcome_summary, run.error = inp.status, inp.summary, inp.error
+            await add_up(s, run)
+            summary = inp.summary
+            if inp.status == RunStatus.cancelled:  # stopping doesn't take back what was already done
+                summary = f"{summary} {await already_done(s, inp.run_id)}".strip()
+            run.status, run.outcome_summary, run.error, run.wake_at = inp.status, summary, inp.error, None
             run.blackboard = inp.blackboard
             run.ended_at = OffsetClock(inp.time_offset_seconds).now()
-        await self._publish(
-            "run.updated", inp.tenant_id, inp.run_id, {"status": inp.status.value, "summary": inp.summary}
-        )
+        await self._publish("run.updated", inp.tenant_id, inp.run_id, {"status": inp.status.value, "summary": summary})

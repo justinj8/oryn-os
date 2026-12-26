@@ -7,16 +7,19 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy import func, select
 from temporalio.client import Client
+from temporalio.service import RPCError, RPCStatusCode
 
 from oryn.api.deps import TenantContext, require_role
 from oryn.api.routes.webhooks import IngestOut
 from oryn.core.audit import record_audit
 from oryn.core.db import tenant_session
+from oryn.core.logging import log
 from oryn.core.tenancy import Role
 from oryn.models import Approval, Event, Outcome, RequestKind, Run, RunStatus, Span
 from oryn.orchestration.client import temporal_client
 from oryn.policies.edits import editable_fields
 from oryn.services.ingest import ingest_event
+from oryn.services.run_records import end_run
 
 router = APIRouter(prefix="/api", tags=["runs"])
 
@@ -292,7 +295,19 @@ async def cancel_run(
             raise HTTPException(status.HTTP_409_CONFLICT, f"run is already {run.status.value}")
         await record_audit(s, ctx, "run.cancel_requested", "run", run_id)
         wf_id = run.temporal_workflow_id
-    await client.get_workflow_handle(wf_id).signal("cancel")
+    try:
+        await client.get_workflow_handle(wf_id).signal("cancel")
+    except RPCError as e:
+        if e.status != RPCStatusCode.NOT_FOUND:
+            log.warning("run.cancel_failed", run_id=str(run_id), error=str(e))
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE, "the run could not be reached; try again in a minute"
+            ) from e
+        # Nothing is running it any more, so nobody would ever act on the signal: end it here.
+        summary = "Cancelled. It had already stopped working, so nothing more will happen."
+        if not await end_run(ctx.tenant_id, run_id, RunStatus.cancelled, summary):
+            raise HTTPException(status.HTTP_409_CONFLICT, "run has already ended") from e
+        return {"status": "cancelled"}
     return {"status": "cancel_requested"}
 
 

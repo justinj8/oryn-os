@@ -6,8 +6,7 @@ from datetime import UTC, datetime
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
-from temporalio.client import Client, WorkflowUpdateFailedError
-from temporalio.service import RPCError
+from temporalio.client import Client
 
 from oryn.api.routes.webhooks import tenant_by_slug
 from oryn.core.db import tenant_session
@@ -15,7 +14,7 @@ from oryn.models import Conversation, SbMessage
 from oryn.observability.bus import get_event_bus
 from oryn.orchestration.client import temporal_client
 from oryn.orchestration.conversation_workflow import AgentReply, UserMessage
-from oryn.services.conversations import send_message
+from oryn.services.conversations import ConversationUnavailable, send_message
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 RATE_LIMIT_PER_MIN = 30
@@ -75,8 +74,8 @@ async def post_message(
         return await send_message(
             client, tenant.id, "chat", session_id, UserMessage(text=body.text, message_id=body.message_id)
         )
-    except (WorkflowUpdateFailedError, RPCError) as e:
-        raise HTTPException(status.HTTP_409_CONFLICT, f"conversation unavailable: {e}") from e
+    except ConversationUnavailable as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from e
 
 
 @router.get("/{tenant_slug}/sessions/{session_id}/messages", response_model=list[TranscriptItem])
