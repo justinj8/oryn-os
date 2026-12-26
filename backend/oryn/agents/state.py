@@ -46,6 +46,7 @@ class PendingAction(BaseModel):
     kind: PendingKind = "action"
     question: str | None = None
     options: list[str] = []
+    note: str | None = None  # what the agent wrote next to the call, for the person deciding
 
 
 class BudgetUsage(BaseModel):

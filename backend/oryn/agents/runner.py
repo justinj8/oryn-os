@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oryn.agents.graph import MAX_AGENT_ITERATIONS, build_agent_graph, initial_state
-from oryn.agents.pairing import close_open_calls, customer_text, deliver_decision, undecided
+from oryn.agents.pairing import close_open_calls, customer_text, deliver_decision, said_with, undecided
 from oryn.agents.prompts import system_prompt, task_message
 from oryn.agents.state import (
     ActionOutcome,
@@ -238,6 +238,9 @@ async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
     thread.cost_usd = final["cost"]
     await s.flush()
 
+    pending = final.get("pending")
+    if pending is not None:
+        pending = pending.model_copy(update={"note": said_with(final["messages"], pending.tool_call_id)})
     out = AgentStepOutput(
         status=final["status"] or "finished",
         summary=final["summary"],
@@ -245,7 +248,7 @@ async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
         blackboard_updates=final["blackboard_updates"],
         executed_actions=final["executed"],
         handoff=final.get("handoff"),
-        pending_action=final.get("pending"),
+        pending_action=pending,
         outcome=final.get("outcome"),
         outcome_value_usd=final.get("outcome_value"),
         usage=step_usage,

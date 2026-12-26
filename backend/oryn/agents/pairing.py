@@ -15,6 +15,7 @@ WAITING = {
     "note": "Waiting for a person to decide. The customer knows you're checking. You'll get the decision later, in a "
     "message marked <team_update>. Until then, don't ask for this again and don't say it's done.",
 }
+MAX_NOTE_CHARS = 500
 _MARK = re.compile(r"<(/?)\s*team_update", re.IGNORECASE)
 
 
@@ -51,6 +52,12 @@ def close_open_calls(messages: list[ChatMessage]) -> list[ChatMessage]:
             out.append(ChatMessage(role="user", content=text, tool_call_id=m.tool_call_id))
     close()
     return out
+
+
+def said_with(messages: list[ChatMessage], call_id: str) -> str | None:
+    """What the agent wrote next to this call: usually why it wants to make it."""
+    text = next((m.content or "" for m in reversed(messages) if any(c.id == call_id for c in m.tool_calls)), "")
+    return text.strip()[:MAX_NOTE_CHARS] or None
 
 
 def undecided(messages: list[ChatMessage]) -> set[str]:

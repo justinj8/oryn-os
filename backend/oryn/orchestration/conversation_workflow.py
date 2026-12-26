@@ -337,6 +337,7 @@ class ConversationWorkflow:
             reasons=p.requirement.reasons,
             min_role=p.requirement.min_role,
             agent_id=p.agent_id,
+            agent_note=p.note,
             kind=RequestKind.question if question else RequestKind.action,
             options=p.options,
         )

@@ -204,6 +204,7 @@ class OrynActivities:
                 min_role=inp.min_role,
                 status=ApprovalStatus.pending,
                 requested_by_agent_id=inp.agent_id,
+                context={"agent_note": inp.agent_note} if inp.agent_note else {},
                 requested_at=now,
                 expires_at=now + timedelta(seconds=inp.expires_in_s),
                 escalation_level=0,

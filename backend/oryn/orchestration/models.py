@@ -83,6 +83,7 @@ class RequestApprovalInput(_TenantRun):
     min_role: Role
     expires_in_s: int
     agent_id: uuid.UUID | None = None
+    agent_note: str | None = None
 
 
 class UpdateApprovalInput(_TenantRun):

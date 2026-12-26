@@ -317,6 +317,7 @@ class OrynRunWorkflow:
                         reasons=p.requirement.reasons,
                         min_role=p.requirement.min_role,
                         agent_id=p.agent_id,
+                        agent_note=p.note,
                         kind=RequestKind.question,
                         options=p.options,
                     )
@@ -340,6 +341,7 @@ class OrynRunWorkflow:
                     reasons=p.requirement.reasons,
                     min_role=p.requirement.min_role,
                     agent_id=p.agent_id,
+                    agent_note=p.note,
                 )
                 if decision.cancelled:
                     raise _Stop(RunStatus.cancelled, "Run cancelled while waiting for approval.")
