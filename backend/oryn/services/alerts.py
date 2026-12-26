@@ -278,6 +278,20 @@ def _write(due: Sequence[_Waiting], tenant: Tenant, base_url: str, now: datetime
     return subject, "\n\n".join([*lines, f"--\n{foot}"]) + "\n"
 
 
+async def send_test(to: str, workspace: str, settings: Settings) -> str | None:
+    """Sends one email to show that they arrive. Returns what went wrong, or None."""
+    if not settings.smtp_url:
+        return "Email isn't set up, so nothing was sent. Whoever runs Oryn OS should set SMTP_URL and SMTP_FROM."
+    name = _plain(workspace, 60)
+    body = "This is the test you asked for in Settings. It arrived, so emails from Oryn OS reach you.\n"
+    try:
+        server = SmtpServer(settings.smtp_url, settings.smtp_from)
+        await server.send(to, f"{name}: your test email", body, f"alert:test:{uuid.uuid4()}", within_s=SEND_WITHIN_S)
+    except MailError as e:
+        return str(e)
+    return None
+
+
 # ------------------------------------------------------------------ from activities, and the loop
 _sending: set[asyncio.Task[None]] = set()
 
