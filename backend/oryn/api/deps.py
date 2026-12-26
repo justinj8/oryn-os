@@ -5,19 +5,24 @@ Two ways in:
 * a tenant API key (``Authorization: Bearer oryn_…``), which acts as an operator.
 """
 
+import hashlib
 import hmac
+import secrets
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
 
 from fastapi import Depends, Header, HTTPException, status
+from redis.exceptions import RedisError
 from sqlalchemy import select, text, update
 
 from oryn.core.db import system_session, tenant_session
 from oryn.core.security import AuthError, decode_access_token, hash_api_key, parse_api_key_prefix
 from oryn.core.tenancy import Role, role_at_least
 from oryn.models import ApiKey, Membership, User
+
+STREAM_TICKET_S = 60
 
 
 @dataclass(frozen=True)
@@ -45,10 +50,6 @@ async def current_user(authorization: str | None = Header(default=None)) -> User
         user_id, signed_in_at = decode_access_token(token)
     except AuthError as e:
         raise _unauthorized("invalid token") from e
-    return await user_since(user_id, signed_in_at)
-
-
-async def user_since(user_id: uuid.UUID, signed_in_at: datetime) -> User:
     async with system_session() as s:
         user = await s.get(User, user_id)
     if not user:
@@ -92,6 +93,49 @@ async def tenant_ctx(
     if role is None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "not a member of this tenant")
     return TenantContext(tenant_id=tenant_id, user_id=user.id, role=role, via="user")
+
+
+def _redis():
+    from oryn.observability.bus import get_event_bus
+
+    return get_event_bus().redis
+
+
+def _no_live_updates() -> HTTPException:
+    return HTTPException(
+        status.HTTP_503_SERVICE_UNAVAILABLE, "Live updates aren't available right now. Everything else still works."
+    )
+
+
+async def issue_stream_ticket(ctx: TenantContext) -> str:
+    """The browser's ``EventSource`` can't send headers, so whatever lets it in goes in the address, and addresses are
+    logged. This works once, for a minute, and only for live events."""
+    ticket = secrets.token_urlsafe(32)
+    try:
+        await _redis().set(_ticket_key(ticket), f"{ctx.tenant_id}:{ctx.user_id}", ex=STREAM_TICKET_S)
+    except RedisError as e:
+        raise _no_live_updates() from e
+    return ticket
+
+
+def _ticket_key(ticket: str) -> str:
+    return f"oryn:ticket:{hashlib.sha256(ticket.encode()).hexdigest()}"
+
+
+async def stream_tenant(ticket: str) -> uuid.UUID:
+    """The workspace whose events this ticket opens. Using it uses it up."""
+    try:
+        found = await _redis().getdel(_ticket_key(ticket))
+    except RedisError as e:
+        raise _no_live_updates() from e
+    if not found:
+        raise _unauthorized("this ticket was already used or has expired")
+    tenant_id, user_id = (uuid.UUID(part) for part in found.split(":"))
+    async with tenant_session(tenant_id) as s:
+        member = (await s.execute(select(Membership.id).where(Membership.user_id == user_id))).first()
+    if not member:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "not a member of this tenant")
+    return tenant_id
 
 
 def require_role(minimum: Role):

@@ -3,13 +3,10 @@ import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request, status
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, Request
 from sse_starlette.sse import EventSourceResponse
 
-from oryn.core.db import tenant_session
-from oryn.core.security import AuthError, decode_access_token
-from oryn.models import Membership
+from oryn.api.deps import stream_tenant
 from oryn.observability.bus import EventBus, get_event_bus
 
 router = APIRouter(prefix="/api", tags=["events"])
@@ -23,15 +20,6 @@ async def stream_events(bus: EventBus, tenant_id: uuid.UUID, request: Any) -> As
 
 
 @router.get("/events/stream")
-async def events_stream(request: Request, tenant_id: uuid.UUID, token: str) -> EventSourceResponse:
-    """Server-sent events for one tenant. ``EventSource`` can't send headers, so the JWT comes
-    as a query parameter; membership is checked exactly like ``X-Tenant-Id``."""
-    try:
-        user_id, _ = decode_access_token(token)
-    except AuthError as e:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid token") from e
-    async with tenant_session(tenant_id) as s:
-        member = (await s.execute(select(Membership.id).where(Membership.user_id == user_id))).first()
-    if not member:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "not a member of this tenant")
+async def events_stream(request: Request, tenant_id: uuid.UUID = Depends(stream_tenant)) -> EventSourceResponse:
+    """Server-sent events for one tenant, opened with a one-time ticket from ``POST /api/events/ticket``."""
     return EventSourceResponse(stream_events(get_event_bus(), tenant_id, request), ping=15)

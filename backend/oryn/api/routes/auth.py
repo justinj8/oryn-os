@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError
 
-from oryn.api.deps import TenantContext, current_user, tenant_ctx
+from oryn.api.deps import TenantContext, current_user, issue_stream_ticket, tenant_ctx
 from oryn.core import throttle
 from oryn.core.audit import record_audit
 from oryn.core.db import system_session, tenant_session
@@ -275,6 +275,18 @@ async def accept_invite(
         memberships=await _memberships(user),
         tenant_id=str(tenant_id),
     )
+
+
+class TicketOut(BaseModel):
+    ticket: str
+
+
+@router.post("/events/ticket", response_model=TicketOut)
+async def events_ticket(ctx: TenantContext = Depends(tenant_ctx)) -> TicketOut:
+    """Opens ``GET /api/events/stream?ticket=…`` once, within a minute."""
+    if ctx.user_id is None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Live events are for people who are signed in, not API keys.")
+    return TicketOut(ticket=await issue_stream_ticket(ctx))
 
 
 @router.get("/health/tenant", tags=["system"])
