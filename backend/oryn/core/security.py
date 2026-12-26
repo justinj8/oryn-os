@@ -13,6 +13,7 @@ from oryn.core.config import get_settings
 
 _hasher = PasswordHasher()
 API_KEY_PREFIX = "oryn_"
+DEVICE_DAYS = 180
 
 
 class AuthError(Exception):
@@ -43,6 +44,23 @@ def decode_access_token(token: str) -> uuid.UUID:
         return uuid.UUID(payload["sub"])
     except (jwt.PyJWTError, KeyError, ValueError) as e:
         raise AuthError("invalid token") from e
+
+
+def create_device_token(email: str) -> str:
+    """Marks a browser this person has signed in from. It only sorts sign-in tries (see core/throttle.py): having no
+    ``sub``, it can't be used to sign in."""
+    exp = datetime.now(UTC) + timedelta(days=DEVICE_DAYS)
+    payload = {"device": secrets.token_hex(16), "email": email, "exp": exp}
+    return jwt.encode(payload, get_settings().jwt_secret.get_secret_value(), algorithm="HS256")
+
+
+def read_device_token(token: str | None, email: str) -> str | None:
+    """The browser's id, if it has signed in as this person before."""
+    try:
+        payload = jwt.decode(token or "", get_settings().jwt_secret.get_secret_value(), algorithms=["HS256"])
+    except jwt.PyJWTError:
+        return None
+    return payload.get("device") if payload.get("email") == email else None
 
 
 def hash_api_key(full_key: str) -> str:
