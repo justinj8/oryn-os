@@ -1,11 +1,14 @@
 """The durable approval wait, shared by run workflows, conversations and MCP actions.
 
-Runs *inside workflow code*: it only calls activities, timers and the pure
-``next_escalation`` function, so it is replay-safe.
+Runs *inside workflow code*: it only calls activities, timers and the pure functions in
+``policies/escalation.py``, so it is replay-safe.
 
     request_approval ─▶ wait(decision | timeout) ─┬─ decision ───────────▶ approved / rejected
                               ▲                    └─ timeout ─▶ next_escalation
                               └──────── escalate (higher role, longer wait) ◀┘   └▶ auto-reject
+
+The last people asked get at least a day, and a request that has no safe answer (a question) waits for them
+without an end: see ``policies/escalation.py`` for the rule.
 """
 
 import asyncio
@@ -31,7 +34,7 @@ with workflow.unsafe.imports_passed_through():
         UpdateApprovalInput,
     )
     from oryn.orchestration.retry import QUICK_RETRY, QUICK_START_TO_CLOSE
-    from oryn.policies.escalation import EscalationPolicy, next_escalation
+    from oryn.policies.escalation import EscalationPolicy, may_lapse, next_escalation, wait_seconds
 
 
 @dataclass
@@ -87,7 +90,17 @@ async def run_approval_loop(
         )
         return ApprovalResult(status == ApprovalStatus.approved.value, False, snap.comment, approval_id, snap.response)
 
-    timeout = ctx.escalation.timeout_seconds
+    # History is replayed on a fast clock with nobody there to answer, so it keeps the ladder's own times.
+    fair = ctx.time_offset_seconds == 0 and workflow.patched("fair-expiry")
+
+    def wait(role: Role, seconds: int) -> int | None:
+        """How long the people at ``role`` get; None if the request stays with them until someone answers."""
+        if not fair:
+            return seconds
+        last = next_escalation(role, 0, ctx.escalation).action == "auto_reject"
+        return None if last and not may_lapse(kind) else wait_seconds(role, seconds, ctx.escalation)
+
+    timeout = wait(min_role, ctx.escalation.timeout_seconds)
     approval_id = await workflow.execute_activity_method(
         OrynActivities.request_approval,
         RequestApprovalInput(
@@ -116,7 +129,7 @@ async def run_approval_loop(
             try:
                 await workflow.wait_condition(
                     lambda: ctx.decision(approval_id) is not None or ctx.cancelled(),
-                    timeout=timedelta(seconds=max(1.0, timeout / ctx.time_scale)),
+                    timeout=None if timeout is None else timedelta(seconds=max(1.0, timeout / ctx.time_scale)),
                 )
             except asyncio.CancelledError:
                 # The task waiting here was cancelled (a parallel sibling stopped the run, or the
@@ -132,7 +145,7 @@ async def run_approval_loop(
                 d = next_escalation(role, level, ctx.escalation)
                 if d.action == "escalate":
                     assert d.next_role is not None and d.timeout_seconds is not None
-                    level, role, timeout = level + 1, d.next_role, d.timeout_seconds
+                    level, role, timeout = level + 1, d.next_role, wait(d.next_role, d.timeout_seconds)
                     current = await _quick(
                         OrynActivities.update_approval_status,
                         UpdateApprovalInput(

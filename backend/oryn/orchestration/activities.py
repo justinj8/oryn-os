@@ -224,7 +224,7 @@ class OrynActivities:
                 requested_by_agent_id=inp.agent_id,
                 context={"agent_note": inp.agent_note} if inp.agent_note else {},
                 requested_at=now,
-                expires_at=now + timedelta(seconds=inp.expires_in_s),
+                expires_at=now + timedelta(seconds=inp.expires_in_s) if inp.expires_in_s is not None else None,
                 escalation_level=0,
             )
             s.add(a)
@@ -277,8 +277,8 @@ class OrynActivities:
                 a.min_role = inp.min_role
             if inp.escalation_level is not None:
                 a.escalation_level = inp.escalation_level
-            if inp.expires_in_s is not None:
-                a.expires_at = clock.now() + timedelta(seconds=inp.expires_in_s)
+                wait = inp.expires_in_s
+                a.expires_at = clock.now() + timedelta(seconds=wait) if wait is not None else None
             if inp.status != ApprovalStatus.pending:
                 a.decided_at, a.comment = clock.now(), inp.comment
         await self._publish(
