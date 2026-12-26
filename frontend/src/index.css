@@ -267,6 +267,8 @@ body {
 
 /* A card: raised glass on the scene, with a bright rim along the top edge where light catches it. */
 @utility card {
+  /* In a grid, wide content scrolls or wraps inside the card instead of pushing it past the edge of a phone. */
+  min-width: 0;
   background: var(--group);
   border-radius: 18px;
   box-shadow: inset 0 0 0 1px var(--rim), inset 0 1px 0 var(--edge), 0 0 0 0.5px var(--hair), var(--glass-shadow);

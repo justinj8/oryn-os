@@ -188,6 +188,7 @@ export default function Overview() {
   const d = m.data;
   const p = d?.previous ?? null;
   const simulated = d ? simulatedWords(d) : null;
+  const hours = Math.round((d?.minutes_saved ?? 0) / 60);
   const points = ts.data ?? [];
   const live = (runs.data?.items ?? []).filter((r) => r.status === "running" || r.status === "waiting_approval");
   const running = live.filter((r) => r.status === "running").length;
@@ -235,8 +236,8 @@ export default function Overview() {
               {first ? `, ${first}.` : "."}{" "}
               {d ? (
                 <span className="font-normal text-ink-2">
-                  In the last {range} days your agents booked <B>{num(d.meetings_booked)} meetings</B>, created <B>{usd(d.pipeline_usd)}</B> in pipeline and saved {d.minutes_saved > 0 && "about "}
-                  <B>{num(Math.round(d.minutes_saved / 60))} hours</B> of work.
+                  In the last {range} days your agents booked <B>{num(d.meetings_booked)} meetings</B>, created <B>{usd(d.pipeline_usd)}</B> in pipeline and saved {hours > 0 && "about "}
+                  <B>{d.minutes_saved > 0 && hours === 0 ? "under an hour" : `${num(hours)} ${hours === 1 ? "hour" : "hours"}`}</B> of work.
                 </span>
               ) : (
                 !m.error && <span className="font-normal text-ink-2">Gathering the numbers…</span>
@@ -382,7 +383,7 @@ export default function Overview() {
           <section className="card mt-5 grid grid-cols-2 gap-px overflow-hidden bg-line/70 sm:grid-cols-3 lg:grid-cols-6">
             {(
               [
-                ["Hours saved (estimate)", num(Math.round(d.minutes_saved / 60)), `${usd(d.labor_savings_usd)} of work`],
+                ["Hours saved (estimate)", d.minutes_saved > 0 && hours === 0 ? "Under 1" : num(hours), `${usd(d.labor_savings_usd)} of work`],
                 ["Meetings booked", num(d.meetings_booked), null],
                 ["Tickets resolved", num(d.tickets_resolved), null],
                 ["Typical run", duration(d.p50_duration_s), `1 in 20 takes over ${duration(d.p95_duration_s)}`],

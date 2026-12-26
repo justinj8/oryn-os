@@ -48,3 +48,13 @@ export function moment(iso: string, now = new Date()): string {
   if (days === -1) return `yesterday at ${time}`;
   return `${at.toLocaleDateString("en-US", { month: "short", day: "numeric" })} at ${time}`;
 }
+
+/** Whether the clocks in two time zones read the same at a moment. False for a zone the browser doesn't know. */
+export function sameClock(a: string | undefined, b: string | undefined, at = new Date()): boolean {
+  try {
+    const [x, y] = [a, b].map((timeZone) => at.toLocaleString("en-US", { timeZone }));
+    return x === y;
+  } catch {
+    return false;
+  }
+}

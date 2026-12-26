@@ -42,3 +42,16 @@ test("two things at once still sit side by side", async () => {
   expect(await screen.findByRole("button", { name: /Refund 1/ })).toHaveStyle({ width: "calc(50% - 4px)" });
   expect(screen.getByRole("button", { name: /Refund 2/ })).toBeInTheDocument();
 });
+
+test("says whose clock the times are on when the workspace is somewhere else", async () => {
+  const calendar = { start: at(0), end: at(23), timezone: "UTC", days: [], items: [] };
+  const mine = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  mockApi({ "/api/calendar": calendar, "/api/schedules/defaults": { timezone: mine === "Pacific/Kiritimati" ? "Asia/Tokyo" : "Pacific/Kiritimati" } });
+  const { unmount } = renderWithApp(<Calendar />);
+  expect(await screen.findByText(/^Times are in your own time zone\. The workspace runs on .+ time\.$/)).toBeInTheDocument();
+  unmount();
+  mockApi({ "/api/calendar": calendar, "/api/schedules/defaults": { timezone: mine } });
+  renderWithApp(<Calendar />);
+  await screen.findByRole("radiogroup", { name: "View" });
+  expect(screen.queryByText(/your own time zone/)).not.toBeInTheDocument();
+});

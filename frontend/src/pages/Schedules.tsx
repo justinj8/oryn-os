@@ -449,7 +449,7 @@ export default function Schedules() {
         actions={
           can("admin") && (
             <Button variant="primary" onClick={() => nav("/schedules/new")}>
-              <Plus size={15} aria-hidden /> New scheduled task
+              <Plus size={15} aria-hidden /> <span>New<span className="max-sm:sr-only"> scheduled task</span></span>
             </Button>
           )
         }

@@ -206,7 +206,7 @@ export function Segmented<T extends string | number>({
               }
             }}
             className={cx(
-              "relative z-10 h-7 shrink-0 rounded-[8px] px-3.5 text-[13px] font-medium whitespace-nowrap transition-colors focus-visible:-outline-offset-2",
+              "relative z-10 h-7 shrink-0 rounded-[8px] px-3.5 max-sm:px-2 text-[13px] font-medium whitespace-nowrap transition-colors focus-visible:-outline-offset-2",
               on ? "text-ink" : "text-ink-3 hover:text-ink",
               !thumb && on && "bg-panel",
             )}

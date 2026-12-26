@@ -32,7 +32,7 @@ import {
   Toolbar,
 } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
-import { humanize } from "@/lib/format";
+import { humanize, sameClock } from "@/lib/format";
 import { isPageKey } from "@/lib/keys";
 import { usePageTitle } from "@/lib/title";
 
@@ -821,6 +821,10 @@ export default function Calendar() {
     refetchInterval: 60_000,
   });
   const items = layers.size ? (q.data?.items ?? []) : [];
+  const workspace = useQuery({
+    queryKey: ["schedule-defaults", tenant?.tenant_id],
+    queryFn: () => api.get<S["DefaultsOut"]>("/api/schedules/defaults"),
+  }).data?.timezone;
 
   usePageTitle("Calendar");
   useEffect(() => {
@@ -935,6 +939,11 @@ export default function Calendar() {
             </button>
           ))}
         </div>
+        {workspace && !sameClock(workspace, tz) && (
+          <p className="text-[12px] text-ink-3">
+            Times are in your own time zone. The workspace runs on {workspace.split("/").pop()!.replaceAll("_", " ")} time.
+          </p>
+        )}
         <span className="ml-auto hidden items-center gap-1 text-[11.5px] text-ink-3 xl:flex">
           <Kbd>←</Kbd>
           <Kbd>→</Kbd> move <Kbd>T</Kbd> today <Kbd>W</Kbd>

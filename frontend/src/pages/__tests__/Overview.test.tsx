@@ -39,6 +39,12 @@ test("hours saved are called an estimate, with how they were worked out", async 
   expect(screen.getByText(/and saved about/)).toBeInTheDocument();
 });
 
+test("a little time saved is not rounded down to nothing", async () => {
+  setup({ minutes_saved: 20 });
+  expect(await screen.findByText("under an hour")).toBeInTheDocument();
+  expect(screen.getByText("Under 1")).toBeInTheDocument();
+});
+
 test.each([
   [0.25, "25% simulated"],
   [0.001, "1% simulated"],
