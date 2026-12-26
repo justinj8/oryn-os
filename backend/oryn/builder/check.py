@@ -55,6 +55,12 @@ class CheckResult(BaseModel):
 def definition_errors(d: WorkflowDefinition) -> list[str]:
     """Everything that blocks saving."""
     errors = validate_definition(d)
+    if not d.name.strip() or len(d.name) > 200:
+        errors.append(
+            "The workflow's name is empty." if not d.name.strip() else "The name can be 200 characters at most."
+        )
+    if len(d.trigger.event) > 64:
+        errors.append("The event it starts on can be 64 characters at most.")
     if d.trigger.cadence is not None:
         errors += validate(d.trigger.cadence, "UTC", datetime.now(UTC))
     return errors

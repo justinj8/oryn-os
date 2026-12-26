@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -18,6 +18,7 @@ from oryn.core.db import tenant_session
 from oryn.core.tenancy import Role
 from oryn.models import Agent, Event, Run, Schedule, User, Workflow, WorkflowVersion
 from oryn.orchestration.client import LazyClient, lazy_temporal_client
+from oryn.orchestration.templates import TEAM_TEMPLATES, TEMPLATES
 from oryn.services.schedules import ensure_default_schedule, follow_workflow, sync, tenant_timezone
 from oryn.workflows.dsl import WorkflowDefinition
 
@@ -66,8 +67,18 @@ class DefinitionIn(BaseModel):
     source_text: str | None = None
 
 
-class EnabledIn(BaseModel):
-    enabled: bool
+class WorkflowPatch(BaseModel):
+    enabled: bool | None = None
+    archived: bool | None = None
+
+
+class ReadyMessage(BaseModel):
+    """A message a step can send as it is. ``{{first_name}}`` and the like are filled in when it's sent."""
+
+    template: str
+    subject: str
+    body: str
+    for_team: bool  # written to people in the workspace, not to a customer
 
 
 class WorkflowOut(BaseModel):
@@ -78,6 +89,7 @@ class WorkflowOut(BaseModel):
     current_version: int | None
     runs_total: int = 0
     updated_at: datetime
+    archived_at: datetime | None = None
 
 
 class VersionOut(BaseModel):
@@ -133,6 +145,7 @@ async def _detail(s, wid: uuid.UUID) -> WorkflowDetail:
         current_version=current.version if current else None,
         runs_total=runs,
         updated_at=wf.updated_at,
+        archived_at=wf.archived_at,
         definition=current.definition if current else None,
         source_text=current.source_text if current else None,
         versions=[
@@ -142,12 +155,16 @@ async def _detail(s, wid: uuid.UUID) -> WorkflowDetail:
 
 
 @router.get("", response_model=list[WorkflowOut])
-async def list_workflows(ctx: TenantContext = Depends(require_role(Role.viewer))) -> list[WorkflowOut]:
+async def list_workflows(
+    archived: bool = False, ctx: TenantContext = Depends(require_role(Role.viewer))
+) -> list[WorkflowOut]:
+    """The workflows in use, or with ``archived`` the ones put away."""
     async with tenant_session(ctx.tenant_id) as s:
         runs = dict((await s.execute(select(Run.workflow_id, func.count()).group_by(Run.workflow_id))).all())
         rows = await s.execute(
             select(Workflow, WorkflowVersion.version)
             .outerjoin(WorkflowVersion, WorkflowVersion.id == Workflow.current_version_id)
+            .where(Workflow.archived_at.is_not(None) if archived else Workflow.archived_at.is_(None))
             .order_by(Workflow.name)
         )
         return [
@@ -159,6 +176,7 @@ async def list_workflows(ctx: TenantContext = Depends(require_role(Role.viewer))
                 current_version=v,
                 runs_total=runs.get(w.id, 0),
                 updated_at=w.updated_at,
+                archived_at=w.archived_at,
             )
             for w, v in rows
         ]
@@ -167,6 +185,15 @@ async def list_workflows(ctx: TenantContext = Depends(require_role(Role.viewer))
 @router.get("/examples", response_model=list[str])
 async def examples(ctx: TenantContext = Depends(require_role(Role.viewer))) -> list[str]:
     return EXAMPLES
+
+
+@router.get("/messages", response_model=list[ReadyMessage])
+async def ready_messages(ctx: TenantContext = Depends(require_role(Role.viewer))) -> list[ReadyMessage]:
+    """The ready-made messages a 'send an email or text' step can use."""
+    return [
+        ReadyMessage(template=name, subject=subject, body=body, for_team=name in TEAM_TEMPLATES)
+        for name, (subject, body) in TEMPLATES.items()
+    ]
 
 
 @router.post("/draft", response_model=DraftOut)
@@ -289,6 +316,7 @@ async def _add_version(
 ) -> list[Schedule]:
     """Append a version and make it current. History is never rewritten, even by a rollback.
     Returns the schedules that changed with it, to be synced once this is committed."""
+    _in_use(wf)
     dumped = d.model_dump(mode="json", by_alias=True)
     current = await s.get(WorkflowVersion, wf.current_version_id) if wf.current_version_id else None
     if current is not None and WorkflowDefinition.model_validate(current.definition) == d:
@@ -311,6 +339,11 @@ async def _add_version(
     await record_audit(s, ctx, action, "workflow", wf.id, after={"version": v.version, **audit})
     await s.flush()
     return await follow_workflow(s, ctx.tenant_id, wf, previous_id, was_called)
+
+
+def _in_use(wf: Workflow) -> None:
+    if wf.archived_at is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "This workflow is archived. Bring it back first.")
 
 
 async def _workflow(s, workflow_id: uuid.UUID) -> Workflow:
@@ -394,21 +427,29 @@ async def rollback(
 
 
 @router.patch("/{workflow_id}", response_model=WorkflowDetail)
-async def set_enabled(workflow_id: uuid.UUID, body: EnabledIn, ctx: TenantContext = Depends(require_role(Role.admin))):
+async def update_workflow(
+    workflow_id: uuid.UUID, body: WorkflowPatch, ctx: TenantContext = Depends(require_role(Role.admin))
+):
+    """Turn a workflow on or off, or put it away. Archiving turns it off; bringing it back leaves it off,
+    so nothing starts until someone says so."""
     async with tenant_session(ctx.tenant_id) as s:
-        wf = await s.get(Workflow, workflow_id)
-        if wf is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "workflow not found")
-        before = wf.enabled
-        wf.enabled = body.enabled
-        if body.enabled:  # "didn't run: its workflow is off" stops being true now, not at the next run
-            await s.execute(
-                update(Schedule)
-                .where(Schedule.workflow_id == wf.id, Schedule.last_outcome == "workflow_off")
-                .values(last_outcome=None)
-            )
-        await record_audit(
-            s, ctx, "workflow.toggled", "workflow", wf.id, {"enabled": before}, {"enabled": body.enabled}
-        )
+        wf = await _workflow(s, workflow_id)
+        if body.archived is not None and body.archived != (wf.archived_at is not None):
+            wf.archived_at = datetime.now(UTC) if body.archived else None
+            wf.enabled = False
+            action = "workflow.archived" if body.archived else "workflow.restored"
+            await record_audit(s, ctx, action, "workflow", wf.id, after={"name": wf.name})
+        if body.enabled is not None and body.enabled != wf.enabled:
+            if body.enabled:
+                _in_use(wf)
+                # "Didn't run: its workflow is off" stops being true now, not at the next run.
+                await s.execute(
+                    update(Schedule)
+                    .where(Schedule.workflow_id == wf.id, Schedule.last_outcome == "workflow_off")
+                    .values(last_outcome=None)
+                )
+            wf.enabled = body.enabled
+            before, after = {"enabled": not body.enabled}, {"enabled": body.enabled}
+            await record_audit(s, ctx, "workflow.toggled", "workflow", wf.id, before, after)
         await s.flush()
         return await _detail(s, wf.id)
