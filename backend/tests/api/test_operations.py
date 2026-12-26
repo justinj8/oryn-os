@@ -101,6 +101,7 @@ async def test_rerun_starts_only_the_same_workflow_from_the_original_event(api, 
         assert r.status_code == 202, r.text
         new_ids = r.json()["run_ids"]
         assert len(new_ids) == 1
+        assert r.json()["listening"] == 1  # only the run's own workflow counts, not the other listener
         async with owner_session() as s:
             new = await s.get(Run, uuid.UUID(new_ids[0]))
             event = await s.get(Event, new.trigger_event_id)
@@ -258,6 +259,26 @@ async def test_system_status_checks_every_dependency(api, tenant, temporal_env, 
     assert checks["Database"]["ok"] and checks["Redis"]["ok"] and checks["Temporal"]["ok"]
     assert all(isinstance(c["latency_ms"], (int, float)) for c in body["checks"])
     assert body["ok"] is all(c["ok"] for c in body["checks"])
+
+
+async def test_system_status_answers_when_temporal_is_down(tenant, monkeypatch) -> None:
+    from httpx import ASGITransport, AsyncClient
+
+    from oryn.api.app import create_app
+
+    async def refused(*_: object, **__: object) -> None:
+        raise RuntimeError("Failed client connect: tcp connect error: Connection refused (os error 111)")
+
+    monkeypatch.setattr("oryn.orchestration.client._client", None)
+    monkeypatch.setattr("oryn.orchestration.client.Client.connect", refused)
+    viewer = await make_member(tenant, Role.viewer)
+    async with AsyncClient(transport=ASGITransport(app=create_app()), base_url="http://t") as api:
+        r = await api.get("/api/system/status", headers=auth_headers(viewer, tenant))
+    assert r.status_code == 200, r.text
+    checks = {c["name"]: c for c in r.json()["checks"]}
+    assert r.json()["ok"] is False and checks["Database"]["ok"] and checks["Redis"]["ok"]
+    assert not checks["Temporal"]["ok"] and not checks["Workers"]["ok"]
+    assert "tcp connect" not in r.text and "Runs can't start" in checks["Temporal"]["detail"]
 
 
 async def test_runs_say_whether_they_can_be_rerun(api, tenant) -> None:

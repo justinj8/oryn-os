@@ -15,14 +15,14 @@ from sqlalchemy import text
 from temporalio.api.enums.v1 import TaskQueueType
 from temporalio.api.taskqueue.v1 import TaskQueue
 from temporalio.api.workflowservice.v1 import DescribeTaskQueueRequest, GetSystemInfoRequest
-from temporalio.client import Client
 
 from oryn.api.deps import TenantContext, require_role
 from oryn.core.config import get_settings
 from oryn.core.db import tenant_session
+from oryn.core.logging import log
 from oryn.core.tenancy import Role
 from oryn.observability.bus import get_event_bus
-from oryn.orchestration.client import get_task_queue, temporal_client
+from oryn.orchestration.client import LazyClient, get_task_queue, lazy_temporal_client
 
 router = APIRouter(prefix="/api/system", tags=["system"])
 TIMEOUT_S = 2.0
@@ -42,21 +42,21 @@ class SystemStatus(BaseModel):
     checked_at: datetime
 
 
-async def _check(name: str, probe: Callable[[], Awaitable[tuple[bool, str]]]) -> Check:
+async def _check(name: str, probe: Callable[[], Awaitable[tuple[bool, str]]], down: str) -> Check:
+    """``down`` is what a failure means to the people reading it; the error itself goes to the log."""
     start = time.perf_counter()
     try:
         ok, detail = await asyncio.wait_for(probe(), TIMEOUT_S)
-    except TimeoutError:
-        ok, detail = False, f"no answer within {TIMEOUT_S:g}s"
     except Exception as e:  # a status page must report failures, not raise them
-        ok, detail = False, str(e) or type(e).__name__
+        ok, detail = False, down
+        log.warning("system.check_failed", check=name, error=str(e) or type(e).__name__)
     return Check(name=name, ok=ok, latency_ms=round((time.perf_counter() - start) * 1000, 1), detail=detail)
 
 
 @router.get("/status", response_model=SystemStatus)
 async def system_status(
     ctx: TenantContext = Depends(require_role(Role.viewer)),
-    client: Client = Depends(temporal_client),
+    temporal_client: LazyClient = Depends(lazy_temporal_client),  # connecting is part of what is checked
 ) -> SystemStatus:
     queue = get_task_queue()
 
@@ -70,10 +70,12 @@ async def system_status(
         return True, "Live updates can be delivered"
 
     async def temporal() -> tuple[bool, str]:
+        client = await temporal_client()
         await client.workflow_service.get_system_info(GetSystemInfoRequest())
         return True, f"Connected to namespace {client.namespace}"
 
     async def workers() -> tuple[bool, str]:
+        client = await temporal_client()
         resp = await client.workflow_service.describe_task_queue(
             DescribeTaskQueueRequest(
                 namespace=client.namespace,
@@ -88,10 +90,10 @@ async def system_status(
 
     checks = list(
         await asyncio.gather(
-            _check("Database", database),
-            _check("Redis", redis),
-            _check("Temporal", temporal),
-            _check("Workers", workers),
+            _check("Database", database, "Not answering. Nothing can be read or saved until it's back."),
+            _check("Redis", redis, "Not answering. Pages won't update by themselves until it's back."),
+            _check("Temporal", temporal, "Not answering. Runs can't start or continue until it's back."),
+            _check("Workers", workers, "Can't tell whether any are working while Temporal isn't answering."),
         )
     )
     return SystemStatus(

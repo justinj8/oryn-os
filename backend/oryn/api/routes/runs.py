@@ -391,4 +391,4 @@ async def rerun(
             await record_audit(
                 s, ctx, "run.rerun", "run", run_id, after={"new_run_ids": [str(x) for x in result.run_ids]}
             )
-    return IngestOut(event_id=str(result.event_id), created=result.created, run_ids=[str(x) for x in result.run_ids])
+    return IngestOut.of(result)
