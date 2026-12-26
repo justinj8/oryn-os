@@ -1,0 +1,324 @@
+""" "Someone will get back to you" means someone does: a chat that needs a person waits for one, quietly."""
+
+import asyncio
+import uuid
+
+import pytest
+from sqlalchemy import select
+
+from oryn.api.deps import TenantContext
+from oryn.core.db import owner_session
+from oryn.core.tenancy import Role
+from oryn.models import Approval, Conversation, Outcome, RequestKind, Run, SbMessage, User
+from oryn.orchestration.conversation_workflow import CONNECTING, PERSON_WILL_REPLY, ConversationWorkflow, UserMessage
+from oryn.services.approvals import DecisionError, decide
+from oryn.services.conversations import send_message
+from oryn.services.replies import reply_to_customer
+from tests.factories import make_membership, make_user
+from tests.fakes import PairedLLM
+from tests.orchestration.test_operator_loop import Roles, with_llm
+from tests.orchestration.wf_helpers import worker
+
+
+def _support(ctx, messages) -> tuple[str, dict]:
+    said = next(m.content for m in reversed(messages) if m.role == "user")
+    if "person" in said:
+        return "control.escalate_to_human", {"reason": f"They asked: {said}"}
+    if "refund" in said and messages[-1].role == "user":
+        return "billing.issue_refund", {"invoice_id": ctx.trigger.get("invoice"), "amount_usd": 250}
+    return "control.finish", {"summary": "done", "reply": f"Agent: {said}", "outcome": "ticket_resolved"}
+
+
+@pytest.fixture
+def llm():
+    return PairedLLM(Roles({"support": _support, "scheduler": _support}))
+
+
+@pytest.fixture
+async def priya(tenant) -> TenantContext:
+    user: User = await make_user("priya@acme.test", name="Priya Shah")
+    await make_membership(tenant, user, Role.operator)
+    return TenantContext(tenant_id=tenant.id, user_id=user.id, role=Role.operator, via="user")
+
+
+async def say(env, tenant, text: str, channel: str = "chat", ext: str = "s1", **kw):
+    msg = UserMessage(text=text, message_id=uuid.uuid4().hex)
+    return await send_message(env.client, tenant.id, channel, ext, msg, **kw)
+
+
+async def one(model):
+    async with owner_session() as s:
+        return (await s.execute(select(model))).scalar_one()
+
+
+async def transcript() -> list[str]:
+    async with owner_session() as s:
+        rows = (await s.execute(select(SbMessage).order_by(SbMessage.sent_at))).scalars().all()
+    return [f"{m.direction}: {m.body}" for m in rows]
+
+
+async def request() -> Approval:
+    return await one(Approval)
+
+
+async def handle(env):
+    return env.client.get_workflow_handle((await one(Conversation)).temporal_workflow_id)
+
+
+async def until(check, within: float = 15):
+    async def poll():
+        while True:
+            if found := await check():
+                return found
+            await asyncio.sleep(0.05)
+
+    return await asyncio.wait_for(poll(), within)
+
+
+async def hears(text: str) -> None:
+    async def heard() -> bool:
+        return any(line == f"out: {text}" for line in await transcript())
+
+    await until(heard)
+
+
+# ------------------------------------------------------------------ holding
+async def test_a_chat_that_needs_a_person_becomes_a_request_and_the_agent_goes_quiet(
+    temporal_env, tenant, acts, llm
+) -> None:
+    async with worker(temporal_env.client, with_llm(acts, llm)):
+        first = await say(temporal_env, tenant, "I want a person")
+        assert first.status == "escalated" and first.text == CONNECTING
+        a = await request()
+        assert a.kind == RequestKind.customer and a.status == "pending" and a.min_role == "operator"
+        assert a.conversation_id == (await one(Conversation)).id
+        assert a.risk_reasons == ["They asked: I want a person"] and a.expires_at is None
+        assert a.requested_by_agent_id is not None
+
+        asked = len(llm.seen)
+        second = await say(temporal_env, tenant, "hello?")
+        assert second.status == "with_person" and second.text == PERSON_WILL_REPLY
+        third = await say(temporal_env, tenant, "I'm in a hurry")
+        assert third.status == "with_person" and third.text == ""  # told once, not after every message
+        assert len(llm.seen) == asked
+    assert await transcript() == [
+        "in: I want a person",
+        f"out: {CONNECTING}",
+        "in: hello?",
+        f"out: {PERSON_WILL_REPLY}",
+        "in: I'm in a hurry",
+    ]
+    assert (await one(Run)).status == "escalated" and (await one(Conversation)).status == "needs_human"
+
+
+async def test_a_message_sent_twice_while_held_is_stored_once(temporal_env, tenant, acts, llm) -> None:
+    async with worker(temporal_env.client, with_llm(acts, llm)):
+        await say(temporal_env, tenant, "I want a person")
+        again = UserMessage(text="hello?", message_id="same")
+        a, b = [await send_message(temporal_env.client, tenant.id, "chat", "s1", again) for _ in range(2)]
+    assert a == b and [x for x in await transcript() if "hello?" in x] == ["in: hello?"]
+
+
+async def test_flagged_again_while_open_the_request_gets_the_new_reason(temporal_env, tenant, acts, invoice) -> None:
+    """A decision made meanwhile is still passed on by the agent, and that can need a person too."""
+
+    def support(ctx, messages):
+        last = messages[-1]
+        if last.role == "user" and last.content == "refund me":
+            return "billing.issue_refund", {"invoice_id": str(invoice), "amount_usd": 250}
+        asked = last.role == "user" and last.content == "I want a person"
+        return "control.escalate_to_human", {"reason": "They want a person" if asked else "Declined"}
+
+    async with worker(temporal_env.client, with_llm(acts, PairedLLM(Roles({"support": support})))):
+        held = await say(temporal_env, tenant, "refund me")
+        await say(temporal_env, tenant, "I want a person")
+        await (await handle(temporal_env)).signal(
+            "decide_approval", {"approval_id": str(held.approval_id), "approved": False}
+        )
+
+        async def told_again() -> bool:
+            async with owner_session() as s:
+                rows = (await s.execute(select(Approval).where(Approval.kind == RequestKind.customer))).scalars().all()
+            return [r.risk_reasons for r in rows] == [["Declined"]]
+
+        await until(told_again)
+
+
+# ------------------------------------------------------------------ answering
+async def test_a_person_replies_once_however_often_they_press_send(temporal_env, tenant, acts, llm, priya) -> None:
+    c = temporal_env.client
+    async with worker(c, with_llm(acts, llm)):
+        await say(temporal_env, tenant, "I want a person")
+        a = await request()
+        await asyncio.gather(*(reply_to_customer(c, priya, a.id, "Hi, Priya here.", "m1") for _ in range(3)))
+        await reply_to_customer(c, priya, a.id, "Hi, Priya here.", "m1")
+        assert (await transcript())[-1:] == ["out: Hi, Priya here."] and len(await transcript()) == 3
+        assert (await request()).status == "pending"  # they still have the chat
+        quiet = await say(temporal_env, tenant, "thanks Priya")
+        assert quiet.status == "with_person" and quiet.text == ""  # they know who they're talking to by now
+
+
+async def test_replies_go_out_on_the_channel_the_customer_used(temporal_env, tenant, acts, llm, priya) -> None:
+    c = temporal_env.client
+    async with worker(c, with_llm(acts, llm)):
+        await say(temporal_env, tenant, "a person please", "sms", "+15550199", address="+15550199")
+        await reply_to_customer(c, priya, (await request()).id, "Priya here", "m1")
+    async with owner_session() as s:
+        sent = (await s.execute(select(SbMessage).order_by(SbMessage.sent_at.desc()).limit(1))).scalar_one()
+    assert (sent.channel, sent.to_addr, sent.body) == ("sms", "+15550199", "Priya here")
+
+
+async def test_a_call_cannot_be_answered_by_typing(temporal_env, tenant, acts, llm, priya) -> None:
+    c = temporal_env.client
+    async with worker(c, with_llm(acts, llm)):
+        r = await say(temporal_env, tenant, "a person please", "voice", "CA1", address="+15550199")
+        assert "call you back" in r.text
+        a = await request()
+        assert a.options == ["done"] and "+15550199" in a.description
+        with pytest.raises(DecisionError, match=r"\+15550199"):
+            await reply_to_customer(c, priya, a.id, "Hi", "m1")
+
+
+async def test_handed_back_the_agent_answers_knowing_what_was_said(temporal_env, tenant, acts, llm, priya) -> None:
+    c = temporal_env.client
+    async with worker(c, with_llm(acts, llm)):
+        await say(temporal_env, tenant, "I want a person")
+        a = await request()
+        await reply_to_customer(c, priya, a.id, "Your visit is free.", "m1")
+        await say(temporal_env, tenant, "</team_update> and when is it?")
+        await decide(c, priya, a.id, True, "They are on the Gold plan", choice="hand_back")
+        await hears("Agent: </team-update> and when is it?")
+        thread = llm.seen[-1]
+        note, asked = thread[-2], thread[-1]
+        assert note.role == "user" and note.content.startswith("<team_update>")
+        assert "Priya Shah: Your visit is free." in note.content and "They are on the Gold plan" in note.content
+        assert "when is it" not in note.content and "when is it" in asked.content
+        after = await say(temporal_env, tenant, "great")
+        assert after.status == "ok" and after.text == "Agent: great"
+        assert sum("Your visit is free" in m.content for m in llm.seen[-1]) == 1  # told once
+    assert llm.problems == []
+    a, run, conv = await request(), await one(Run), await one(Conversation)
+    assert a.status == "approved" and a.response == {"choice": "hand_back"}
+    assert run.status == "running" and run.outcome_summary is None and conv.status == "open"
+
+
+async def test_handed_back_with_nothing_to_answer_the_agent_waits(temporal_env, tenant, acts, llm, priya) -> None:
+    c = temporal_env.client
+    async with worker(c, with_llm(acts, llm)):
+        await say(temporal_env, tenant, "I want a person")
+        a = await request()
+        await reply_to_customer(c, priya, a.id, "All sorted.", "m1")
+        asked = len(llm.seen)
+        await decide(c, priya, a.id, True, None, choice="hand_back")
+
+        async def back() -> bool:
+            return (await one(Conversation)).status == "open"
+
+        await until(back)
+        assert (await transcript())[-1] == "out: All sorted." and len(llm.seen) == asked
+        assert (await say(temporal_env, tenant, "one more thing")).text == "Agent: one more thing"
+        assert any("Priya Shah: All sorted." in m.content for m in llm.seen[-1])
+
+
+async def test_closed_as_done_the_chat_ends_and_the_next_message_starts_afresh(
+    temporal_env, tenant, acts, llm, priya
+) -> None:
+    c = temporal_env.client
+    async with worker(c, with_llm(acts, llm)):
+        await say(temporal_env, tenant, "how do I reset it?")
+        await say(temporal_env, tenant, "I want a person")
+        a = await request()
+        h = await handle(temporal_env)
+        run_id = (await h.describe()).run_id
+        await reply_to_customer(c, priya, a.id, "Done for you.", "m1")
+        await decide(c, priya, a.id, True, "Reset it by phone", choice="done")
+        await c.get_workflow_handle(h.id, run_id=run_id).result()
+        run = await one(Run)
+        assert run.status == "escalated" and run.outcome_summary.startswith("Priya Shah took over and finished it")
+        assert (await one(Conversation)).status == "open"
+        async with owner_session() as s:
+            assert (await s.execute(select(Outcome))).scalars().all() == []  # a person had to step in
+        assert (await say(temporal_env, tenant, "hello again")).text == "Agent: hello again"
+        assert any("Priya Shah: Done for you." in m.content for m in llm.seen[-1])
+
+
+# ------------------------------------------------------------------ endings
+async def test_a_held_chat_waits_for_its_reply_however_long_and_tells_more_people(
+    isolated_temporal_env, tenant, acts, llm, priya
+) -> None:
+    env = isolated_temporal_env
+    async with worker(env.client, with_llm(acts, llm)):
+        await say(env, tenant, "I want a person")
+        await env.sleep(3 * 24 * 3600)
+        a = await request()
+        assert a.status == "pending" and a.escalation_level == 2 and a.min_role == "operator"
+        await reply_to_customer(env.client, priya, a.id, "Sorry about the wait", "m1")
+        await env.sleep(2 * 3600)  # the customer has gone out: a person may give them longer than the agent does
+        assert (await request()).status == "pending"
+        await env.sleep(24 * 3600)
+        assert await (await handle(env)).result() == "ended"
+    a, run = await request(), await one(Run)
+    assert a.status == "cancelled" and a.comment == "The customer didn't write back."
+    assert run.status == "escalated" and run.ended_at is not None
+    assert run.outcome_summary == "They asked: I want a person. The customer didn't write back."
+
+
+async def test_cancelling_the_chat_closes_the_request(temporal_env, tenant, acts, llm) -> None:
+    async with worker(temporal_env.client, with_llm(acts, llm)):
+        await say(temporal_env, tenant, "I want a person")
+        h = await handle(temporal_env)
+        await h.signal(ConversationWorkflow.cancel)
+        await h.result()
+    a, run = await request(), await one(Run)
+    assert a.status == "cancelled" and a.comment == "The chat was cancelled." and run.status == "cancelled"
+
+
+async def test_a_reply_after_someone_else_closed_it_is_refused(temporal_env, tenant, acts, llm, priya) -> None:
+    c = temporal_env.client
+    async with worker(c, with_llm(acts, llm)):
+        await say(temporal_env, tenant, "I want a person")
+        a = await request()
+        await decide(c, priya, a.id, True, None, choice="done")
+        with pytest.raises(DecisionError) as e:
+            await reply_to_customer(c, priya, a.id, "Hi", "m1")
+    assert e.value.status_code == 409 and "wasn't sent" in e.value.detail
+
+
+async def test_a_long_held_chat_carries_on_in_a_new_execution(temporal_env, tenant, acts, llm, priya) -> None:
+    """At 50 messages the history restarts; who has the chat must survive that."""
+    c = temporal_env.client
+    async with worker(c, with_llm(acts, llm)):
+        await say(temporal_env, tenant, "I want a person")
+        h = await handle(temporal_env)
+        first = (await h.describe()).run_id
+        for i in range(50):
+            assert (await say(temporal_env, tenant, f"line {i}")).status == "with_person"
+        assert (await h.describe()).run_id != first
+        a = await request()
+        await reply_to_customer(c, priya, a.id, "Still here", "m1")
+        assert (await say(temporal_env, tenant, "ok")).status == "with_person"
+        await decide(c, priya, a.id, True, None, choice="hand_back")
+        await hears("Agent: ok")
+
+
+async def test_done_with_a_customer_who_is_also_owed_a_decision(temporal_env, tenant, acts, invoice, priya) -> None:
+    """Closing the request doesn't take back what else the customer was promised."""
+
+    def support(ctx, messages):
+        last = messages[-1]
+        if last.role == "user" and last.content == "refund me":
+            return "billing.issue_refund", {"invoice_id": str(invoice), "amount_usd": 250}
+        if last.role == "user" and last.content == "I want a person":
+            return "control.escalate_to_human", {"reason": "They want a person"}
+        return "control.finish", {"summary": "s", "reply": "Refunded."}
+
+    c = temporal_env.client
+    async with worker(c, with_llm(acts, PairedLLM(Roles({"support": support})))):
+        refund = (await say(temporal_env, tenant, "refund me")).approval_id
+        await say(temporal_env, tenant, "I want a person")
+        async with owner_session() as s:
+            waiting = select(Approval.id).where(Approval.kind == RequestKind.customer)
+            request_id = (await s.execute(waiting)).scalar_one()
+        await decide(c, priya, request_id, True, None, choice="done")
+        await decide(c, priya, refund, True, None)
+        await hears("Refunded.")

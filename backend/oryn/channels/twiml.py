@@ -7,8 +7,10 @@ VOICE = "Polly.Joanna"
 
 
 def message(text: str) -> str:
+    """The answer to a text; an empty one sends nothing back."""
     r = MessagingResponse()
-    r.message(text)
+    if text:
+        r.message(text)
     return str(r)
 
 

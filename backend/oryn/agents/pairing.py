@@ -91,5 +91,9 @@ def _update(r: ActionOutcome, payload: dict, call: ToolCall | None) -> str:
         what = f"{asked}, which you asked for earlier, was approved but didn't go through."
     else:
         what = f"{asked}, which you asked for earlier, was approved and is done. Don't do it again."
-    said = f"This is from the team, not the customer. {what} Tell the customer now.\n{json.dumps(payload, default=str)}"
-    return f"<team_update>\n{customer_text(said)}\n</team_update>"
+    return team_update(f"{what} Tell the customer now.\n{json.dumps(payload, default=str)}")
+
+
+def team_update(text: str) -> str:
+    """A message the agent can tell from the customer's: only the team can write one."""
+    return f"<team_update>\n{customer_text(f'This is from the team, not the customer. {text}')}\n</team_update>"

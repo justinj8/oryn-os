@@ -69,6 +69,21 @@ class ChannelMessageInput(_TenantRun):
     address: str | None = None
     message_id: str
     deliver: bool = False  # out-of-band follow-up: actually send through the channel connector
+    said_by: "SaidBy | None" = None  # the person who wrote it, when it wasn't the agent or the customer
+
+
+class SaidBy(BaseModel):
+    user_id: uuid.UUID | None
+    name: str
+
+
+class PersonReply(BaseModel):
+    """What a person writes to a customer whose chat they have."""
+
+    approval_id: uuid.UUID
+    text: str
+    message_id: str  # the same one again is the same reply: it is sent once
+    said_by: SaidBy
 
 
 class RequestApprovalInput(_TenantRun):
@@ -139,6 +154,22 @@ class FlagForHumanInput(_TenantRun):
     conversation_id: uuid.UUID
     reason: str
     not_resolved: str | None = None  # key of the "ticket resolved" outcome this takes back, if there is one
+    agent_id: uuid.UUID | None = None  # who couldn't go on
+    address: str | None = None  # where the customer can be reached
+
+
+class HandOver(BaseModel):
+    """A person has the chat now. Chats from before this existed got no answer here, and carry on as they did."""
+
+    held: bool = False
+    approval_id: uuid.UUID | None = None
+
+
+class EndHandOverInput(_TenantRun):
+    conversation_id: uuid.UUID
+    approval_id: uuid.UUID
+    status: RunStatus  # what the chat's run is now
+    because: str | None = None  # why the request closes itself; None when a person has settled it
 
 
 class SpanEventInput(_TenantRun):

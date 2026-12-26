@@ -42,6 +42,7 @@ from oryn.models import (
 )
 from oryn.observability.clock import OffsetClock
 from oryn.observability.sink import SpanSink
+from oryn.services.handovers import while_away
 from oryn.tools.registry import ToolRegistry
 
 __all__ = [
@@ -201,6 +202,7 @@ async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
         )
     ).scalar_one_or_none()
     memories: list[Memory] | None = None  # recalled once, when the step starts; then they're in its messages
+    fresh = thread is None
     if thread is None:
         tenant = await s.get(Tenant, inp.tenant_id)
         subjects = [*inp.subject_keys, (MemoryScope.agent, f"agent:{agent.key}")]
@@ -224,6 +226,9 @@ async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
         messages = [ChatMessage.model_validate(m) for m in thread.messages]
         tenant_name = ""
     new_turn = bool(inp.inbound_message)
+    if inp.conversation_id:
+        for update in await while_away(s, inp.conversation_id, since=None if fresh else thread.updated_at):
+            messages, new_turn = [*close_open_calls(messages), ChatMessage(role="user", content=update)], True
     if inp.resume_with:
         messages, late = deliver_decision(messages, inp.resume_with, resume_payload(inp.resume_with))
         new_turn = new_turn or late
