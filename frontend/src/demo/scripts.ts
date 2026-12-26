@@ -254,4 +254,15 @@ function reporting(st: State): Move {
 }
 
 const ROLES: Record<S["AgentRole"], (st: State) => Move> = { sales, scheduler, support, ops, reporting };
-export const nextMove = (role: S["AgentRole"], st: State): Move => ROLES[role](st);
+/** Some failures have an answer of their own in the script; any other call is simply made again. */
+const HANDLED: Record<string, string> = { scheduler: "calendar.book", support: "billing.issue_refund" };
+
+export function nextMove(role: S["AgentRole"], st: State): Move {
+  const failures = turn(st).filter((c) => c.result?.error);
+  // Losing a slot to someone else isn't a fault: there are other times to offer.
+  const failing = failures.find(({ name }) => failures.filter((c) => c.name === name).length >= (name === "calendar.book" ? 3 : 2));
+  if (failing) return escalate(`${failing.name} kept failing; needs a human`);
+  const latest = turn(st).pop();
+  if (latest?.result?.error && latest.name !== HANDLED[role]) return move(latest.name, latest.args);
+  return ROLES[role](st);
+}

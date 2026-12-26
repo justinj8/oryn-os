@@ -118,7 +118,7 @@ export type Job = { id: string; run_id: string; program: string; input: Json; lo
 export type Suite = { id: string; agent_id: string; draft: boolean; version: number | null; created_at: string; results: S["ResultOut"][] };
 export type Call = { id: string; name: string; args: Json; result: Json | null };
 export type Thread = { calls: Call[]; texts: string[]; turn: number; tokens: number; cost: number; extensions: number };
-export type Chat = { id: string; key: string; run_id: string; channel: string; address: string | null; contact: Json; role: string; blackboard: Json; threads: Record<string, Thread>; turns: number; last_at: string };
+export type Chat = { id: string; key: string; run_id: string; channel: string; address: string | null; contact: Json; role: string; blackboard: Json; threads: Record<string, Thread>; turns: number; last_at: string; escalated: string | null; resolved_at: string | null };
 
 export function omit<T extends object, K extends keyof T>(row: T, ...keys: K[]): Omit<T, K> {
   const out = { ...row };

@@ -5,11 +5,11 @@
  */
 import type { S } from "@/api/client";
 import { POLICY, describe } from "./approvals";
-import { act, end, isLive, openRun, program, setStatus, span, start, type Decision, type Program } from "./engine";
-import { agentStep, carryOut, outcome, settleCall, thread, type Ctx, type Pending } from "./flow";
+import { act, end, openRun, program, setStatus, span, start, stopJobs, type Decision, type Program } from "./engine";
+import { agentStep, alreadyDone, carryOut, outcome, settleCall, thread, type Ctx, type Pending } from "./flow";
 import type { Req, Route } from "./router";
 import { message } from "./tools";
-import { DemoError, db, me, now, nowMs, uuid, type Chat, type Json } from "./world";
+import { DemoError, db, me, now, nowMs, uuid, type Chat, type Json, type Run } from "./world";
 
 type Reply = S["AgentReply"];
 type Channel = "chat" | "sms" | "voice" | "email";
@@ -18,14 +18,18 @@ const HOLD_ACTION = "Thanks — I've asked a manager to approve that, and I'll f
 const HOLD_QUESTION = "Good question — let me check that with the team. I'll follow up here as soon as I know.";
 const HAND_OVER = "Let me connect you with someone from our team — they'll reply here shortly.";
 const SORRY = "Sorry, something went wrong on our side. A team member will follow up.";
+const CLOSED = "This conversation has been closed. Send another message if you still need help.";
 const GREETING = "Hi, thanks for calling. How can I help you today?";
 const TITLES: Record<Channel, string> = { chat: "Chat with", sms: "Texts with", voice: "Call from", email: "Email from" };
 const IDLE_MS = 30 * 60_000;
 
 /** Requests from the simulators that are waiting for this tab's answer, by message id. */
-const answers = new Map<string, (r: Reply) => void>();
+const answers = new Map<string, { run_id: string; resolve: (r: Reply) => void }>();
 
 // ---- one conversation -------------------------------------------------------------------------------------
+
+/** Who answers first, and what they know: nothing yet. A chat that has ended starts over like this. */
+const fresh = (channel: string) => ({ role: channel === "voice" ? "scheduler" : "support", blackboard: {}, turns: 0, escalated: null, resolved_at: null });
 
 function open(channel: Channel, external: string, contact: Json, by: string | null): Chat {
   const key = `${channel}:${external}`;
@@ -33,14 +37,15 @@ function open(channel: Channel, external: string, contact: Json, by: string | nu
   if (known) return known;
   const address = channel === "chat" ? null : String(contact.email ?? contact.phone ?? "");
   const run = openRun({ title: `${TITLES[channel]} ${address ?? "a website visitor"}`, kind: "conversation" }, { started_by: by });
-  return db.chats.put({ id: uuid(), key, run_id: run.id, channel, address, contact, role: channel === "voice" ? "scheduler" : "support", blackboard: {}, threads: {}, turns: 0, last_at: now() });
+  return db.chats.put({ id: uuid(), key, run_id: run.id, channel, address, contact, threads: {}, last_at: now(), ...fresh(channel) });
 }
 
 /** What the agent knows at the start of a turn. Runs that had ended open again. */
 function begin(chatId: string): { c: Ctx; role: string } {
   const chat = db.chats.get(chatId)!;
   const run = db.runs.get(chat.run_id)!;
-  if (!isLive(run)) {
+  if (run.detail.ended_at) {
+    db.chats.put(Object.assign(chat, fresh(chat.channel)));
     Object.assign(run.detail, { ended_at: null, duration_s: null, outcome_summary: null, error: null });
     setStatus(run.id, "running");
   }
@@ -66,6 +71,27 @@ function log(chatId: string, direction: "in" | "out", body: string, sent = false
   message({ channel, direction, body, conversation_id: id, ...mine, ...(sent && contact.email ? { subject: "Following up" } : {}) });
 }
 
+/** A chat resolves one ticket however many questions it answers, and none once a person has had to step in. */
+function record(c: Ctx, type: string, value: number) {
+  const chat = db.chats.get(c.conversation)!;
+  if (type === "ticket_resolved") {
+    if (chat.escalated || chat.resolved_at) return;
+    db.chats.put({ ...chat, resolved_at: now() });
+  }
+  outcome(c.runId, type, value);
+}
+
+/** Makes it visible that a chat needs a person: its run says so until it ends. */
+function handOver(c: Ctx, reason: string) {
+  const chat = db.chats.get(c.conversation)!;
+  const { detail } = db.runs.get(c.runId)!;
+  detail.outcomes = detail.outcomes.filter((o) => o.type !== "ticket_resolved" || o.occurred_at !== chat.resolved_at);
+  detail.outcome_summary = reason;
+  db.chats.put({ ...chat, escalated: reason, resolved_at: null });
+  setStatus(c.runId, "escalated");
+  span(c.runId, { kind: "decision", name: `conversation needs a person: ${reason}`.slice(0, 200), status: "error", input: { reason }, output: { reason } });
+}
+
 // ---- a turn ---------------------------------------------------------------------------------------------------
 
 type Said = { reply: Reply; role: string; key: string; pending?: Pending };
@@ -87,15 +113,11 @@ function* speak(c: Ctx, role: string, text: string | null): Program<Said> {
     }
     if (out.status === "finished") {
       const { outcome: type, value } = out;
-      if (type) yield* act(() => outcome(c.runId, type, value));
+      if (type) yield* act(() => record(c, type, value));
       return { reply: { text: out.reply ?? out.summary, status: "ok", approval_id: null }, role, key };
     }
     if (out.status === "pending") return { reply: { text: out.pending.kind === "question" ? HOLD_QUESTION : HOLD_ACTION, status: "pending_approval", approval_id: null }, role, key, pending: out.pending };
-    yield* act(() => {
-      setStatus(c.runId, "escalated");
-      db.runs.get(c.runId)!.detail.outcome_summary = out.summary;
-      span(c.runId, { kind: "decision", name: `conversation needs a person: ${out.summary}`.slice(0, 200), status: "error", input: { reason: out.summary }, output: { reason: out.summary } });
-    });
+    yield* act(() => handOver(c, out.summary));
     return { reply: { text: out.status === "failed" ? SORRY : HAND_OVER, status: "escalated", approval_id: null }, role, key };
   }
 }
@@ -111,10 +133,10 @@ program("turn", function* (job) {
     log(chat_id, "out", said.reply.text, true);
     // Answered a moment later, once the request it speaks of exists.
     const reply = said.reply;
-    queueMicrotask(() => answers.get(message_id)?.({ ...reply, approval_id: db.jobs.get(job.id)?.approval_id ?? null }));
+    queueMicrotask(() => answers.get(message_id)?.resolve({ ...reply, approval_id: db.jobs.get(job.id)?.approval_id ?? null }));
   });
   while (said.pending) {
-    const { pending: p, key } = said;
+    const { pending: p, key, role: asker } = said;
     const t = thread(c, key);
     const calls = t.calls.length;
     const description = p.kind === "question" ? String(p.args.question) : describe(p.tool, p.args);
@@ -123,13 +145,16 @@ program("turn", function* (job) {
       const { done, applied } = yield* carryOut(c, p, d, key);
       settleCall(t, d, p, done, applied);
     } else settleCall(t, d, p, null, p.args);
-    said = yield* speak(c, said.role, null);
+    said = yield* speak(c, asker, null); // whoever asked hears the answer
     yield* act(() => {
-      keep(chat_id, c, null, { key, calls });
+      // An agent that isn't talking to the customer any more can't change who is.
+      keep(chat_id, c, db.chats.get(chat_id)!.role === asker ? said.role : null, { key, calls });
       log(chat_id, "out", said.reply.text, true);
     });
   }
 });
+
+const turns = (n = 0) => (n === 1 ? "1 turn" : `${n} turns`);
 
 /** Closes a conversation half an hour after the last message, unless someone still has to decide something in it. */
 program("idle", function* (job) {
@@ -139,9 +164,10 @@ program("idle", function* (job) {
       const [chat, run] = [db.chats.get(chatId)!, db.runs.get(job.run_id)!];
       const due = Date.parse(chat.last_at) + IDLE_MS;
       if (nowMs() < due) return due;
-      if (run.detail.status === "waiting_approval") return nowMs() + IDLE_MS;
+      if (db.jobs.all().some((j) => j.program === "turn" && j.run_id === run.id)) return nowMs() + IDLE_MS;
       run.detail.blackboard = chat.blackboard;
-      end(run, "completed", `Conversation ended after ${chat.turns} turns.`);
+      if (chat.escalated) end(run, "escalated", chat.escalated);
+      else end(run, "completed", `Conversation ended after ${turns(chat.turns)}.`);
       return 0;
     });
     if (!until) return;
@@ -149,9 +175,18 @@ program("idle", function* (job) {
   }
 });
 
+/** Someone cancelled it: nothing more is done or said, and a message still being answered is told so. */
+export function closeChat(run: Run) {
+  const chat = db.chats.all().find((c) => c.run_id === run.id);
+  stopJobs(run.id, "run cancelled");
+  if (chat) run.detail.blackboard = chat.blackboard;
+  end(run, "cancelled", `Conversation cancelled after ${turns(chat?.turns)}. ${alreadyDone(run)}`.trim());
+  for (const a of answers.values()) if (a.run_id === run.id) a.resolve({ text: CLOSED, status: "ended", approval_id: null });
+}
+
 function send(channel: Channel, external: string, text: string, message_id: string, contact: Json, by: string | null): Promise<Reply> {
   const chat = db.chats.put({ ...open(channel, external, contact, by), last_at: now() });
-  const reply = new Promise<Reply>((resolve) => answers.set(message_id, resolve)).finally(() => answers.delete(message_id));
+  const reply = new Promise<Reply>((resolve) => answers.set(message_id, { run_id: chat.run_id, resolve })).finally(() => answers.delete(message_id));
   start("turn", chat.run_id, { chat_id: chat.id, text, message_id });
   if (!db.jobs.all().some((j) => j.program === "idle" && j.run_id === chat.run_id)) start("idle", chat.run_id, { chat_id: chat.id });
   return reply;

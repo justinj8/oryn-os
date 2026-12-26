@@ -136,17 +136,37 @@ export function decided(approvalId: string, d: Decision) {
 
 /** Stops everything a run is doing: its timers, and the requests nobody needs to answer any more. */
 export function stopJobs(runId: string, why: string) {
-  for (const job of db.jobs.all().filter((j) => j.run_id === runId)) {
-    clearTimeout(live.get(job.id)?.timer);
-    live.delete(job.id);
-    if (job.approval_id) people.withdraw(job.approval_id, why);
-    db.jobs.remove(job.id);
+  for (const job of jobsOf(runId)) forgetJob(job, why);
+}
+const jobsOf = (runId: string) => db.jobs.all().filter((j) => j.run_id === runId);
+function forgetJob(job: Job, why: string) {
+  clearTimeout(live.get(job.id)?.timer);
+  live.delete(job.id);
+  if (job.approval_id) people.withdraw(job.approval_id, why);
+  db.jobs.remove(job.id);
+}
+
+/** Stops a run by raising `why` where each of its programs stands, so that it can end the run in its own words. */
+export function interrupt(runId: string, why: Error) {
+  for (const job of jobsOf(runId)) {
+    const { gen } = live.get(job.id)!;
+    forgetJob(job, "run cancelled");
+    let next = gen.throw(why);
+    while (!next.done && "do" in next.value) next = gen.next(next.value.do());
   }
+}
+
+/** What a run is waiting for right now. */
+export function waitingFor(runId: string): S["ApprovalOut"]["kind"] | "time" | null {
+  const job = jobsOf(runId).find((j) => j.approval_id || j.wake_at);
+  return job ? (db.approvals.get(job.approval_id)?.kind ?? "time") : null;
 }
 
 // ---- the run row and its trace ----------------------------------------------------------------------
 
 export const isLive = (r: Run) => r.detail.status === "running" || r.detail.status === "waiting_approval";
+/** Not over yet: a chat that was handed to a person stays open for them. */
+export const isOpen = (r: Run) => isLive(r) || (r.detail.status === "escalated" && !r.detail.ended_at);
 
 export function openRun(d: Partial<S["RunDetail"]> & { title: string; kind: string }, extra: Partial<Run> = {}): Run {
   const id = uuid();

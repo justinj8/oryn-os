@@ -4,7 +4,7 @@
  * (policies/escalation.py).
  */
 import type { S } from "@/api/client";
-import { decided, people, span, type Decision } from "./engine";
+import { decided, isLive, people, span, type Decision } from "./engine";
 import { DemoError, TOOLS, audit, db, emit, me, now, nowMs, quietly, rank, uuid, type Approval, type Json, type Role } from "./world";
 
 export type Policy = { discount_pct_over: number; refund_usd_over: number; admin_refund_usd_over: number; owner_amount_usd_over: number; discount_role?: Role | null; refund_role?: Role | null };
@@ -123,7 +123,7 @@ function close(a: Approval, status: string, more: Partial<Approval>) {
 /** A run is waiting for as long as any of its requests is. */
 function waiting(runId: string) {
   const run = db.runs.get(runId);
-  if (!run) return;
+  if (!run || !isLive(run)) return; // a chat handed to a person stays that way
   const open = db.approvals.all().some((a) => a.run_id === runId && a.status === "pending");
   run.detail.status = open ? "waiting_approval" : "running";
   db.runs.put(run);

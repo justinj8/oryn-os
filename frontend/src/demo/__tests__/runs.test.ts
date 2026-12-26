@@ -1,5 +1,5 @@
 import type { S } from "@/api/client";
-import { decide, finished, fire, freshDemo, get, post, request, run, signIn, steps, wait } from "./helpers";
+import { decide, finished, fire, freshDemo, get, patch, post, request, run, signIn, steps, wait } from "./helpers";
 
 beforeEach(freshDemo);
 afterEach(() => void vi.useRealTimers());
@@ -96,6 +96,84 @@ test("cancelling a waiting run closes its request", async () => {
   expect(await run(id)).toMatchObject({ status: "cancelled", outcome_summary: "Run cancelled while waiting for approval." });
   await signIn("admin");
   await expect(decide(a, { approved: true })).rejects.toThrow("already cancelled");
+});
+
+test("a cancelled run says what it had already done", async () => {
+  await signIn("operator");
+  const id = await fire("lead.created", LEAD);
+  await request(id);
+  await post(`/api/runs/${id}/cancel`);
+  expect((await run(id)).outcome_summary).toBe("Run cancelled while waiting for approval. One deal was already created.");
+});
+
+test("an approved refund that can't be made goes back to the agent, which hands it to a person", async () => {
+  await signIn("operator");
+  const id = await fire("ticket.created", REFUND);
+  const a = await request(id);
+  await signIn("owner");
+  await decide(a, { approved: true, edited_args: { ...a.action_args, amount_usd: 90_000 } });
+  expect(await finished(id)).toMatchObject({ status: "escalated", outcome_summary: expect.stringMatching(/^Escalated: Refund failed: refund of \$90,000\.00 exceeds refundable balance \$/) });
+  expect((await invoice("INV-1001")).refunded_usd).toBe("0.00");
+});
+
+/** Runs these steps, and nothing else, for one event. */
+async function only(steps: Record<string, unknown>[], payload: Record<string, unknown>) {
+  await signIn("admin");
+  for (const w of await get<S["WorkflowOut"][]>("/api/workflows")) if (w.trigger_event === "lead.created") await patch(`/api/workflows/${w.id}`, { enabled: false });
+  await post("/api/workflows", { definition: { name: "Only this", trigger: { event: "lead.created" }, steps } });
+  return fire("lead.created", payload);
+}
+type Mail = { channel: string; to_addr: string; subject: string | null; body: string };
+const mailbox = async () => (await get<{ items: Mail[] }>("/api/sandbox/messages")).items;
+
+test("a workflow writes to the team and to the customer, in the words it was given", async () => {
+  const id = await only(
+    [
+      { id: "qualify", type: "agent", role: "sales", goal: "Qualify the lead" },
+      { id: "thanks", type: "notify", channel: "sms", message: "Thanks {{first_name}}. We'll call you." },
+      { id: "tell", type: "notify", channel: "email", template: "team_update", to: "role:admin" },
+      { id: "text", type: "notify", channel: "sms", message: "New lead", to: "role:owner" },
+    ],
+    { ...LEAD, budget_usd: 700, requested_discount_pct: undefined },
+  );
+  expect((await finished(id)).status).toBe("completed");
+  const mail = await mailbox();
+  const admins = (await get<S["MemberOut"][]>("/api/members")).filter((m) => m.role === "admin").map((m) => m.email).sort();
+  expect(admins).toContain("admin@northwind.test");
+  expect(mail.slice(0, admins.length).map((m) => m.to_addr).sort()).toEqual(admins);
+  const [update, text] = [mail[0], mail[admins.length]];
+  expect(text).toMatchObject({ channel: "sms", to_addr: LEAD.phone, body: "Thanks Robin. We'll call you." });
+  expect(update.subject).toBe("Only this for Robin Vega");
+  expect(update.body).toMatch(/^Only this for Robin Vega\n\nWhat came in:\n- Name: Robin Vega\n[^]*- Budget: \$700\n[^]*\n\nSo far:\n- Sales: Lead Robin Vega not yet qualified \(budget \$700\); added to nurture\.$/);
+  expect((await steps(id)).slice(-3)).toEqual([`sms → ${LEAD.phone}`, `email → ${admins.join(", ")}`, "text not sent: people in the workspace have no phone number on file"]);
+});
+
+test("a message for the customer has nowhere to go when nobody knows their address", async () => {
+  const id = await only([{ id: "thanks", type: "notify", channel: "email", template: "thank_you" }], { name: "Robin Vega" });
+  expect((await finished(id)).status).toBe("completed");
+  expect(await steps(id)).toEqual(["notify skipped: no email address"]);
+});
+
+test("a message gets through once the email outage is over", async () => {
+  await signIn("admin");
+  const email = (await get<S["ConnectorOut"][]>("/api/connectors")).find((c) => c.kind === "email")!;
+  await patch(`/api/connectors/${email.id}`, { settings: { ...email.settings, fail_attempts: 2 } });
+  const id = await only([{ id: "thanks", type: "notify", channel: "email", template: "thank_you" }], LEAD);
+  expect((await finished(id)).status).toBe("completed");
+  expect((await mailbox())[0]).toMatchObject({ to_addr: LEAD.email, subject: "Thank you!" });
+});
+
+test("a run cancelled in the middle of a wait says so, after what was done before it", async () => {
+  const id = await only(
+    [
+      { id: "qualify", type: "agent", role: "sales", goal: "Qualify the lead" },
+      { id: "pause", type: "wait", seconds: 86_400 },
+    ],
+    { ...LEAD, budget_usd: 700, requested_discount_pct: undefined },
+  );
+  await wait(20_000);
+  await post(`/api/runs/${id}/cancel`);
+  expect((await run(id)).outcome_summary).toBe("Lead Robin Vega not yet qualified (budget $700); added to nurture. Run cancelled while waiting.");
 });
 
 test("nobody signs off a run they started themselves", async () => {

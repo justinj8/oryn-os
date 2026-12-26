@@ -1,8 +1,9 @@
 /** Runs and the requests waiting for a person: reading them, starting them, stopping them and deciding. */
 import type { S } from "@/api/client";
 import { decide } from "./approvals";
-import { end, isLive, stopJobs } from "./engine";
-import { startFlow, undo, wants, type Definition } from "./flow";
+import { closeChat } from "./channels";
+import { isLive, isOpen, waitingFor } from "./engine";
+import { startFlow, stopFlow, wants, type Definition } from "./flow";
 import type { Query, Route } from "./router";
 import { DemoError, audit, db, me, omit, uuid, type Json, type Run, type Workflow } from "./world";
 
@@ -44,14 +45,16 @@ export function fire(type: string, payload: Json, by: string | null): S["IngestO
   return { event_id: uuid(), created: true, run_ids, listening: listening.length };
 }
 
+const WAITING: Record<string, string> = { action: " for approval", gate: " for approval", question: " for an answer", budget: " for a budget decision", failure: " for a decision", time: "" };
 function cancel(id: string) {
   const run = find(id);
-  if (!isLive(run)) throw new DemoError(409, `run is already ${words(run.detail.status)}`);
-  const asked = run.detail.status === "waiting_approval";
+  if (!isOpen(run)) throw new DemoError(409, `run is already ${words(run.detail.status)}`);
   audit("run.cancel_requested", "run", id);
-  stopJobs(id, "The run was cancelled.");
-  undo(run);
-  end(run, "cancelled", asked ? "Run cancelled while waiting for approval." : "Run cancelled.");
+  if (run.detail.kind === "conversation") closeChat(run);
+  else {
+    const kind = waitingFor(id);
+    stopFlow(id, kind ? `Run cancelled while waiting${WAITING[kind]}.` : "Run cancelled.");
+  }
   return { status: "cancel_requested" };
 }
 

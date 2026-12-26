@@ -98,7 +98,54 @@ test("a chat ends half an hour after the last message, and picks up again", asyn
   await wait(31 * 60_000);
   await signIn("viewer");
   const over = await latest("Chat with a website visitor");
-  expect(over).toMatchObject({ status: "completed", outcome_summary: "Conversation ended after 1 turns." });
+  expect(over).toMatchObject({ status: "completed", outcome_summary: "Conversation ended after 1 turn." });
   await say("What are your business hours?");
   expect(await run(over.id)).toMatchObject({ status: "running", ended_at: null });
+});
+
+test("a chat resolves one ticket however many questions it answers, and none once a person has to step in", async () => {
+  const { say } = await chat();
+  await say("What are your business hours?");
+  await say("What is your refund policy?");
+  await signIn("viewer");
+  const { id } = await latest("Chat with a website visitor");
+  expect((await run(id)).outcomes.map((o) => o.type)).toEqual(["ticket_resolved"]);
+  await say("Can I talk to a real person?");
+  await say("What are your business hours?");
+  expect(await run(id)).toMatchObject({ status: "escalated", outcomes: [], ended_at: null });
+  await wait(31 * 60_000);
+  expect(await run(id)).toMatchObject({ status: "escalated", outcome_summary: "Escalated: The customer asked for a person.", ended_at: expect.any(String) });
+});
+
+test("cancelling a chat withdraws what it was asking, and the customer hears nothing more", async () => {
+  const { say, heard } = await chat();
+  const r = await say("Please refund $300 on INV-1004");
+  await signIn("admin");
+  const a = (await get<S["ApprovalOut"][]>("/api/approvals", { status: "pending" })).find((x) => x.id === r.approval_id)!;
+  await post(`/api/runs/${a.run_id}/cancel`);
+  expect(await run(a.run_id)).toMatchObject({ status: "cancelled", outcome_summary: "Conversation cancelled after 1 turn." });
+  await expect(decide(a, { approved: true })).rejects.toThrow("already cancelled");
+  const before = await heard();
+  await wait(60_000);
+  expect(await heard()).toEqual(before);
+  expect((await say("Hello?")).status).toBe("ok"); // writing again opens it afresh
+  expect(await run(a.run_id)).toMatchObject({ status: "running", outcome_summary: null });
+});
+
+test("a message that is being answered when the chat is cancelled still gets a reply", async () => {
+  const { say } = await chat();
+  await say("Hello");
+  await signIn("operator");
+  const { id } = await latest("Chat with a website visitor");
+  const [reply] = await Promise.all([say("What are your business hours?"), wait(100).then(() => post(`/api/runs/${id}/cancel`))]);
+  expect(reply).toMatchObject({ status: "ended", text: "This conversation has been closed. Send another message if you still need help." });
+});
+
+test("a chat waiting for a person can still be cancelled", async () => {
+  const { say } = await chat();
+  await say("Can I talk to a real person?");
+  await signIn("operator");
+  const { id } = await latest("Chat with a website visitor");
+  await post(`/api/runs/${id}/cancel`);
+  expect(await run(id)).toMatchObject({ status: "cancelled", outcome_summary: "Conversation cancelled after 1 turn." });
 });

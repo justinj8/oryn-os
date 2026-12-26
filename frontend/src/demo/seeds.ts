@@ -58,11 +58,11 @@ function lessons() {
 
 /** The recorded runs were made before traces said what an agent knew, so that is worked out here. */
 function recordedKnowledge() {
-  for (const { spans, trigger, detail } of db.runs.all())
+  for (const { spans, trigger } of db.runs.all())
     for (const s of spans.filter((x) => x.kind === "agent" && !x.input?.knew)) {
       const agent = db.agents.get(s.agent_id);
       const model = spans.find((x) => x.parent_span_id === s.id && x.kind === "llm_call")?.name;
-      if (agent) s.input = { ...s.input, knew: knew(agent, model ?? agent.model, s.input?.resume ? null : { trigger: trigger ?? {}, blackboard: detail.blackboard }, false, s.started_at) };
+      if (agent) s.input = { ...s.input, knew: knew(agent, model ?? agent.model, s.input?.resume ? null : { trigger: trigger ?? {} }, false, s.started_at) };
     }
 }
 

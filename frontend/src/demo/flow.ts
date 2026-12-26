@@ -6,11 +6,12 @@ import type { S } from "@/api/client";
 import { POLICY, describe, money, needsApproval, type Need, type Policy } from "./approvals";
 import type { Cadence } from "./cadence";
 import { evaluate } from "./conditions";
-import { act, closeSpan, end, openRun, program, span, start, type Ask, type Decision, type Program } from "./engine";
+import { act, closeSpan, end, interrupt, openRun, program, span, start, type Ask, type Decision, type Program } from "./engine";
 import { lessonsOf } from "./lessons";
 import { DEMO_MODELS } from "./models";
+import { CUSTOMER, OWN_WORDS, TEAM, isKnown, recipientRole, render, scopeOf, teamUpdate } from "./messages";
 import { nextMove, type Move, type State } from "./scripts";
-import { TOOL, latency, message, outage, pretendTool } from "./tools";
+import { TOOL, findContact, latency, message, outage, pretendTool } from "./tools";
 import { TOOLS, db, emit, newestFirst, now, nowMs, uuid, type Agent, type Json, type Run, type Thread } from "./world";
 
 export type FailurePolicy = { then: "stop" | "skip" | "goto" | "ask"; retries: number; goto?: string | null; ask_role?: S["Role"] };
@@ -212,9 +213,8 @@ function think(model: string, t: Thread, goal: string, c: Ctx, m: Move, id: stri
   };
 }
 
-/** Whose record this run's facts go on: the customer it's about, never someone the agent names. */
-const customer = (c: Pick<Ctx, "trigger" | "blackboard">) =>
-  [c.trigger.email ?? c.blackboard.contact_email, c.trigger.phone ?? c.blackboard.contact_phone].filter(Boolean).map((x) => `contact:${String(x).toLowerCase()}`);
+/** Whose record this run's facts go on: the customer the event names. An agent's own notes can't point at someone else. */
+const customer = ({ trigger: t }: Pick<Ctx, "trigger">) => [t.email, t.phone].filter(Boolean).map((x) => `contact:${String(x).toLowerCase()}`);
 function remember(c: Ctx, content: string): Json {
   const [subject_key] = customer(c);
   if (!subject_key) return { error: "Not saved: there's no customer on this run to remember it about.", class: "non_retryable" };
@@ -224,7 +224,7 @@ function remember(c: Ctx, content: string): Json {
 }
 
 /** What an agent had to go on when it started a turn, for the trace. */
-export function knew(agent: Agent, model: string, about: Pick<Ctx, "trigger" | "blackboard"> | null, unsaved = false, at = now()) {
+export function knew(agent: Agent, model: string, about: Pick<Ctx, "trigger"> | null, unsaved = false, at = now()) {
   const before = <T extends { created_at: string }>(rows: T[]) => rows.filter((r) => r.created_at <= at);
   const keys = about && [...customer(about), `agent:${agent.key}`];
   return {
@@ -245,13 +245,13 @@ export function settleCall(t: Thread, d: Decision, p: Pending, done: Json | null
   else call.result = { approved: true, ...done, ...(applied !== p.args && { edited_by_human: true, requested_args: p.args, applied_args: applied }), ...(d.comment && { comment: d.comment }) };
 }
 
-/** Carries out an approved action, as edited. The error that stopped it for good, if any, comes back in the result. */
+/** Carries out an approved action, as edited. If it can't be done, the result says why and the agent deals with it. */
 export function* carryOut(c: Ctx, p: Pending, d: Decision, key: string): Program<{ done: Json; applied: Json }> {
   const applied = (d.response?.edited_args as Json | undefined) ?? p.args;
   if (applied !== p.args) yield* act(() => span(c.runId, { kind: "decision", name: `approved with edits: ${describe(p.tool, applied)}`, input: { requested: p.args, applied }, output: { requested: p.args, applied } }));
   for (let attempt = 1; ; attempt++) {
     const [done, down] = yield* callTool(c, p.tool, applied, key, attempt, { parent_span_id: null, agent_id: null, label: `${p.tool} (approved)` });
-    if (!down || attempt === ATTEMPTS + 2) return { done, applied };
+    if (!down || attempt === ATTEMPTS + 2) return { done: done.error ? { error: done.error } : done, applied };
     yield* act(() => null, 400 * 2 ** attempt);
   }
 }
@@ -343,7 +343,6 @@ class Flow {
         });
         if (p.kind === "action" && d.approved) {
           const { done, applied } = yield* carryOut(this.c, p, d, key);
-          if (done.error) throw failed("failed", `Failed at step '${key.split(/[.#]/)[0]}': ${done.error}`, String(done.error));
           settleCall(t, d, p, done, applied);
         } else settleCall(t, d, p, null, p.args);
         resume = true;
@@ -426,22 +425,50 @@ class Flow {
     return this.guarded(id, label, this.policy(s, group), (key) => this.agent(s.role!, s.goal ?? "", key, s.model));
   };
 
-  *notify(s: FlowStep, key: string): Program {
-    const [t, b, channel] = [this.c.trigger, this.c.blackboard, s.channel ?? "email"];
-    const { subject, body } = render(s.template ?? "", t, b);
-    const to = s.to ? render(s.to, t, b).body : ((channel === "email" ? (t.email ?? b.contact_email) : (t.phone ?? b.contact_phone)) as string | undefined);
-    const done = yield* act((): string | null => {
-      if (!to) {
-        span(this.runId, { kind: "notify", name: `notify skipped: no ${channel} address`, status: "error" });
+  /** Who a message goes to, or why it can't be sent. */
+  private recipients(s: FlowStep): { to: string[]; not?: string } {
+    const [t, sms, role] = [this.c.trigger, s.channel === "sms", recipientRole(s.to)];
+    const none = (why: string) => ({ to: [], not: `${sms ? "text" : "email"} not sent: ${why}` });
+    if (!s.message && !isKnown(s.template ?? "")) return none(`'${s.template}' isn't a ready-made message`);
+    if (role) {
+      if (sms) return none("people in the workspace have no phone number on file");
+      const people = db.members.all().filter((m) => !m.left && m.role === role).map((m) => m.email).sort();
+      return people.length ? { to: people } : none(`no one in the workspace is ${{ viewer: "a viewer", operator: "a manager", admin: "an admin", owner: "an owner" }[role]}`);
+    }
+    if (s.to && s.to !== CUSTOMER) return { to: [render(s.to, scopeOf(t, this.c.blackboard)).body].filter(Boolean) };
+    // An address an agent looked up only counts when it belongs to a contact the business already has.
+    const noted = this.c.blackboard[sms ? "contact_phone" : "contact_email"];
+    const known = typeof noted === "string" && findContact(sms ? null : noted, sms ? noted : null) ? noted : null;
+    return { to: [(sms ? t.phone : t.email) ?? known].filter(Boolean).map(String) };
+  }
+
+  *notify(s: FlowStep): Program {
+    const channel = s.channel ?? "email";
+    for (let attempt = 1; ; attempt++) {
+      const down = yield* act((): string | null => {
+        const { to, not } = this.recipients(s);
+        if (!to.length) {
+          span(this.runId, { kind: "notify", name: not ?? `notify skipped: no ${channel} address`, status: "error", input: { to: s.to ?? null }, output: { to: s.to ?? null } });
+          return null;
+        }
+        const problem = this.c.practice ? null : outage(channel, `messaging.send_${channel}`, attempt);
+        if (problem) return problem;
+        const run = db.runs.get(this.runId)!;
+        const scope = scopeOf(this.c.trigger, this.c.blackboard);
+        if (s.template === TEAM) {
+          const latest = new Map(run.spans.filter((x) => x.kind === "agent" && x.output?.summary).map((x) => [x.name, String(x.output!.summary)]));
+          Object.assign(scope, { run_title: run.detail.title, update: teamUpdate(this.c.trigger, [...latest].map(([name, summary]) => [name.split(" · ")[0], summary])) });
+        }
+        const { subject, body } = render(s.template ?? OWN_WORDS, scope, s.message);
+        if (!this.c.practice) for (const to_addr of to) message({ channel, to_addr, subject: channel === "email" ? subject : null, body });
+        const said = { subject, template: s.message ? null : s.template, body };
+        span(this.runId, { kind: "notify", name: `${channel} → ${to.join(", ")}`.slice(0, 200), input: said, output: said });
         return null;
-      }
-      const down = this.c.practice ? null : outage(channel, `messaging.send_${channel}`, key.includes("#") ? 2 : 1);
-      if (down) return down;
-      if (!this.c.practice) message({ channel, to_addr: to, subject: channel === "email" ? subject : null, body });
-      span(this.runId, { kind: "notify", name: `${channel} → ${to}`, input: { subject, template: s.template }, output: { subject, template: s.template } });
-      return null;
-    }, 300);
-    if (done) throw failed("failed", `Failed at step '${s.id}': ${done}`, done);
+      }, 300);
+      if (!down) return;
+      if (attempt === 10) throw failed("failed", `Failed at step '${s.id}': ${down}`, down);
+      yield* act(() => null, Math.min(50_000, 250 * 2 ** attempt));
+    }
   }
 
   *run(): Program<Ending> {
@@ -468,7 +495,7 @@ class Flow {
         let jump: string | null = null;
         if (s.type === "agent") jump = yield* this.work(s);
         else if (s.type === "parallel") for (const b of s.branches ?? []) yield* this.work(b, `${s.id}.${b.id}`, s);
-        else if (s.type === "notify") jump = yield* this.guarded(s.id, `The ${s.channel === "sms" ? "text" : "email"} '${(s.template ?? "").replace(/_/g, " ")}' couldn't be sent`, this.policy(s), (key) => this.notify(s, key));
+        else if (s.type === "notify") jump = yield* this.guarded(s.id, `The ${s.channel === "sms" ? "text" : "email"} '${(s.template ?? "").replace(/_/g, " ")}' couldn't be sent`, this.policy(s), () => this.notify(s));
         else if (s.type === "wait") {
           yield* this.note("wait", `wait ${s.seconds}s`, { seconds: s.seconds });
           const until = yield* act(() => nowMs() + (this.c.practice ? 500 : Math.max(1, s.seconds ?? 0) * 1000));
@@ -495,21 +522,6 @@ class Flow {
   }
 }
 
-const TEMPLATES: Record<string, [string, string]> = {
-  nurture: ["Thanks for reaching out, {{first_name}}", "Hi {{first_name}}, thanks for your interest! We'll send a few helpful resources and follow up when you're ready to talk."],
-  follow_up: ["Following up, {{first_name}}", "Hi {{first_name}}, just checking in on your recent request. Reply any time."],
-  appointment_reminder: ["Appointment reminder", "Hi {{first_name}}, a reminder about your upcoming appointment. Reply to reschedule."],
-  payment_reminder: ["Payment reminder", "Hi {{first_name}}, a friendly reminder that an invoice is past due."],
-  thank_you: ["Thank you!", "Hi {{first_name}}, thank you for choosing us."],
-};
-function render(template: string, trigger: Json, blackboard: Json) {
-  const name = String(trigger.name ?? blackboard.contact_name ?? "there");
-  const scope: Json = { trigger, blackboard, name, first_name: name.split(" ")[0] };
-  const [subject, body] = TEMPLATES[template] ?? [template.replace(/_/g, " ").replace(/^./, (x) => x.toUpperCase()), template];
-  const fill = (s: string) => s.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_, path: string) => String(path.split(".").reduce<unknown>((v, k) => (v as Json | undefined)?.[k], scope) ?? ""));
-  return { subject: fill(subject), body: fill(body) };
-}
-
 // ---- starting and stopping ----------------------------------------------------------------------------
 
 program("flow", function* (job) {
@@ -518,19 +530,49 @@ program("flow", function* (job) {
   yield* act(() => {
     const run = db.runs.get(job.run_id)!;
     run.detail.blackboard = flow.c.blackboard;
-    if (ending.status === "failed") undo(run);
-    end(run, ending.status, ending.summary, ending.error);
+    if (ending.status === "failed" || ending.status === "cancelled") undo(run);
+    end(run, ending.status, ending.status === "cancelled" ? `${ending.summary} ${alreadyDone(run)}`.trim() : ending.summary, ending.error);
   }, 120);
 });
 
+/** Stops a run where it stands, whatever it was in the middle of. */
+export const stopFlow = (runId: string, why: string) => interrupt(runId, stop("cancelled", why));
+
 /** A run that failed or was cancelled gives back the appointments it had booked. */
-export function undo(run: Run) {
+function undo(run: Run) {
   for (const s of run.spans.filter((x) => x.kind === "tool_call" && x.name.startsWith("calendar.book") && x.status === "ok")) {
     const booking = db.calendar.get(s.output?.id as string);
     if (booking?.status !== "confirmed") continue;
     db.calendar.put({ ...booking, status: "cancelled" });
     span(run.id, { kind: "decision", name: `compensated: cancelled booking ${booking.id}` });
   }
+}
+
+// What people are told about actions a stopped run leaves behind: one of them, several of them.
+const LEFT_BEHIND: Record<string, [string, string]> = {
+  "messaging.send_email": ["email was already sent", "emails were already sent"],
+  "messaging.send_sms": ["text was already sent", "texts were already sent"],
+  "calendar.book": ["meeting was already booked", "meetings were already booked"],
+  "calendar.cancel": ["meeting was already cancelled", "meetings were already cancelled"],
+  "billing.issue_refund": ["refund was already made", "refunds were already made"],
+  "billing.create_invoice": ["invoice was already created", "invoices were already created"],
+  "crm.create_deal": ["deal was already created", "deals were already created"],
+  "crm.apply_discount": ["discount was already applied", "discounts were already applied"],
+};
+const NUMBERS = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"];
+
+/** "One email was already sent." Everything a run did that wasn't undone; empty if nothing. */
+export function alreadyDone(run: Run): string {
+  if (run.detail.kind === "practice") return "";
+  const undone = run.spans.map((s) => /^compensated: cancelled booking (.+)/.exec(s.name)?.[1]).filter(Boolean);
+  const did = new Map<string, Set<string>>(); // a step that was tried again did the same thing once
+  const add = (tool: string, what: string) => tool in LEFT_BEHIND && did.set(tool, (did.get(tool) ?? new Set()).add(what));
+  for (const s of run.spans.filter((x) => x.status === "ok")) {
+    if (s.kind === "tool_call" && !undone.includes(String(s.output?.id))) add(s.name.replace(" (approved)", ""), JSON.stringify(s.output));
+    const sent = s.kind === "notify" && /^(email|sms) → (.+)/.exec(s.name);
+    if (sent) for (const to of sent[2].split(", ")) add(`messaging.send_${sent[1]}`, `${s.id} ${to}`);
+  }
+  return [...did].map(([tool, { size }]) => `${NUMBERS[size] ?? size} ${LEFT_BEHIND[tool][size === 1 ? 0 : 1]}.`).sort().join(" ");
 }
 
 type Extra = Omit<FlowInput, "definition"> & { run?: Partial<Run>; kind?: string; workflow_id?: string | null };
