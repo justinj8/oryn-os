@@ -101,7 +101,8 @@ test("a draft is read back in sentences, and what was left out must be accepted 
   const missing = screen.getByRole("region", { name: "Not in this draft" });
   expect(within(missing).getByText("“Do a backflip”")).toBeInTheDocument();
   // Said once, not again as a warning.
-  expect(screen.getAllByText(/Didn't understand/)).toHaveLength(1);
+  expect(within(missing).getByText("The builder didn't understand this.")).toBeInTheDocument();
+  expect(screen.queryByText(/it was not added/)).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Save workflow" })).not.toBeInTheDocument();
   await click("Save without these");
   await waitFor(() => expect(sent.some((s) => s.method === "POST" && s.path === "/api/workflows")).toBe(true));

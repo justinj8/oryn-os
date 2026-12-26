@@ -25,7 +25,7 @@ export default function Workflows() {
         sub="What happens when an event arrives. Describe a workflow in plain English and Oryn builds it."
         actions={
           can("admin") && (
-            <Link to="/workflows/new" className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-ink px-3.5 text-sm font-medium text-paper hover:bg-ink/85">
+            <Link to="/workflows/new" className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-ink px-3.5 text-sm font-medium whitespace-nowrap text-paper hover:bg-ink/85">
               <Plus size={15} aria-hidden /> New workflow
             </Link>
           )
@@ -41,9 +41,9 @@ export default function Workflows() {
               <tr>
                 <th className="px-5 py-2.5 font-normal">Workflow</th>
                 <th className="px-5 py-2.5 font-normal">Starts when</th>
-                <th className="px-5 py-2.5 text-right font-normal">Version</th>
-                <th className="px-5 py-2.5 text-right font-normal">Runs</th>
-                <th className="px-5 py-2.5 font-normal">Updated</th>
+                <th className="hidden px-5 py-2.5 text-right font-normal sm:table-cell">Version</th>
+                <th className="hidden px-5 py-2.5 text-right font-normal sm:table-cell">Runs</th>
+                <th className="hidden px-5 py-2.5 font-normal sm:table-cell">Updated</th>
                 <th className="px-5 py-2.5 font-normal">On</th>
               </tr>
             </thead>
@@ -62,9 +62,9 @@ export default function Workflows() {
                       <code className="rounded-md bg-sunk px-1.5 py-0.5 text-[13px] text-ink-2">{w.trigger_event}</code>
                     )}
                   </td>
-                  <td className="px-5 py-3.5 text-right">v{w.current_version}</td>
-                  <td className="px-5 py-3.5 text-right">{num(w.runs_total)}</td>
-                  <td className="px-5 py-3.5 text-ink-3">{ago(w.updated_at)}</td>
+                  <td className="hidden px-5 py-3.5 text-right sm:table-cell">v{w.current_version}</td>
+                  <td className="hidden px-5 py-3.5 text-right sm:table-cell">{num(w.runs_total)}</td>
+                  <td className="hidden px-5 py-3.5 text-ink-3 sm:table-cell">{ago(w.updated_at)}</td>
                   <td className="px-5 py-3.5">
                     <Switch label={`${w.name} is ${w.enabled ? "on" : "off"}`} checked={w.enabled} disabled={!can("admin") || toggle.isPending} onChange={() => toggle.mutate(w)} />
                   </td>

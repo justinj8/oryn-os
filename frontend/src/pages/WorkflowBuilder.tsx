@@ -240,8 +240,8 @@ function Builder({ workflowId, draftKey }: { workflowId?: string; draftKey: stri
           )}
           {/* Picking an example replaces the text, so they're only offered when there's nothing to lose. */}
           {!archived && (!text.trim() || examples.data?.includes(text)) && (
-            <div className="mt-5 border-t border-line pt-3">
-              <p className="mb-2 text-sm text-ink-3">Try one of these</p>
+            <details open={!workflowId} className="mt-5 border-t border-line pt-3">
+              <summary className="mb-2 cursor-pointer text-sm text-ink-3">Try one of these</summary>
               <div className="flex flex-col gap-1.5">
                 {examples.data?.map((ex) => (
                   <button key={ex} onClick={() => update({ text: ex }, version)} className="rounded-md border border-line px-3 py-2 text-left text-sm text-ink-2 hover:border-ink-3">
@@ -249,7 +249,7 @@ function Builder({ workflowId, draftKey }: { workflowId?: string; draftKey: stri
                   </button>
                 ))}
               </div>
-            </div>
+            </details>
           )}
         </Section>
         <Section

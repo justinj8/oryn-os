@@ -30,8 +30,11 @@ export function Timetable({ definition, onChange }: { definition: Definition; on
     onChange({ ...definition, trigger: { ...definition.trigger, event, cadence } });
   };
   return (
-    <section aria-label="Days and times" className="space-y-3 rounded-xl border border-accent/40 bg-accent-soft/20 p-4">
-      <CadencePicker value={cadenceOf(definition)} onChange={set} timezone={tz.data?.timezone ?? "UTC"} />
+    <section aria-label="Days and times" className="w-full min-w-0 space-y-3 rounded-xl border border-accent/40 bg-accent-soft/20 p-4">
+      {/* The row of choices is wider than a phone; it scrolls instead of pushing the page. */}
+      <div className="overflow-x-auto">
+        <CadencePicker value={cadenceOf(definition)} onChange={set} timezone={tz.data?.timezone ?? "UTC"} />
+      </div>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-[12.5px] text-ink-3">If someone changed this workflow's schedule on the Schedules page, it keeps their days and times.</p>
         <Button size="sm" onClick={() => setOpen(false)}>
