@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CirclePlay, Pause, Play, Plus, Trash2 } from "lucide-react";
+import { ChevronLeft, CirclePlay, Pause, Play, Plus, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, type S } from "@/api/client";
@@ -430,7 +430,7 @@ export default function Schedules() {
         }
       />
       <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
-        <div className="card overflow-hidden">
+        <div className={cx("card overflow-hidden", (isNew || scheduleId) && "hidden lg:block")}>
           {q.isLoading ? (
             <Skeleton className="m-4 h-40" />
           ) : q.error && !q.data ? (
@@ -460,6 +460,11 @@ export default function Schedules() {
           )}
         </div>
         <div className="min-w-0 space-y-4">
+          {(isNew || scheduleId) && (
+            <Link to="/schedules" className="inline-flex items-center gap-1 text-[13px] text-accent lg:hidden">
+              <ChevronLeft size={15} aria-hidden /> All schedules
+            </Link>
+          )}
           {isNew ? (
             tz.isLoading ? (
               <Skeleton className="h-64" />
@@ -472,7 +477,7 @@ export default function Schedules() {
               <Editor key={`${current.id}:${current.cadence ? JSON.stringify(current.cadence) : ""}`} existing={current} tenantTz={tenantTz} />
             </>
           ) : (
-            <p className="px-2 py-8 text-center text-[13px] text-ink-3">Pick a task to see and change when it runs.</p>
+            <p className="hidden px-2 py-8 text-center text-[13px] text-ink-3 lg:block">Pick a task to see and change when it runs.</p>
           )}
         </div>
       </div>
