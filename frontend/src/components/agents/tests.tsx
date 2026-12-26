@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, CircleDashed, ListChecks, Loader2, Plus, Trash2, X } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { api, DEMO, type S } from "@/api/client";
+import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import { useAgents, useTools } from "@/components/agents/form";
 import { Button, cx, Empty, ErrorNote, Section, Skeleton } from "@/components/ui";
@@ -253,7 +253,7 @@ export function TestsPanel({ agent, prefill, onPrefillUsed }: { agent: S["AgentO
               <Plus size={14} aria-hidden /> New test
             </Button>
           )}
-          {can("operator") && tests.length > 0 && !DEMO && (
+          {can("operator") && tests.length > 0 && (
             <Button size="sm" variant="primary" onClick={() => run.mutate(undefined)} disabled={run.isPending || !!latest?.running || !agent.enabled}>
               Run all
             </Button>
@@ -262,7 +262,6 @@ export function TestsPanel({ agent, prefill, onPrefillUsed }: { agent: S["AgentO
       }
     >
       <ErrorNote error={q.error} />
-      {DEMO && <p className="mb-3 text-[13px] text-ink-3">Tests run as practice runs, which need the real system; this hosted demo replays a recording.</p>}
       {form && <TestForm key={form.id ?? `new:${form.initial.goal}`} agentId={agent.id} initial={form.initial} testId={form.id} onDone={closeForm} />}
       {q.isLoading ? (
         <Skeleton className="h-16" />
@@ -309,7 +308,7 @@ export function TestsPanel({ agent, prefill, onPrefillUsed }: { agent: S["AgentO
                     )}
                   </div>
                   <span className="flex shrink-0 items-center gap-1">
-                    {can("operator") && !DEMO && (
+                    {can("operator") && (
                       <Button size="sm" variant="ghost" onClick={() => run.mutate([t.id])} disabled={run.isPending || t.last?.status === "running" || !agent.enabled} aria-label={`Run ${t.name}`}>
                         Run
                       </Button>
