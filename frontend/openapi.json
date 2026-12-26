@@ -2502,6 +2502,132 @@
         }
       }
     },
+    "/v1/sessions/{session_id}/messages": {
+      "get": {
+        "tags": [
+          "public api"
+        ],
+        "summary": "Session Messages",
+        "description": "What was said in a session, oldest first. Replies that come later, such as after a person approves something,\nappear here.",
+        "operationId": "session_messages_v1_sessions__session_id__messages_get",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 100,
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "agent_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only needed if you used this session id with several agents",
+              "title": "Agent Id"
+            },
+            "description": "Only needed if you used this session id with several agents"
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The id of the last message you have",
+              "title": "After"
+            },
+            "description": "The id of the last message you have"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Tenant-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionMessagesOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/runs/{run_id}": {
       "get": {
         "tags": [
@@ -9876,7 +10002,8 @@
             "anyOf": [
               {
                 "type": "string",
-                "maxLength": 100
+                "maxLength": 100,
+                "minLength": 1
               },
               {
                 "type": "null"
@@ -9934,13 +10061,19 @@
           "session_id": {
             "type": "string",
             "title": "Session Id"
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Run Id"
           }
         },
         "type": "object",
         "required": [
           "text",
           "status",
-          "session_id"
+          "session_id",
+          "run_id"
         ],
         "title": "InvokeOut"
       },
@@ -10127,6 +10260,40 @@
           "text"
         ],
         "title": "MessageIn"
+      },
+      "MessageOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "in",
+              "out"
+            ],
+            "title": "Direction"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "sent_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Sent At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "direction",
+          "text",
+          "sent_at"
+        ],
+        "title": "MessageOut"
       },
       "ModelOut": {
         "properties": {
@@ -10377,6 +10544,17 @@
             "type": "boolean",
             "title": "Simulated Cost"
           },
+          "simulated_share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Simulated Share"
+          },
           "approvals_pending": {
             "type": "integer",
             "title": "Approvals Pending"
@@ -10446,6 +10624,10 @@
             ],
             "title": "Roi Multiple"
           },
+          "savings_basis": {
+            "type": "string",
+            "title": "Savings Basis"
+          },
           "outcomes_value_usd": {
             "type": "number",
             "title": "Outcomes Value Usd",
@@ -10478,6 +10660,7 @@
           "tokens_in",
           "tokens_out",
           "simulated_cost",
+          "simulated_share",
           "approvals_pending",
           "avg_approval_wait_s",
           "retry_rate",
@@ -10489,7 +10672,8 @@
           "minutes_saved",
           "hourly_rate_usd",
           "labor_savings_usd",
-          "roi_multiple"
+          "roi_multiple",
+          "savings_basis"
         ],
         "title": "OverviewMetrics"
       },
@@ -11975,6 +12159,51 @@
         },
         "type": "object",
         "title": "SessionIn"
+      },
+      "SessionMessagesOut": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "agent_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Agent Id"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/MessageOut"
+            },
+            "type": "array",
+            "title": "Messages"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "agent_id",
+          "run_id",
+          "status",
+          "messages"
+        ],
+        "title": "SessionMessagesOut"
       },
       "SessionOut": {
         "properties": {

@@ -580,6 +580,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/sessions/{session_id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Session Messages
+         * @description What was said in a session, oldest first. Replies that come later, such as after a person approves something,
+         *     appear here.
+         */
+        get: operations["session_messages_v1_sessions__session_id__messages_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/runs/{run_id}": {
         parameters: {
             query?: never;
@@ -2514,6 +2535,11 @@ export interface components {
             approval_id?: string | null;
             /** Session Id */
             session_id: string;
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
         };
         /** JoinedOut */
         JoinedOut: {
@@ -2584,6 +2610,26 @@ export interface components {
             text: string;
             /** Message Id */
             message_id?: string;
+        };
+        /** MessageOut */
+        MessageOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Direction
+             * @enum {string}
+             */
+            direction: "in" | "out";
+            /** Text */
+            text: string;
+            /**
+             * Sent At
+             * Format: date-time
+             */
+            sent_at: string;
         };
         /** ModelOut */
         ModelOut: {
@@ -2678,6 +2724,8 @@ export interface components {
             tokens_out: number;
             /** Simulated Cost */
             simulated_cost: boolean;
+            /** Simulated Share */
+            simulated_share: number | null;
             /** Approvals Pending */
             approvals_pending: number;
             /** Avg Approval Wait S */
@@ -2702,6 +2750,8 @@ export interface components {
             labor_savings_usd: number;
             /** Roi Multiple */
             roi_multiple: number | null;
+            /** Savings Basis */
+            savings_basis: string;
             /**
              * Outcomes Value Usd
              * @default 0
@@ -3227,6 +3277,22 @@ export interface components {
             name?: string | null;
             /** Email */
             email?: string | null;
+        };
+        /** SessionMessagesOut */
+        SessionMessagesOut: {
+            /** Session Id */
+            session_id: string;
+            /**
+             * Agent Id
+             * Format: uuid
+             */
+            agent_id: string;
+            /** Run Id */
+            run_id: string | null;
+            /** Status */
+            status: string;
+            /** Messages */
+            messages: components["schemas"]["MessageOut"][];
         };
         /** SessionOut */
         SessionOut: {
@@ -4911,6 +4977,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InvokeOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    session_messages_v1_sessions__session_id__messages_get: {
+        parameters: {
+            query?: {
+                /** @description Only needed if you used this session id with several agents */
+                agent_id?: string | null;
+                /** @description The id of the last message you have */
+                after?: string | null;
+                limit?: number;
+            };
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionMessagesOut"];
                 };
             };
             /** @description Validation Error */
