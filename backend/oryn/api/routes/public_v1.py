@@ -17,6 +17,7 @@ from oryn.core.tenancy import Role
 from oryn.models import Agent, Conversation, Run, SbMessage
 from oryn.orchestration.client import temporal_client
 from oryn.orchestration.conversation_workflow import AgentReply, UserMessage
+from oryn.services.handovers import authors
 
 router = APIRouter(prefix="/v1", tags=["public api"])
 
@@ -60,7 +61,8 @@ async def invoke(
 
 class MessageOut(BaseModel):
     id: uuid.UUID
-    direction: Literal["in", "out"]  # in: what you sent; out: what the agent said
+    direction: Literal["in", "out"]  # in: what you sent; out: what the agent, or a person, said
+    from_person: bool = False  # someone from the team wrote it, not the agent
     text: str
     sent_at: datetime
 
@@ -69,7 +71,7 @@ class SessionMessagesOut(BaseModel):
     session_id: str
     agent_id: uuid.UUID
     run_id: uuid.UUID | None
-    status: str  # "open", or "needs_human" once the agent has handed the conversation to a person
+    status: str  # "open", or "needs_human" while a person has the conversation
     messages: list[MessageOut]
 
 
@@ -104,13 +106,17 @@ async def session_messages(
             if last is None:
                 raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "after must be a message in this session")
             said = said.where(tuple_(SbMessage.sent_at, SbMessage.id) > (last.sent_at, last.id))
-        messages = (await s.execute(said.order_by(SbMessage.sent_at, SbMessage.id).limit(limit))).scalars()
+        messages = (await s.execute(said.order_by(SbMessage.sent_at, SbMessage.id).limit(limit))).scalars().all()
+        people = await authors(s, messages)
         return SessionMessagesOut(
             session_id=session_id,
             agent_id=uuid.UUID(conv.external_id[:36]),
             run_id=conv.run_id,
             status=conv.status,
-            messages=[MessageOut(id=m.id, direction=m.direction, text=m.body, sent_at=m.sent_at) for m in messages],
+            messages=[
+                MessageOut(id=m.id, direction=m.direction, from_person=m.id in people, text=m.body, sent_at=m.sent_at)
+                for m in messages
+            ],
         )
 
 
