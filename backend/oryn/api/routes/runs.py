@@ -6,7 +6,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio.client import Client
 
@@ -20,8 +20,9 @@ from oryn.orchestration.client import temporal_client
 from oryn.policies.edits import editable_fields
 from oryn.services.decision_rules import blocked_reason, deciders
 from oryn.services.ingest import ingest_event
-from oryn.services.inputs import Moment, Plain
+from oryn.services.inputs import MOMENT, Plain
 from oryn.services.request_context import CustomerOut, RequestContext, request_contexts
+from oryn.services.run_search import run_matches
 
 router = APIRouter(prefix="/api", tags=["runs"])
 
@@ -69,7 +70,7 @@ class RunOut(BaseModel):
 
 class RunPage(BaseModel):
     items: list[RunOut]
-    next_cursor: datetime | None
+    next_cursor: str | None  # pass back as `before` for the next page
 
 
 class ApprovalOut(BaseModel):
@@ -185,33 +186,38 @@ async def list_runs(
     status_: RunStatus | None = Query(None, alias="status"),
     workflow_id: uuid.UUID | None = None,
     q: Annotated[
-        str | None, Query(max_length=200, description="Case-insensitive match on the run title"), Plain
+        str | None, Query(max_length=200, description="Title, or the customer's name, company, email or phone"), Plain
     ] = None,
     limit: int = Query(50, ge=1),
-    before: Moment | None = None,
+    before: str | None = Query(None, max_length=100, description="`next_cursor` of the page before, or a time"),
     ctx: TenantContext = Depends(require_role(Role.viewer)),
 ) -> RunPage:
     limit = min(limit, 200)
-    stmt = select(Run).order_by(Run.started_at.desc()).limit(limit + 1)
+    stmt = select(Run).order_by(Run.started_at.desc(), Run.id.desc()).limit(limit + 1)
     if status_:
         stmt = stmt.where(Run.status == status_)
     if workflow_id:
         stmt = stmt.where(Run.workflow_id == workflow_id)
     if before:
-        stmt = stmt.where(Run.started_at < before)
+        stmt = stmt.where(_older_than(before))
     if q and q.strip():
-        stmt = stmt.where(title_matches(Run.title, q))
+        stmt = stmt.where(run_matches(q))
     async with tenant_session(ctx.tenant_id) as s:
         rows = (await s.execute(stmt)).scalars().all()
         routes = await _routes(s, [r.id for r in rows[:limit]])
     items = [RunOut.of(r).model_copy(update={"route": routes.get(r.id, [])}) for r in rows[:limit]]
-    return RunPage(items=items, next_cursor=items[-1].started_at if len(rows) > limit else None)
+    last = items[-1] if len(rows) > limit else None
+    return RunPage(items=items, next_cursor=f"{last.started_at.isoformat()}~{last.id}" if last else None)
 
 
-def title_matches(column: Any, text: str) -> Any:
-    """Substring match where %, _ and \\ in the user's text are literal characters, not wildcards."""
-    escaped = text.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return column.ilike(f"%{escaped}%", escape="\\")
+def _older_than(cursor: str) -> Any:
+    """What comes after this row in the list. The id settles runs that started at the same moment."""
+    at, _, last_id = cursor.partition("~")
+    try:
+        moment = MOMENT.validate_python(at)
+        return tuple_(Run.started_at, Run.id) < (moment, uuid.UUID(last_id)) if last_id else Run.started_at < moment
+    except ValueError as e:
+        raise HTTPException(422, "that page can't be found; start again from the first page") from e
 
 
 @router.get("/runs/counts", response_model=dict[str, int])
@@ -222,7 +228,7 @@ async def run_counts(
     """Runs per status (every status present, zero included) plus ``all``, for filter chips."""
     stmt = select(Run.status, func.count()).group_by(Run.status)
     if q and q.strip():
-        stmt = stmt.where(title_matches(Run.title, q))
+        stmt = stmt.where(run_matches(q))
     async with tenant_session(ctx.tenant_id) as s:
         found = {st.value: n for st, n in (await s.execute(stmt)).all()}
     counts = {st.value: found.get(st.value, 0) for st in RunStatus}

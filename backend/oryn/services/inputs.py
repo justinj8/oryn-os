@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
-from pydantic import AfterValidator, BeforeValidator
+from pydantic import AfterValidator, BeforeValidator, TypeAdapter
 
 
 def _plain(value: Any) -> Any:
@@ -30,3 +30,5 @@ Plain = BeforeValidator(_plain)
 
 Moment = Annotated[datetime, AfterValidator(_utc)]
 """A point in time. Without an offset it is UTC."""
+
+MOMENT: TypeAdapter[datetime] = TypeAdapter(Moment)
