@@ -5,7 +5,7 @@ import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import { RunInspector, TEMPORAL_UI, useRerun } from "@/components/runs/RunInspector";
-import { cx, Empty, ErrorNote, Kbd, PANE, Skeleton, StatusDot, Toolbar } from "@/components/ui";
+import { Button, cx, Empty, ErrorNote, Kbd, PANE, Skeleton, StatusDot, Toolbar } from "@/components/ui";
 import { ContextMenu, type MenuState } from "@/components/ui/ContextMenu";
 import { useToast } from "@/components/ui/toast";
 import { useNow } from "@/hooks/useNow";
@@ -14,7 +14,15 @@ import { isPageKey } from "@/lib/keys";
 import { STATUS, statusOf, type RunStatus } from "@/lib/status";
 import { usePageTitle } from "@/lib/title";
 
-const FILTERS: (RunStatus | "")[] = ["", "running", "waiting_approval", "completed", "escalated", "failed", "cancelled"];
+const FILTERS: (RunStatus | "")[] = ["", "failed", "escalated", "waiting_approval", "running", "completed", "cancelled"];
+const WHICH: Record<RunStatus, string> = {
+  failed: "failed runs",
+  escalated: "escalated runs",
+  waiting_approval: "runs waiting for approval",
+  running: "runs in progress",
+  completed: "completed runs",
+  cancelled: "cancelled runs",
+};
 type Run = S["RunOut"];
 
 function Elapsed({ run }: { run: Run }) {
@@ -193,7 +201,7 @@ export default function Runs() {
                   e.currentTarget.blur();
                 }
               }}
-              placeholder="Search by title or customer"
+              placeholder="Title, customer, email or phone"
               className="h-7 w-full rounded-md bg-fill pr-8 pl-7 text-[13px] outline-none placeholder:text-ink-3 focus:bg-panel focus:shadow-[0_0_0_3px_var(--accent-soft),0_0_0_1px_var(--accent)]"
             />
             {text ? (
@@ -246,7 +254,18 @@ export default function Runs() {
               ))}
             </ul>
           ) : runs.error ? null : (
-            <Empty title={q ? `No runs match “${q}”` : "No runs with this status"}>Runs appear here the moment an event starts a workflow.</Empty>
+            <Empty
+              title={`No ${status ? WHICH[status] : "runs"}${q ? ` match “${q}”` : status ? "" : " yet"}`}
+              action={
+                q && status ? (
+                  <Button onClick={() => setStatus("")}>Search every status</Button>
+                ) : q ? (
+                  <Button onClick={() => setText("")}>Clear the search</Button>
+                ) : undefined
+              }
+            >
+              {q ? "Search looks at the run's title and the customer's name, company, email and phone." : "Runs appear here the moment an event starts a workflow."}
+            </Empty>
           )}
           <div ref={sentinel} className="h-px" />
           {runs.isFetchingNextPage && <Skeleton className="mx-3 mt-2 h-14" />}

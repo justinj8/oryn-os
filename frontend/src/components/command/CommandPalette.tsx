@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Bot,
   Building2,
+  CalendarDays,
   CheckCircle2,
   CornerDownLeft,
   FlaskConical,
@@ -13,6 +14,7 @@ import {
   Moon,
   Plug,
   Plus,
+  Repeat,
   Route,
   Search,
   Settings,
@@ -44,8 +46,8 @@ export type Command = {
   run: () => void;
 };
 
-const HIT_ICON: Record<string, LucideIcon> = { approval: CheckCircle2, run: Route, agent: Bot, workflow: Workflow };
-const HIT_GROUP: Record<string, string> = { approval: "Waiting on you", run: "Runs", agent: "Agents", workflow: "Workflows" };
+const HIT_ICON: Record<string, LucideIcon> = { approval: CheckCircle2, run: Route, agent: Bot, workflow: Workflow, schedule: Repeat };
+const HIT_GROUP: Record<string, string> = { approval: "Waiting on you", run: "Runs", agent: "Agents", workflow: "Workflows", schedule: "Schedules" };
 
 /** Every word the person typed must appear; earlier and prefix matches rank higher. */
 export function rank(query: string, c: Pick<Command, "label" | "keywords" | "group">): number {
@@ -104,14 +106,18 @@ export function CommandPalette({
       { id: "go-overview", group: "Go to", label: "Overview", icon: Gauge, keys: ["G", "O"], run: go("/") },
       { id: "go-runs", group: "Go to", label: "Runs", icon: Route, keys: ["G", "R"], run: go("/runs") },
       { id: "go-approvals", group: "Go to", label: "Approvals", icon: CheckCircle2, keys: ["G", "A"], keywords: "inbox decide", run: go("/approvals") },
+      { id: "go-calendar", group: "Go to", label: "Calendar", icon: CalendarDays, keys: ["G", "L"], keywords: "upcoming bookings deadlines", run: go("/calendar") },
       { id: "go-agents", group: "Go to", label: "Agents", icon: Bot, keys: ["G", "E"], run: go("/agents") },
       { id: "go-workflows", group: "Go to", label: "Workflows", icon: Workflow, keys: ["G", "W"], run: go("/workflows") },
+      { id: "go-schedules", group: "Go to", label: "Schedules", icon: Repeat, keys: ["G", "T"], keywords: "recurring cron pause resume run now", run: go("/schedules") },
       { id: "go-connectors", group: "Go to", label: "Connectors", icon: Plug, keys: ["G", "C"], keywords: "integrations crm email phone", run: go("/connectors") },
       { id: "go-sim", group: "Go to", label: "Simulators", icon: FlaskConical, keys: ["G", "S"], keywords: "test chat phone email", run: go("/simulators") },
       { id: "go-settings", group: "Go to", label: "Settings", icon: Settings, keywords: "people api keys policy", run: go("/settings") },
     ];
     if (can("admin")) {
+      base.push({ id: "new-agent", group: "Create", label: "New agent", hint: "Give it a job, its tools and its limits", icon: Plus, keywords: "assistant hire", run: go("/agents/new") });
       base.push({ id: "new-workflow", group: "Create", label: "New workflow", hint: "Describe it in plain English", icon: Plus, keywords: "builder automate", run: go("/workflows/new") });
+      base.push({ id: "new-schedule", group: "Create", label: "New scheduled task", hint: "Run a workflow or an agent on a cadence", icon: Plus, keywords: "recurring every", run: go("/schedules/new") });
     }
     if (can("operator")) {
       for (const p of PRESETS) {
@@ -220,7 +226,7 @@ export function CommandPalette({
               setQuery(e.target.value);
               setActive(0);
             }}
-            placeholder="Search runs, approvals, agents, or type a command"
+            placeholder="Search by customer, run or page"
             className="h-14 min-w-0 flex-1 bg-transparent text-[16px] outline-none placeholder:text-ink-3 focus-visible:outline-none"
             role="combobox"
             aria-expanded="true"
