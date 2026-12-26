@@ -3320,6 +3320,8 @@ export interface components {
             workflow_id: string | null;
             /** Workflow Name */
             workflow_name?: string | null;
+            /** Workflow State */
+            workflow_state?: ("on" | "off" | "archived") | null;
             /** Payload */
             payload: {
                 [key: string]: unknown;

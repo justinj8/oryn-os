@@ -12488,6 +12488,22 @@
             ],
             "title": "Workflow Name"
           },
+          "workflow_state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "on",
+                  "off",
+                  "archived"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workflow State"
+          },
           "payload": {
             "additionalProperties": true,
             "type": "object",
