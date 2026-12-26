@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import { Button, ErrorNote, Section, Skeleton } from "@/components/ui";
@@ -15,13 +16,16 @@ export function Alerts() {
   const qc = useQueryClient();
   const key = ["my-alerts", tenant?.tenant_id];
   const mine = useQuery({ queryKey: key, queryFn: () => api.get<S["AlertsOut"]>("/api/me/alerts") });
+  // Held here so the click shows at once; without it the old choice comes back until the answer arrives.
+  const [picked, setPicked] = useState<S["Wants"] | null>(null);
   const change = useMutation({
     mutationFn: (requests: S["Wants"]) => api.patch<S["AlertsOut"]>("/api/me/alerts", { requests }),
     onSuccess: (now) => qc.setQueryData(key, now),
+    onError: () => setPicked(null),
   });
   const test = useMutation({ mutationFn: () => api.post<S["TestEmailOut"]>("/api/me/alerts/test") });
   const now = mine.data;
-  const chosen = change.isPending ? change.variables : now?.requests;
+  const chosen = picked ?? now?.requests;
   return (
     <Section title="Emails about waiting requests" aside="Only for you">
       {mine.isPending && <Skeleton className="h-40" />}
@@ -41,7 +45,7 @@ export function Alerts() {
             </legend>
             {CHOICES.map((c) => (
               <label key={c.value} className="flex items-start gap-2.5">
-                <input type="radio" name="request-emails" checked={chosen === c.value} onChange={() => change.mutate(c.value)} className="mt-1" />
+                <input type="radio" name="request-emails" checked={chosen === c.value} onChange={() => (setPicked(c.value), change.mutate(c.value))} className="mt-1" />
                 <span>
                   <span className="block font-medium">{c.label}</span>
                   <span className="block text-[12.5px] text-ink-3">{c.what}</span>

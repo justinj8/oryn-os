@@ -25,6 +25,7 @@ test("a person sees what they get and changes it with one click", async () => {
   expect(await screen.findByRole("radio", { name: /When it reaches me/ })).toBeChecked();
   expect(screen.getByText(/maria@acme.test/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("radio", { name: /Every request I can decide/ }));
+  expect(screen.getByRole("radio", { name: /Every request I can decide/ })).toBeChecked(); // before the answer is in
   await waitFor(() => expect(calls).toEqual([{ method: "PATCH", body: { requests: "every" } }]));
   await waitFor(() => expect(screen.getByRole("radio", { name: /Every request I can decide/ })).toBeChecked());
 });
