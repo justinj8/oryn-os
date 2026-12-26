@@ -19,6 +19,15 @@ class ChatMessage(BaseModel):
     # Provider-native assistant content blocks (e.g. thinking blocks) that must be replayed unchanged.
     raw: list[dict[str, Any]] | None = None
     model: str | None = None  # which model wrote an assistant turn (raw blocks only replay to that model)
+    # The day and time this was said, where the business is. Kept out of ``content``, which is what was said.
+    now: str | None = None
+
+    def with_time(self) -> str:
+        """The message as a model reads it. The time comes first when a customer may have written the rest."""
+        if self.now is None:
+            return self.content
+        time = f"[It is now {self.now}.]"
+        return f"{self.content}\n\n{time}" if self.role == "tool" else f"{time}\n\n{self.content}"
 
 
 class Usage(BaseModel):

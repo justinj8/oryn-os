@@ -51,12 +51,12 @@ class AnthropicProvider:
         out: list[dict[str, Any]] = []
         for m in messages:
             if m.role == "user":
-                block = {"type": "text", "text": m.content}
+                block = {"type": "text", "text": m.with_time()}
                 if out and out[-1]["role"] == "user":  # merge consecutive user turns
                     prev = out[-1]["content"]
                     out[-1]["content"] = ([{"type": "text", "text": prev}] if isinstance(prev, str) else prev) + [block]
                 else:
-                    out.append({"role": "user", "content": m.content})
+                    out.append({"role": "user", "content": m.with_time()})
             elif m.role == "assistant":
                 # Native blocks (thinking) replay only to the model that wrote them; after a fallback
                 # between models the turn is rebuilt from its text and tool calls.
@@ -70,7 +70,11 @@ class AnthropicProvider:
                     ]
                 out.append({"role": "assistant", "content": content})
             else:  # tool results: consecutive ones share one user turn
-                result: dict[str, Any] = {"type": "tool_result", "tool_use_id": m.tool_call_id, "content": m.content}
+                result: dict[str, Any] = {
+                    "type": "tool_result",
+                    "tool_use_id": m.tool_call_id,
+                    "content": m.with_time(),
+                }
                 if out and out[-1]["role"] == "user" and isinstance(out[-1]["content"], list):
                     out[-1]["content"].append(result)
                 else:

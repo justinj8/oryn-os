@@ -437,7 +437,7 @@ async def list_tools(ctx: TenantContext = Depends(require_role(Role.viewer))) ->
     return [
         ToolOut(
             name=t.name,
-            description=t.description,
+            description=t.description.partition("\n")[0],  # the rest is how-to for the model
             risk=t.risk.value,
             side_effect=t.side_effect,
             connector=t.connector.value if t.connector else None,

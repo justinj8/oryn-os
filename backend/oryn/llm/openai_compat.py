@@ -47,7 +47,7 @@ class OpenAICompatProvider:
         out: list[dict[str, Any]] = [{"role": "system", "content": system}] if system else []
         for m in messages:
             if m.role == "user":
-                out.append({"role": "user", "content": m.content})
+                out.append({"role": "user", "content": m.with_time()})
             elif m.role == "assistant":
                 # ChatMessage.raw holds another provider's native blocks (Claude thinking); a thread can
                 # move between providers through fallbacks, so rebuild from the portable fields.
@@ -63,7 +63,7 @@ class OpenAICompatProvider:
                     ]
                 out.append(msg)
             else:
-                out.append({"role": "tool", "tool_call_id": m.tool_call_id, "content": m.content})
+                out.append({"role": "tool", "tool_call_id": m.tool_call_id, "content": m.with_time()})
         return out
 
     async def complete(
