@@ -14,7 +14,8 @@ export type Role = S["Role"];
 export type Span = S["SpanOut"];
 export type Approval = S["ApprovalOut"];
 export type Agent = S["AgentOut"];
-export type Schedule = S["ScheduleOut"];
+/** `made_by`: who made it, or null when the workflow builder did (then it follows the workflow's timetable). */
+export type Schedule = S["ScheduleOut"] & { made_by: string | null };
 export type Workflow = Omit<S["WorkflowDetail"], "runs_total" | "definition"> & { definition: Json; definitions: Record<string, Json> };
 /** A run and its trace, with what the API keeps to itself: the event that started it, who sent it and its schedule. */
 export type Run = { id: string; detail: S["RunDetail"]; spans: Span[]; trigger: Json | null; started_by: string | null; schedule_id: string | null };
@@ -230,7 +231,7 @@ function record() {
 
 export const STATE_KEY = "oryn.demo";
 /** Raise this when the shape of a saved row changes: older saved states are then dropped, not misread. */
-const VERSION = 4;
+const VERSION = 5;
 const MAX_CHARS = 2_000_000; // browsers allow about 5 MB for the whole site; leave room for uploaded pictures
 
 type State = { v: number; tables: Partial<Record<keyof typeof db, Saved>> };

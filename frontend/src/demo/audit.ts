@@ -56,6 +56,8 @@ const WORDS: Record<string, Words> = {
   "workflow.created": (n) => `created the workflow ${n}`,
   "workflow.versioned": (n, _, a) => `saved version ${a.version} of ${n}`,
   "workflow.rolled_back": (n, _, a) => `put ${n} back to version ${a.restored}`,
+  "workflow.archived": (n) => `archived the workflow ${n}`,
+  "workflow.restored": (n) => `brought back the workflow ${n}`,
   "workflow.toggled": (n, _, a) => `turned ${a.enabled ? "on" : "off"} ${n}`,
 };
 

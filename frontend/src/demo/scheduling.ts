@@ -1,15 +1,16 @@
 /** Scheduled tasks (which really run while the demo is open) and the calendar. */
 import type { S } from "@/api/client";
-import { describe, occurrences, wall, windowOf, type Cadence } from "./cadence";
+import { describe, filledIn, occurrences, plan, wall, windowOf, type Cadence } from "./cadence";
+import { read, runsOn, same } from "./definitions";
 import { isLive } from "./engine";
 import { startFlow, type Definition, type FailurePolicy, type FlowStep } from "./flow";
 import type { Req, Route } from "./router";
-import { DemoError, audit, db, emit, me, now, nowMs, uuid, type Block, type Json, type Schedule } from "./world";
+import { DemoError, audit, db, emit, me, now, nowMs, omit, uuid, type Block, type Json, type Schedule, type Workflow } from "./world";
 
 const DAY = 86_400_000;
 const FAR = 5 * 366 * DAY;
+/** The workspace's time zone. */
 export const BUSINESS_TZ = "America/New_York";
-const browserTz = () => Intl.DateTimeFormat().resolvedOptions().timeZone || BUSINESS_TZ;
 
 // ---- the tasks ------------------------------------------------------------------------------------------
 
@@ -28,7 +29,7 @@ export function schedule(name: string, cadence: Cadence, extra: Partial<Schedule
     on_failure: null,
     cadence: cadence as S["Cadence"],
     description: "",
-    timezone: browserTz(),
+    timezone: BUSINESS_TZ,
     starts_at: null,
     ends_at: null,
     max_runs: null,
@@ -44,14 +45,15 @@ export function schedule(name: string, cadence: Cadence, extra: Partial<Schedule
     last_outcome: null,
     next_runs: [],
     created_at: now(),
+    made_by: null,
     ...extra,
   };
 }
 
 const left = (s: Schedule) => (s.max_runs === null ? 400 : Math.max(0, s.max_runs - s.run_count));
 const upcoming = (s: Schedule, after: number, until: number, limit = 400) => (s.enabled ? occurrences(s.cadence as Cadence, windowOf(s), after, until, Math.min(limit, left(s) + s.skip_occurrences.length)) : []);
-const out = (s: Schedule): Schedule => ({
-  ...s,
+const out = (s: Schedule): S["ScheduleOut"] => ({
+  ...omit(s, "made_by"),
   workflow_name: db.workflows.get(s.workflow_id)?.name ?? null,
   description: describe(s.cadence as Cadence),
   next_runs: upcoming(s, nowMs(), nowMs() + FAR, 3 + s.skip_occurrences.length).filter((t) => !s.skip_occurrences.includes(t)).slice(0, 3),
@@ -63,38 +65,31 @@ function find(id: string): Schedule {
 }
 
 type Window = Partial<Pick<Schedule, "timezone" | "starts_at" | "ends_at">>;
-function plan(c: Cadence, w: Window): { next: string[]; errors: string[] } {
-  try {
-    const next = occurrences(c, { timezone: w.timezone || browserTz(), anchor: nowMs(), starts_at: w.starts_at, ends_at: w.ends_at }, nowMs(), nowMs() + FAR, 5);
-    return { next, errors: next.length ? [] : ["this cadence never runs (no time in the next 5 years, or the end date has passed)"] };
-  } catch (e) {
-    return { next: [], errors: [(e as Error).message] };
-  }
-}
+const planned = (c: Cadence, w: Window) => plan(c, { timezone: w.timezone || BUSINESS_TZ, anchor: nowMs(), starts_at: w.starts_at, ends_at: w.ends_at }, nowMs());
 const refuse = (errors: string[]) => {
   if (errors.length) throw new DemoError(422, errors.join("; "));
 };
 
 function preview({ body }: Req): S["PreviewOut"] {
   const c = body.cadence as Cadence;
-  const { next, errors } = plan(c, body as Window);
+  const { next, errors } = planned(c, body as Window);
   return { description: describe(c), next_runs: next.slice(0, Number(body.count ?? 5)), errors };
 }
 
-function create({ body }: Req): Schedule {
-  refuse(plan(body.cadence as Cadence, body as Window).errors);
+function create({ body }: Req) {
+  refuse(planned(body.cadence as Cadence, body as Window).errors);
   if (body.target === "workflow" && !db.workflows.get(String(body.workflow_id))) refuse(["that workflow doesn't exist"]);
   if (body.target === "agent_task" && !db.agents.all().some((a) => a.key === body.agent_role)) refuse([`there's no agent called '${body.agent_role}'`]);
-  const s = db.schedules.put(schedule(String(body.name), body.cadence as Cadence, { ...(body as Partial<Schedule>), timezone: (body.timezone as string) || browserTz() }));
+  const s = db.schedules.put(schedule(String(body.name), body.cadence as Cadence, { ...(body as Partial<Schedule>), timezone: String(body.timezone || BUSINESS_TZ), made_by: me().id }));
   audit("schedule.created", "schedule", s.id, null, { name: s.name });
   tick();
   return out(s);
 }
 
-function update({ id, body }: Req): Schedule {
+function update({ id, body }: Req) {
   const before = find(id);
   const s = { ...before, ...(body as Partial<Schedule>) };
-  if (s.enabled) refuse(plan(s.cadence as Cadence, s).errors);
+  if (s.enabled) refuse(planned(s.cadence as Cadence, s).errors);
   if (body.cadence || body.timezone) s.skip_occurrences = []; // skipped times belong to the old cadence
   audit("schedule.updated", "schedule", id, Object.fromEntries(Object.keys(body).map((k) => [k, String((before as Json)[k])])), Object.fromEntries(Object.entries(body).map(([k, v]) => [k, String(v)])));
   db.schedules.put(s);
@@ -109,7 +104,7 @@ function remove({ id }: Req) {
   tick();
 }
 
-function skip({ id, body }: Req): Schedule {
+function skip({ id, body }: Req) {
   const s = find(id);
   const t = new Date(String(body.occurrence)).toISOString();
   if (!upcoming(s, nowMs(), Date.parse(t) + 1000).includes(t)) refuse(["that isn't an upcoming run of this task"]);
@@ -118,6 +113,27 @@ function skip({ id, body }: Req): Schedule {
   const kept = db.schedules.put({ ...s, skip_occurrences: body.skip === false ? others : [...others, t] });
   tick();
   return out(kept);
+}
+
+/**
+ * A workflow that says "Every Monday …" gets a task that runs it, and that task follows what the workflow says from then
+ * on. A task a person made, or whose days and times a person changed, is theirs.
+ */
+export function followWorkflow(w: Workflow, previous: Workflow | null) {
+  const says = (x: Workflow | null) => (x ? runsOn(read(x.definition).definition) : null);
+  const [before, now] = [says(previous), says(w)];
+  const tasks = db.schedules.all().filter((s) => s.workflow_id === w.id);
+  for (const s of tasks.filter((x) => !x.made_by)) {
+    if (s.name === previous?.name) s.name = w.name;
+    const theirs = before && !same(filledIn(s.cadence as Cadence), before);
+    if (!same(before, now) && !theirs) {
+      if (now) Object.assign(s, { cadence: now, skip_occurrences: [], enabled: s.enabled || !before });
+      else s.enabled = false; // it starts on an event now
+    }
+    db.schedules.put(s);
+  }
+  if (now && !tasks.length) db.schedules.put(schedule(w.name, now, { target: "workflow", workflow_id: w.id }));
+  tick();
 }
 
 // ---- running them ---------------------------------------------------------------------------------------------
@@ -138,8 +154,11 @@ export function startScheduled(s: Schedule, due: string | null, by: string | nul
   return run.id;
 }
 
+const isOff = (s: Schedule) => s.target === "workflow" && db.workflows.get(s.workflow_id)?.enabled === false;
+
 function runNow({ id }: Req): S["RunNowOut"] {
   const s = find(id);
+  if (isOff(s)) throw new DemoError(409, "couldn't start it: workflow off");
   const run_id = startScheduled(s, null, me().id);
   audit("schedule.run_now", "schedule", id);
   return { run_id, outcome: "started" };
@@ -168,8 +187,9 @@ export function tick(after?: () => void) {
 function fire(s: Schedule, due: string) {
   if (s.last_fired_at && s.last_fired_at >= due) return; // another tab got there first
   if (s.skip_occurrences.includes(due)) return;
+  if (isOff(s)) return void db.schedules.put({ ...s, last_outcome: "workflow_off" }); // the timer keeps going, so turning it on picks up at the next time
   const last = db.runs.get(s.last_run_id);
-  if (s.overlap === "skip" && last && isLive(last)) return void db.schedules.put({ ...s, last_outcome: "skipped_overlap", last_fired_at: due });
+  if (s.overlap === "skip" && last && isLive(last)) return void db.schedules.put({ ...s, last_outcome: "skipped_overlap" });
   startScheduled(s, due, null);
 }
 
@@ -195,7 +215,7 @@ const LAYERS = ["scheduled", "runs", "bookings", "timers", "deadlines"];
 
 function calendar({ query }: Req): S["CalendarOut"] {
   const [start, end] = [new Date(String(query.start)).toISOString(), new Date(String(query.end)).toISOString()];
-  const timezone = String(query.tz || browserTz());
+  const timezone = String(query.tz || BUSINESS_TZ);
   const layers = query.layers ? String(query.layers).split(",") : LAYERS;
   const items: S["CalendarItem"][] = [];
   const put = (i: Pick<S["CalendarItem"], "id" | "kind" | "title" | "starts_at" | "status"> & Partial<S["CalendarItem"]>) =>
@@ -239,7 +259,7 @@ function calendar({ query }: Req): S["CalendarOut"] {
 
 export const scheduleRoutes: Route[] = [
   ["GET", "/api/schedules", null, () => db.schedules.all().sort((a, b) => a.name.localeCompare(b.name)).map(out)],
-  ["GET", "/api/schedules/defaults", null, () => ({ timezone: browserTz() })],
+  ["GET", "/api/schedules/defaults", null, () => ({ timezone: BUSINESS_TZ })],
   ["POST", "/api/schedules/preview", null, preview],
   ["POST", "/api/schedules", "admin", create],
   ["GET", "/api/schedules/:id", null, (r) => out(find(r.id))],

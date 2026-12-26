@@ -7,7 +7,7 @@ import { seedAgents } from "./agents";
 import { occurrences, windowOf, type Cadence } from "./cadence";
 import { knew, type Definition } from "./flow";
 import { fire } from "./runs";
-import { BUSINESS_TZ, schedule, startScheduled } from "./scheduling";
+import { schedule, startScheduled } from "./scheduling";
 import { audit, db, now, nowMs, onSeed, pretend, uuid, type Role, type Schedule } from "./world";
 
 const MINUTE = 60_000;
@@ -26,7 +26,7 @@ const PARTNER_LEADS: Definition = {
 function schedules() {
   const weekly = db.workflows.all().find((w) => w.trigger_event === "schedule.weekly");
   const add = (name: string, cadence: Cadence, extra: Partial<Schedule>) => {
-    const s = db.schedules.put(schedule(name, cadence, { timezone: BUSINESS_TZ, ...extra }));
+    const s = db.schedules.put(schedule(name, cadence, { made_by: extra.workflow_id ? null : someone("admin"), ...extra }));
     audit("schedule.created", "schedule", s.id, null, { name }, someone("admin"));
   };
   const ask = { then: "ask", retries: 0, goto: null, ask_role: "operator" };

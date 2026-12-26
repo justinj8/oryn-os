@@ -32,3 +32,6 @@ export const DEMO_MODELS: S["ModelOut"][] = [
   status: "offline",
   setting,
 }));
+
+/** Whether the real system would know this model: a listed one, or a newer one whose provider is clear from its name. */
+export const knownModel = (id: string) => /^(?:claude-|gpt-|o3|o4|chatgpt-|grok-|open\/.)/.test(id);

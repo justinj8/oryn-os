@@ -4,6 +4,7 @@
  */
 import type { S } from "@/api/client";
 import { POLICY, describe, money, needsApproval, type Need, type Policy } from "./approvals";
+import type { Cadence } from "./cadence";
 import { evaluate } from "./conditions";
 import { act, closeSpan, end, openRun, program, span, start, type Ask, type Decision, type Program } from "./engine";
 import { lessonsOf } from "./lessons";
@@ -29,12 +30,14 @@ export type FlowStep = {
   seconds?: number;
   channel?: "email" | "sms";
   template?: string;
+  /** The person's own words, instead of a ready-made message. */
+  message?: string;
   to?: string | null;
   branches?: FlowStep[];
 };
 export type Definition = {
   name: string;
-  trigger: { event: string; filter?: Json };
+  trigger: { event: string; filter?: Json; cadence?: Cadence };
   steps: FlowStep[];
   policies?: { approval?: Partial<Policy>; escalation?: { timeout_seconds?: number }; on_failure?: FailurePolicy | null; limits?: { max_cost_usd?: number | null; max_agent_steps?: number } };
 };

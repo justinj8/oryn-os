@@ -7,7 +7,7 @@ import type { S } from "@/api/client";
 import { decided, people, span, type Decision } from "./engine";
 import { DemoError, TOOLS, audit, db, emit, me, now, nowMs, quietly, rank, uuid, type Approval, type Json, type Role } from "./world";
 
-export type Policy = { discount_pct_over: number; refund_usd_over: number; admin_refund_usd_over: number; owner_amount_usd_over: number };
+export type Policy = { discount_pct_over: number; refund_usd_over: number; admin_refund_usd_over: number; owner_amount_usd_over: number; discount_role?: Role | null; refund_role?: Role | null };
 export const POLICY: Policy = { discount_pct_over: 10, refund_usd_over: 200, admin_refund_usd_over: 500, owner_amount_usd_over: 5000 };
 export type Need = { min_role: Role; reasons: string[] };
 
@@ -27,12 +27,14 @@ export function needsApproval(tool: string, args: Json, autonomy: S["Autonomy"],
   if (autonomy === "suggest") because("operator", "agent autonomy is 'suggest'");
   else if (autonomy === "act_with_approval" && spec.risk !== "low") because("operator", `agent autonomy requires approval for ${spec.risk}-risk actions`);
   if (spec.risk === "high") because("operator", `${tool} is a high-risk action`);
+  /** A workflow can ask for someone more senior than the rules do, never less. */
+  const stricter = (least: Role, set?: Role | null) => (set && rank(set) > rank(least) ? set : least);
   const pct = tool === "crm.apply_discount" ? Number(args.discount_pct) : NaN;
-  if (pct > policy.discount_pct_over) because("operator", `discount ${pct}% exceeds ${policy.discount_pct_over}% policy`);
+  if (pct > policy.discount_pct_over) because(stricter("operator", policy.discount_role), `discount ${pct}% exceeds ${policy.discount_pct_over}% policy`);
   const amount = Number(args.amount_usd);
   if (tool === "billing.issue_refund") {
-    if (amount > policy.admin_refund_usd_over) because("admin", `refund $${usd(amount)} exceeds $${usd(policy.admin_refund_usd_over)} admin threshold`);
-    else if (amount > policy.refund_usd_over) because("operator", `refund $${usd(amount)} exceeds $${usd(policy.refund_usd_over)} policy`);
+    if (amount > policy.admin_refund_usd_over) because(stricter("admin", policy.refund_role), `refund $${usd(amount)} exceeds $${usd(policy.admin_refund_usd_over)} admin threshold`);
+    else if (amount > policy.refund_usd_over) because(stricter("operator", policy.refund_role), `refund $${usd(amount)} exceeds $${usd(policy.refund_usd_over)} policy`);
     if (amount > policy.owner_amount_usd_over) because("owner", `amount $${usd(amount)} exceeds $${usd(policy.owner_amount_usd_over)} owner threshold`);
   }
   return reasons.length ? { min_role: role, reasons } : null;

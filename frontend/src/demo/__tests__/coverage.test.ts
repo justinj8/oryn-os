@@ -1,5 +1,5 @@
 /** Keeps the demo in step with the app: a screen that asks for something new needs an answer here too. */
-import { answers } from "@/demo/server";
+import { answeredBy } from "@/demo/server";
 import openapi from "../../../openapi.json";
 
 const sources = import.meta.glob<string>(["/src/**/*.{ts,tsx}", "!/src/**/__tests__/**", "!/src/demo/**", "!/src/test/**", "!/src/api/schema.d.ts"], { query: "?raw", import: "default", eager: true });
@@ -26,7 +26,13 @@ test("the app's requests are found in its source", () => {
   expect(calls).toContainEqual({ file: "/src/pages/settings/People.tsx", methods: ["DELETE"], path: "/api/members/x" });
 });
 
+/** A path of its own needs a route of its own: "/api/workflows/examples" isn't the workflow called "examples". */
+const isAnswered = (method: string, path: string) => {
+  const route = answeredBy(method, path);
+  return !!route && (!(path in openapi.paths) || route === path);
+};
+
 test("every request a screen can send is answered by the demo", () => {
-  const missing = calls.filter((c) => inApi(c.methods, c.path) && !NOT_IN_DEMO.includes(c.path) && !c.methods.some((m) => answers(m, c.path)));
+  const missing = calls.filter((c) => inApi(c.methods, c.path) && !NOT_IN_DEMO.includes(c.path) && !c.methods.some((m) => isAnswered(m, c.path)));
   expect(missing).toEqual([]);
 });

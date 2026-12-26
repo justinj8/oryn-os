@@ -89,12 +89,13 @@ export function occurrences(c: Cadence, w: Window, after: number, until: number,
 }
 
 const join = (items: string[]) => (items.length < 2 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`);
-const nth = (n: number) => (n === -1 ? "last day" : `${n}${n >= 11 && n <= 13 ? "th" : ({ 1: "st", 2: "nd", 3: "rd" }[n % 10] ?? "th")}`);
+const nth = (n: number) => (n === -1 ? "last day" : `${n}${n >= 10 && n <= 20 ? "th" : ({ 1: "st", 2: "nd", 3: "rd" }[n % 10] ?? "th")}`);
 
 export function describe(c: Cadence): string {
   const times = join(c.times ?? []);
   if (c.kind === "once") return `Once, ${new Date(c.at ?? 0).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}`;
-  if (c.kind === "interval") return c.every === 1 ? `Every ${c.unit?.slice(0, -1)}` : `Every ${c.every} ${c.unit}`;
+  const unit = c.unit ?? "hours";
+  if (c.kind === "interval") return c.every === 1 ? `Every ${unit.slice(0, -1)}` : `Every ${c.every} ${unit}`;
   if (c.kind === "cron") return `Cron: ${c.cron}`;
   if (c.kind === "monthly") return `Monthly on the ${join([...(c.days_of_month ?? [])].sort((a, b) => Number(a === -1) - Number(b === -1) || a - b).map(nth))} at ${times}`;
   const days = c.weekdays ?? [];
@@ -102,6 +103,38 @@ export function describe(c: Cadence): string {
   if (days.join() === "0,1,2,3,4") return `Weekdays at ${times}`;
   if (days.join() === "5,6") return `Weekends at ${times}`;
   return `${days.length === 1 ? "Every " : ""}${join(days.map((d) => NAMES[d] + (days.length > 1 ? "s" : "")))} at ${times}`;
+}
+
+/** Every field written out, as the API keeps a task's cadence. */
+export const filledIn = (c: Cadence): S["Cadence"] => ({ kind: c.kind, unit: c.unit ?? "hours", times: [...new Set(c.times ?? [])].sort(), weekdays: [...new Set(c.weekdays ?? [])].sort(), days_of_month: [...new Set(c.days_of_month ?? [])].sort((a, b) => a - b), ...(c.at && { at: c.at }), ...(c.every && { every: c.every }), ...(c.cron && { cron: c.cron }) });
+
+const EMPTY: [string, (c: Cadence) => boolean, string][] = [
+  ["once", (c) => !c.at, "a one-off task needs a time"],
+  ["interval", (c) => !c.every, "an interval needs 'every'"],
+  ["daily", (c) => !c.times?.length, "a daily cadence needs at least one time"],
+  ["weekly", (c) => !c.times?.length || !c.weekdays?.length, "a weekly cadence needs weekdays and times"],
+  ["monthly", (c) => !c.times?.length || !c.days_of_month?.length, "a monthly cadence needs days of the month and times"],
+  ["cron", (c) => !c.cron, "a cron cadence needs an expression"],
+];
+/** What stops this cadence from being read, before asking whether it ever runs. */
+export function unreadable(c: Cadence): string | null {
+  const bad = (c.times ?? []).filter((t) => !/^([01]?\d|2[0-3]):[0-5]\d$/.test(t));
+  if (bad.length) return `times must look like 09:30: ${bad.join(", ")}`;
+  return EMPTY.find(([kind, missing]) => kind === c.kind && missing(c))?.[2] ?? null;
+}
+
+const FAR = 5 * 366 * DAY;
+export const NEVER = "this cadence never runs (no time in the next 5 years, or the end date has passed)";
+/** The next few times it runs, or why it never does. */
+export function plan(c: Cadence, w: Window, from: number, limit = 5): { next: string[]; errors: string[] } {
+  const wrong = unreadable(c);
+  if (wrong) return { next: [], errors: [wrong] };
+  try {
+    const next = occurrences(c, w, from, from + FAR, limit);
+    return { next, errors: next.length ? [] : [NEVER] };
+  } catch (e) {
+    return { next: [], errors: [(e as Error).message] };
+  }
 }
 
 export const windowOf = (s: Schedule): Window => ({ timezone: s.timezone, anchor: Date.parse(s.created_at), starts_at: s.starts_at, ends_at: s.ends_at });

@@ -2,7 +2,7 @@
 import type { Json } from "./world";
 
 const TOKEN = /\s*(?:(-?\d+(?:\.\d+)?)|('[^']*'|"[^"]*")|(==|!=|>=|<=|>|<)|([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*))/y;
-type Cmp = { path: string; op: string | null; value: unknown };
+export type Cmp = { path: string; op: string | null; value: unknown };
 
 export function parse(expr: string): Cmp[][] {
   const text = expr.trimEnd();
@@ -43,11 +43,11 @@ function literal(word: string): unknown {
   throw new Error(`expected a literal, got '${word}'`);
 }
 
-const at = (scope: Json, path: string) => path.split(".").reduce<unknown>((v, k) => (v && typeof v === "object" ? ((v as Json)[k] ?? null) : null), scope);
+export const valueAt = (scope: Json, path: string) => path.split(".").reduce<unknown>((v, k) => (v && typeof v === "object" ? ((v as Json)[k] ?? null) : null), scope);
 const num = (v: unknown) => (typeof v === "boolean" || v === null || v === "" ? NaN : Number(v));
 
 function holds(c: Cmp, scope: Json): boolean {
-  const left = at(scope, c.path);
+  const left = valueAt(scope, c.path);
   if (c.op === null) return !!left;
   const [a, b] = [num(left), num(c.value)];
   const numbers = !Number.isNaN(a) && !Number.isNaN(b);

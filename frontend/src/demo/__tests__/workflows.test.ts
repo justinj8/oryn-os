@@ -1,6 +1,6 @@
 import type { S } from "@/api/client";
 import { EXAMPLES, draft } from "@/demo/grammar";
-import { fire, freshDemo, get, patch, post, request, signIn } from "./helpers";
+import { fire, freshDemo, get, patch, post, request, signIn, wait } from "./helpers";
 
 beforeEach(async () => {
   freshDemo();
@@ -11,7 +11,7 @@ afterEach(() => void vi.useRealTimers());
 type Detail = S["WorkflowDetail"];
 const AGENTS = ["sales", "support", "scheduler", "ops", "reporting"].map((key) => ({ key, name: `${key[0].toUpperCase()}${key.slice(1)} agent` }));
 const compile = (text: string) => {
-  const d = draft(text, AGENTS);
+  const d = draft(text, AGENTS, null);
   return { ...d, steps: (d.definition?.steps ?? []) as unknown as Record<string, unknown>[], policies: d.definition?.policies as unknown as Record<string, unknown> };
 };
 const LEADS = EXAMPLES[0];
@@ -37,7 +37,7 @@ test("every example compiles to what the real builder makes of it", () => {
   expect(got[1].steps[0].on_failure).toEqual({ then: "ask", retries: 0, goto: null, ask_role: "operator" });
   expect(got[1].policies.approval).toMatchObject({ refund_usd_over: 250, discount_pct_over: 10 });
   expect(got[2].steps.slice(1)).toMatchObject([{ seconds: 259200 }, { channel: "sms", template: "payment_reminder" }]);
-  expect(got[5].steps.slice(0, 2)).toMatchObject([{ if: "trigger.budget_usd > 10000", then: "approval", else: "sales" }, { description: "Owner approval", min_role: "owner", next: "end" }]);
+  expect(got[5].steps.slice(0, 2)).toMatchObject([{ if: "trigger.budget_usd > 10000", then: "approval", else: "sales" }, { description: "Owner approval", min_role: "owner", next: "sales" }]);
   expect(got[6].steps[0].on_failure).toMatchObject({ then: "ask", retries: 1 });
   expect(got[6].policies.limits).toEqual({ max_cost_usd: 1, max_agent_steps: 25 });
 });
@@ -45,7 +45,9 @@ test("every example compiles to what the real builder makes of it", () => {
 test("what a draft didn't understand is said", () => {
   const d = compile("When a new ticket comes in, have the support agent help them. Sing them a song. If the moon is full, have the ops agent howl.");
   expect(d.steps.map((s) => s.id)).toEqual(["support"]);
-  expect(d.warnings).toEqual(["Didn't understand: 'Sing them a song' — it was not added.", "Didn't understand the condition 'the moon is full' — try 'if the lead is qualified'."]);
+  expect(d.left_out.map((x) => x.text)).toEqual(["Sing them a song", "If the moon is full, have the ops agent howl"]);
+  expect(d.warnings[0]).toBe("Didn't understand: 'Sing them a song' — it was not added.");
+  expect(d.warnings[1]).toMatch(/^Didn't understand the condition 'the moon is full' — try 'if the lead is qualified'/);
   expect(d.clauses.map((c) => c.rule)).toEqual(["trigger", "agent", null, null]);
   expect(compile("Do something").errors[0]).toMatch(/^Missing trigger/);
   expect(compile("When a new lead arrives, have the florist agent say hello.").warnings[0]).toMatch(/^There's no florist agent yet/);
@@ -104,9 +106,79 @@ test("a preview shows which way recent events would go", async () => {
   const { definition } = await post<S["DraftOut"]>("/api/workflows/draft", { text: EXAMPLES[5] });
   const p = await post<S["PreviewResult"]>("/api/workflows/preview", { definition, limit: 2 });
   expect(p).toMatchObject({ sampled: 2, message: null });
-  expect(p.paths.map((x) => x.steps)).toEqual(expect.arrayContaining([["check_budget", "sales"], ["check_budget", "approval"]]));
+  expect(p.paths.map((x) => x.steps)).toEqual(expect.arrayContaining([["check_budget", "sales"], ["check_budget", "approval", "sales"]]));
   const calls = await post<S["PreviewResult"]>("/api/workflows/preview", { definition: { ...definition, trigger: { event: "call.received" } } });
   expect(calls.message).toBe("No call.received events yet. Fire one from Simulators to preview this workflow.");
+});
+
+test("a draft says who gets each message, in the person's own words, and reads it all back", async () => {
+  const text = "When a new lead arrives, have the sales agent qualify the lead. Text them saying we got it, {{first_name}}. Email me a summary.";
+  const d = await post<S["DraftOut"]>("/api/workflows/draft", { text });
+  const definition = d.definition as unknown as { steps: Record<string, unknown>[] };
+  expect(definition.steps.slice(1)).toMatchObject([{ channel: "sms", template: "own_words", message: "We got it, {{first_name}}.", to: null }, { template: "team_update", to: "admin@northwind.test" }]);
+  expect(d.explanation.slice(0, 3)).toEqual(["When a new lead comes in, Sales is asked to qualify the lead.", "The customer is texted: “We got it, [first name].”", "Admin@northwind.test is emailed a summary of what came in and what the agents did."]);
+  const ready = await get<S["ReadyMessage"][]>("/api/workflows/messages");
+  expect(ready.filter((m) => m.for_team).map((m) => m.template)).toEqual(["team_update"]);
+});
+
+test("checks point at what would go wrong before it's saved", async () => {
+  const check = async (steps: Record<string, unknown>[], trigger: Record<string, unknown> = { event: "ticket.created" }) => {
+    const c = await post<S["CheckResult"]>("/api/workflows/check", { definition: { name: "X", trigger, steps } });
+    return [...c.errors, ...c.findings.filter((f) => f.level === "warning").map((f) => f.message)];
+  };
+  const email = { id: "tell", type: "notify", channel: "email" };
+  expect(await check([email])).toEqual(["step 'tell' has no message. Pick a ready-made one, or write your own."]);
+  expect(await check([{ ...email, template: "thankyou" }])).toEqual(["step 'tell' sends 'thankyou', which isn't a ready-made message. Pick one, or write your own."]);
+  expect(await check([{ ...email, message: "Hi", to: "dana" }])).toEqual(["step 'tell' goes to 'dana', which isn't an email address. Pick the customer or a role, or type an email address."]);
+  expect(await check([{ ...email, template: "team_update" }])).toEqual(["This sends the customer your team's summary, with what the agents did. Pick another message."]);
+  expect(await check([{ ...email, channel: "sms", message: "Hi", to: "role:owner" }])).toEqual(["People in the workspace have no phone number on file, so this text can't be sent. Email them instead."]);
+  expect(await check([{ ...email, message: "Hi" }], { event: "schedule.monthly" })).toEqual(["It doesn't say which days and times it runs, so it won't start by itself.", "A scheduled run has no customer, so this email has no one to go to. Say who it goes to."]);
+  expect(await check([{ id: "ok", type: "approval", description: "Go on" }])).toEqual(["Nothing happens after the yes: this approval is the last step on its path. Add what should happen next."]);
+  expect(await check([{ id: "is_vip", type: "condition", if: "blackboard.vip == true", then: "tell", else: "end" }, { ...email, message: "Hi" }])).toEqual(["No agent has done anything by this point, so this check has nothing to go on. Move it after one."]);
+  expect(await check([{ ...email, message: "Hi" }], { event: "lead.created", cadence: { kind: "daily", times: ["08:00"] } })).toEqual(["this starts on lead.created, so it can't also run at set times"]);
+});
+
+test("an archived workflow is put away, starts nothing, and comes back turned off", async () => {
+  const [w] = (await get<S["WorkflowOut"][]>("/api/workflows")).filter((x) => x.trigger_event === "ticket.created");
+  expect(await patch<Detail>(`/api/workflows/${w.id}`, { archived: true })).toMatchObject({ enabled: false, archived_at: expect.any(String) });
+  expect((await get<S["WorkflowOut"][]>("/api/workflows")).some((x) => x.id === w.id)).toBe(false);
+  expect((await get<S["WorkflowOut"][]>("/api/workflows", { archived: "true" })).map((x) => x.id)).toEqual([w.id]);
+  expect(await fire("ticket.created", { name: "Lee", body: "Hi" })).toBeUndefined();
+  const { definition } = await get<Detail>(`/api/workflows/${w.id}`);
+  await expect(patch(`/api/workflows/${w.id}`, { enabled: true })).rejects.toThrow("This workflow is archived. Bring it back first.");
+  await expect(post(`/api/workflows/${w.id}/versions`, { definition: { ...definition, name: "Y" } })).rejects.toThrow("This workflow is archived");
+  expect(await patch<Detail>(`/api/workflows/${w.id}`, { archived: false })).toMatchObject({ enabled: false, archived_at: null });
+  expect((await get<S["AuditPage"]>("/api/audit")).items.slice(0, 2).map((a) => a.what)).toEqual([`brought back the workflow ${w.name}`, `archived the workflow ${w.name}`]);
+});
+
+test("a scheduled workflow's task follows its days and times, unless a person changed them", async () => {
+  const tasks = async (id: string) => (await get<S["ScheduleOut"][]>("/api/schedules")).filter((x) => x.workflow_id === id);
+  const drafted = async (text: string) => (await post<S["DraftOut"]>("/api/workflows/draft", { text })).definition!;
+  const made = await post<Detail>("/api/workflows", { definition: await drafted("Every Tuesday at 4pm, email the owner a summary.") });
+  expect(await tasks(made.id)).toMatchObject([{ name: "Weekly schedule workflow", enabled: true, description: "Every Tuesday at 16:00", timezone: "America/New_York", next_runs: ["2027-01-19T21:00:00.000Z", "2027-01-26T21:00:00.000Z", "2027-02-02T21:00:00.000Z"] }]);
+
+  const again = (text: string, name: string) => drafted(text).then((d) => post(`/api/workflows/${made.id}/versions`, { definition: { ...d, name } }));
+  await again("Every weekday at 9am, email the owner a summary.", "Daily note");
+  expect(await tasks(made.id)).toMatchObject([{ name: "Daily note", description: "Weekdays at 09:00" }]);
+  const d = await get<S["DiffOut"]>(`/api/workflows/${made.id}/diff`);
+  expect(d.changes.map((c) => c.summary)).toEqual(expect.arrayContaining(["Starts on: schedule.weekly → schedule.daily", "Runs: Every Tuesday at 16:00 → Weekdays at 09:00"]));
+
+  const [task] = await tasks(made.id);
+  await patch(`/api/schedules/${task.id}`, { cadence: { kind: "daily", times: ["07:00"] } });
+  await again("Every day at 10am, email the owner a summary.", "Daily note");
+  expect(await tasks(made.id)).toMatchObject([{ description: "Every day at 07:00" }]);
+});
+
+test("a task whose workflow is off says so instead of running", async () => {
+  const [s] = (await get<S["ScheduleOut"][]>("/api/schedules")).filter((x) => x.workflow_id);
+  const again = () => get<S["ScheduleOut"]>(`/api/schedules/${s.id}`);
+  await patch(`/api/workflows/${s.workflow_id}`, { enabled: false });
+  await expect(post(`/api/schedules/${s.id}/run-now`)).rejects.toThrow("couldn't start it: workflow off");
+  await patch(`/api/schedules/${s.id}`, { cadence: { kind: "once", at: "2027-01-13T15:30:00Z" } });
+  await wait(12 * 60_000);
+  expect(await again()).toMatchObject({ last_outcome: "workflow_off", last_run_id: s.last_run_id });
+  await patch(`/api/workflows/${s.workflow_id}`, { enabled: true });
+  expect(await again()).toMatchObject({ last_outcome: null });
 });
 
 test("'Every Monday' gets a task that runs it", async () => {

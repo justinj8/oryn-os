@@ -5,6 +5,9 @@
  * what you do from there is played by small copies of the real rules: engine.ts keeps runs going, flow.ts plays a
  * workflow, scripts.ts decides what an agent does next, approvals.ts who may decide what. Each area lists the requests
  * it answers, and a request nobody answers fails: it must never look as if something was saved when it wasn't.
+ *
+ * To answer a new endpoint, add a line to the list of routes in its area's file (router.ts says how they're matched).
+ * __tests__/coverage.test.ts fails for as long as a screen asks for something that has no line.
  */
 import { agentRoutes } from "./agents";
 import { auditRoutes } from "./audit";
@@ -26,8 +29,8 @@ export { DemoError, onDemoEvent, type DemoEvent } from "./world";
 
 const routes: Route[] = [...peopleRoutes, ...auditRoutes, ...workspaceRoutes, ...runRoutes(settle), ...metricRoutes, ...practiceRoutes, ...agentRoutes, ...lessonRoutes, ...workflowRoutes, ...scheduleRoutes, ...channelRoutes];
 
-/** Whether some route answers this request, for the test that looks for screens the demo can't fill. */
-export const answers = (method: string, path: string) => match(routes, method, path) !== null;
+/** The route that answers this request, for the test that looks for screens the demo can't fill. */
+export const answeredBy = (method: string, path: string) => match(routes, method, path)?.route[1] ?? null;
 /** Requests from people who aren't signed in: a sign-in, an invite, a customer writing in. */
 const PUBLIC = /^\/api\/(auth\/(login|invites)|chat|webhooks)\b/;
 
