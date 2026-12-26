@@ -1,4 +1,5 @@
-from oryn.workflows.dsl import WorkflowDefinition, validate_definition
+from oryn.scheduling.cadence import Cadence, describe
+from oryn.workflows.dsl import Trigger, WorkflowDefinition, validate_definition
 
 SPEC_EXAMPLE = {
     "name": "Inbound lead to booked meeting",
@@ -132,7 +133,7 @@ def test_goto_forward_to_a_fallback_is_fine() -> None:
     d = _with(
         [
             {"id": "a", **AGENT, "on_failure": {"then": "goto", "goto": "fallback"}, "next": "end"},
-            {"id": "fallback", "type": "notify", "channel": "email", "template": "x"},
+            {"id": "fallback", "type": "notify", "channel": "email", "template": "follow_up"},
         ]
     )
     assert validate_definition(d) == []
@@ -188,3 +189,61 @@ def test_step_models_must_be_known() -> None:
     ]
     dumped = _with([{"id": "a", **AGENT}]).model_dump(mode="json", by_alias=True)
     assert "model" not in dumped["steps"][0]
+
+
+# ---------------------------------------------------------------- timetables, recipients and messages
+
+
+def _notify(**step) -> list[str]:
+    return validate_definition(_with([{"id": "n", "type": "notify", "channel": "email", **step}]))
+
+
+def test_a_timetable_is_kept_and_old_definitions_still_mean_what_they_did() -> None:
+    d = _with([{"id": "w", "type": "wait", "seconds": 5}])
+    assert d.model_dump(mode="json")["trigger"] == {"event": "e", "filter": {}} and d.trigger.runs_on is None
+    old = Trigger.model_validate({"event": "schedule.weekly", "filter": {}})
+    assert describe(old.runs_on) == "Every Monday at 09:00"
+    assert old.model_dump(mode="json") == {"event": "schedule.weekly", "filter": {}}
+    new = Trigger(event="schedule.weekly", cadence=Cadence(kind="weekly", weekdays=[1], times=["16:00"]))
+    dumped = new.model_dump(mode="json")
+    assert dumped["cadence"] == {"kind": "weekly", "weekdays": [1], "times": ["16:00"]}
+    assert Trigger.model_validate(dumped) == new and describe(new.runs_on) == "Every Tuesday at 16:00"
+
+
+def test_an_event_workflow_cannot_also_have_a_timetable() -> None:
+    d = WorkflowDefinition(
+        name="x",
+        trigger=Trigger(event="lead.created", cadence=Cadence(kind="daily", times=["08:00"])),
+        steps=[{"id": "w", "type": "wait", "seconds": 5}],
+    )
+    assert any("can't also run at set times" in e for e in validate_definition(d))
+
+
+def test_an_unknown_ready_made_message_is_an_error() -> None:
+    assert _notify(template="the_owner_a_summary") == [
+        "step 'n' sends 'the_owner_a_summary', which isn't a ready-made message. Pick one, or write your own."
+    ]
+    assert _notify(template="nurture") == [] and _notify(message="We'll call you today.") == []
+    assert "no message" in _notify()[0]
+    # Older workflows could hold the text itself where the template's name goes.
+    assert _notify(template="Hi {{first_name}}, your tech is on the way") == []
+
+
+def test_recipients_are_the_customer_a_role_or_an_address() -> None:
+    for to in (None, "customer", "role:owner", "role:operator", "sam@example.com", "{{trigger.email}}"):
+        assert _notify(template="nurture", to=to) == [], to
+    assert "isn't an email address" in _notify(template="nurture", to="the owner")[0]
+    assert "isn't an email address" in _notify(template="nurture", to="role:boss")[0]
+    assert "isn't a phone number" in _notify(template="nurture", to="sam@example.com", channel="sms")[0]
+
+
+def test_a_notify_step_without_the_new_fields_dumps_as_before() -> None:
+    d = _with([{"id": "n", "type": "notify", "channel": "sms", "template": "follow_up"}])
+    assert d.model_dump(mode="json")["steps"][0] == {
+        "id": "n",
+        "next": None,
+        "type": "notify",
+        "channel": "sms",
+        "template": "follow_up",
+        "to": None,
+    }

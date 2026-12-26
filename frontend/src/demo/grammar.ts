@@ -90,7 +90,7 @@ type Entry = { step: FlowStep; branches?: [FlowStep | null, FlowStep | null] };
 export function draft(text: string, agents: { key: string; name: string }[]): S["DraftOut"] {
   const clauses: S["ClauseMatch"][] = [];
   const warnings: string[] = [];
-  const out = (more: Partial<S["DraftOut"]>): S["DraftOut"] => ({ definition: null, warnings, errors: [], clauses, findings: [], ...more });
+  const out = (more: Partial<S["DraftOut"]>): S["DraftOut"] => ({ definition: null, warnings, errors: [], clauses, findings: [], left_out: [], explanation: [], ...more });
   if (!text.trim()) return out({ errors: ["Describe the workflow in a sentence or two — start with 'When …'."] });
 
   const ids = new Set<string>();

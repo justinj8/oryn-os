@@ -76,6 +76,7 @@ async def run_approval_loop(
     agent_id: uuid.UUID | None = None,
     kind: RequestKind = RequestKind.action,
     options: list[str] | None = None,
+    agent_note: str | None = None,
 ) -> ApprovalResult:
     base = dict(tenant_id=ctx.tenant_id, run_id=ctx.run_id, time_offset_seconds=ctx.time_offset_seconds)
 
@@ -102,6 +103,7 @@ async def run_approval_loop(
             agent_id=agent_id,
             kind=kind,
             options=options or [],
+            agent_note=agent_note,
         ),
         start_to_close_timeout=QUICK_START_TO_CLOSE,
         retry_policy=QUICK_RETRY,

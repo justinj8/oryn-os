@@ -28,10 +28,6 @@ from oryn.workflows.dsl import AgentStep, ApprovalStep, FailurePolicy, Trigger, 
 
 MAX_SCAN = 2000
 LATE_AFTER = timedelta(minutes=5)  # a fire this late counts as missed (downtime), see catch_up
-DEFAULT_CADENCE = {
-    "schedule.weekly": Cadence(kind="weekly", weekdays=[0], times=["09:00"]),
-    "schedule.daily": Cadence(kind="daily", times=["08:00"]),
-}
 
 
 class ScheduleSpec(BaseModel):
@@ -194,7 +190,7 @@ async def prepare_run(
     started_by: uuid.UUID | None = None,
 ) -> PreparedRun:
     """Create the run row (and its event) for one occurrence, idempotently. Returns what to start, or
-    why nothing should start (skipped, overlapping, missed, finished)."""
+    why nothing should start (its workflow is off, skipped, overlapping, missed, finished)."""
 
     def outcome(o: str) -> PreparedRun:
         if not manual:
@@ -214,6 +210,11 @@ async def prepare_run(
     existing = (await s.execute(select(Run).where(Run.temporal_workflow_id == temporal_id))).scalar_one_or_none()
     if existing is not None:  # a retried activity: start the same run again (the id makes it a no-op if live)
         return await _prepared(s, sched, existing, occurrence)
+    if sched.target == "workflow" and sched.workflow_id:
+        wf = await s.get(Workflow, sched.workflow_id)
+        if wf is not None and (not wf.enabled or wf.archived_at is not None):
+            # The timer keeps going, so turning the workflow back on picks up at the next occurrence.
+            return outcome("workflow_off")
     if not manual and sched.overlap == "skip" and sched.last_run_id:
         last = await s.get(Run, sched.last_run_id)
         if last is not None and last.status in (RunStatus.running, RunStatus.waiting_approval):
@@ -343,9 +344,40 @@ async def resync_all(client: Client) -> int:
     return len(rows)
 
 
+async def _runs_on(s: AsyncSession, version_id: uuid.UUID | None) -> Cadence | None:
+    version = await s.get(WorkflowVersion, version_id) if version_id else None
+    return WorkflowDefinition.model_validate(version.definition).trigger.runs_on if version else None
+
+
+async def follow_workflow(
+    s: AsyncSession, tenant_id: uuid.UUID, wf: Workflow, previous_id: uuid.UUID | None, was_called: str
+) -> list[Schedule]:
+    """After a new version: move the task the builder made to the timetable the workflow now says.
+    Returns what to ``sync``. A task a person made, or whose timetable a person changed, is theirs."""
+    before, now = await _runs_on(s, previous_id), await _runs_on(s, wf.current_version_id)
+    made = select(Schedule).where(Schedule.workflow_id == wf.id, Schedule.created_by.is_(None)).with_for_update()
+    changed: list[Schedule] = []
+    for sched in (await s.execute(made)).scalars():
+        if sched.name == was_called:
+            sched.name = wf.name
+        if before == now or (before is not None and cadence_of(sched) != before):
+            continue
+        if now is None:  # it starts on an event now
+            sched.enabled = False
+        else:
+            sched.cadence = now.model_dump(mode="json", exclude_none=True)
+            sched.skip_occurrences = []  # skipped instants belong to the old cadence
+            sched.enabled = sched.enabled or before is None
+        sched.generation += 1
+        changed.append(sched)
+    await s.flush()
+    created = await ensure_default_schedule(s, tenant_id, wf)
+    return [*changed, *([created] if created else [])]
+
+
 async def ensure_default_schedule(s: AsyncSession, tenant_id: uuid.UUID, wf: Workflow) -> Schedule | None:
     """A workflow that says 'Every Monday …' gets a task that actually runs it, unless it has one."""
-    cadence = DEFAULT_CADENCE.get(wf.trigger_event)
+    cadence = await _runs_on(s, wf.current_version_id)
     if cadence is None:
         return None
     has = (await s.execute(select(Schedule.id).where(Schedule.workflow_id == wf.id).limit(1))).first()

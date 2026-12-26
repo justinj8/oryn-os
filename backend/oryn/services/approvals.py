@@ -195,11 +195,12 @@ async def decide(
                 ),
             )
         except RPCError as e:
-            # The decision is already recorded; a run that has since finished or been cancelled
-            # simply has nobody waiting for it any more.
-            if e.status != RPCStatusCode.NOT_FOUND:
-                raise
-            log.info("approval.signal_skipped", approval_id=str(approval_id), reason="workflow not running")
+            # The decision is already recorded, so this is not a failed decision. A run that has since finished
+            # or been cancelled has nobody waiting for it; if it just can't be reached now, the recovery loop
+            # sends the decision again.
+            gone = e.status == RPCStatusCode.NOT_FOUND
+            reason = "workflow not running" if gone else f"will be sent again: {e}"
+            log.info("approval.signal_skipped", approval_id=str(approval_id), reason=reason)
     await get_event_bus().publish(
         LiveEvent(
             type="approval.decided",

@@ -7,7 +7,17 @@ from sqlalchemy import select
 
 from oryn.core.db import owner_session
 from oryn.core.tenancy import Role
-from oryn.models import DEFAULT_TIMEZONE, Approval, ApprovalStatus, AuditLog, Run, RunStatus, SbCalendarEvent, Schedule
+from oryn.models import (
+    DEFAULT_TIMEZONE,
+    Approval,
+    ApprovalStatus,
+    AuditLog,
+    Run,
+    RunStatus,
+    SbCalendarEvent,
+    Schedule,
+    Tenant,
+)
 from tests.factories import auth_headers, make_member, make_tenant
 from tests.workflow_factory import make_workflow
 
@@ -130,6 +140,100 @@ async def test_every_monday_workflows_get_a_schedule(api, tenant) -> None:
     again = {**weekly, "steps": [{**weekly["steps"][0], "goal": "Send KPIs to the owner"}]}
     await api.post(f"/api/workflows/{wid}/versions", headers=h, json={"definition": again})
     assert len((await api.get("/api/schedules", headers=h)).json()) == 1  # not duplicated
+
+
+async def test_a_workflow_runs_on_the_days_and_times_it_says_in_the_workspace_zone(api, tenant) -> None:
+    async with owner_session() as s:
+        (await s.get(Tenant, tenant.id)).settings = {"timezone": "America/Chicago"}
+    cadence = {"kind": "weekly", "weekdays": [1], "times": ["16:00"]}
+    d = {
+        "name": "Tuesday report",
+        "trigger": {"event": "schedule.weekly", "cadence": cadence},
+        "steps": [{"id": "r", "type": "agent", "role": "reporting", "goal": "Send KPIs"}],
+    }
+    h = await _h(tenant)
+    assert (await api.post("/api/workflows", headers=h, json={"definition": d})).status_code == 201
+    (sched,) = (await api.get("/api/schedules", headers=h)).json()
+    assert (sched["description"], sched["timezone"]) == ("Every Tuesday at 16:00", "America/Chicago")
+
+
+REPORT = [{"id": "r", "type": "agent", "role": "reporting", "goal": "Send KPIs"}]
+
+
+def _every(*weekdays: int, at: str = "09:00", name: str = "Report") -> dict:
+    cadence = {"kind": "weekly", "weekdays": list(weekdays), "times": [at]}
+    return {"definition": {"name": name, "trigger": {"event": "schedule.weekly", "cadence": cadence}, "steps": REPORT}}
+
+
+async def test_the_schedule_a_workflow_made_follows_its_timetable(api, tenant, temporal_env) -> None:
+    h = await _h(tenant)
+    wid = (await api.post("/api/workflows", headers=h, json=_every(0))).json()["id"]
+    versions = f"/api/workflows/{wid}/versions"
+
+    async def only() -> dict:
+        (sched,) = (await api.get("/api/schedules", headers=h)).json()
+        return sched
+
+    first = await only()
+    assert (await api.post(versions, headers=h, json=_every(1, 3, at="16:00", name="KPIs"))).status_code == 201
+    moved = await only()
+    assert moved["id"] == first["id"] and moved["name"] == "KPIs"
+    assert moved["description"] == "Tuesdays and Thursdays at 16:00"
+    async with owner_session() as s:
+        assert (await s.get(Schedule, uuid.UUID(first["id"]))).generation == 2  # the old timer can't fire
+
+    # Rolling back moves it back too.
+    assert (await api.post(f"/api/workflows/{wid}/rollback", headers=h, json={"version": 1})).status_code == 201
+    assert (await only())["description"] == "Every Monday at 09:00"
+
+    # A workflow that now starts on an event has no timetable, and gets it back if it's scheduled again.
+    event = {"definition": {"name": "Report", "trigger": {"event": "lead.created"}, "steps": REPORT}}
+    await api.post(versions, headers=h, json=event)
+    assert (await only())["enabled"] is False
+    await api.post(versions, headers=h, json=_every(4))
+    back = await only()
+    assert (back["enabled"], back["description"]) == (True, "Every Friday at 09:00")
+
+
+async def test_a_schedule_a_person_changed_is_left_alone(api, tenant, temporal_env) -> None:
+    h = await _h(tenant)
+    wid = (await api.post("/api/workflows", headers=h, json=_every(0))).json()["id"]
+    (sched,) = (await api.get("/api/schedules", headers=h)).json()
+    url = f"/api/schedules/{sched['id']}"
+    await api.patch(url, headers=h, json={"cadence": DAILY_9})
+    await api.post(f"/api/workflows/{wid}/versions", headers=h, json=_every(2))
+    assert (await api.get(url, headers=h)).json()["description"] == "Every day at 09:00"
+
+
+async def test_a_paused_schedule_stays_paused_when_its_timetable_changes(api, tenant, temporal_env) -> None:
+    h = await _h(tenant)
+    wid = (await api.post("/api/workflows", headers=h, json=_every(0))).json()["id"]
+    (sched,) = (await api.get("/api/schedules", headers=h)).json()
+    url = f"/api/schedules/{sched['id']}"
+    await api.patch(url, headers=h, json={"enabled": False})
+    await api.post(f"/api/workflows/{wid}/versions", headers=h, json=_every(2))
+    got = (await api.get(url, headers=h)).json()
+    assert (got["enabled"], got["description"]) == (False, "Every Wednesday at 09:00")
+
+
+async def test_turning_the_workflow_back_on_clears_why_it_did_not_run(api, tenant, temporal_env) -> None:
+    h = await _h(tenant)
+    wid = (await api.post("/api/workflows", headers=h, json=_every(0))).json()["id"]
+    (sched,) = (await api.get("/api/schedules", headers=h)).json()
+    await api.patch(f"/api/workflows/{wid}", headers=h, json={"enabled": False})
+    r = await api.post(f"/api/schedules/{sched['id']}/run-now", headers=h)
+    assert r.status_code == 409 and "workflow off" in r.text
+    async with owner_session() as s:
+        (await s.get(Schedule, uuid.UUID(sched["id"]))).last_outcome = "workflow_off"
+    await api.patch(f"/api/workflows/{wid}", headers=h, json={"enabled": True})
+    assert (await api.get(f"/api/schedules/{sched['id']}", headers=h)).json()["last_outcome"] is None
+
+
+async def test_a_timetable_that_never_runs_cannot_be_saved(api, tenant) -> None:
+    d = _every(0)
+    d["definition"]["trigger"]["cadence"] = {"kind": "cron", "cron": "0 0 30 2 *"}
+    r = await api.post("/api/workflows", headers=await _h(tenant), json=d)
+    assert r.status_code == 422 and "never runs" in r.text
 
 
 # ---------------------------------------------------------------- calendar

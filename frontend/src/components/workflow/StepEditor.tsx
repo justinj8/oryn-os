@@ -4,6 +4,8 @@ import { useAgents } from "@/components/agents/form";
 import { ModelSelect } from "@/components/models/ModelSelect";
 import { Button } from "@/components/ui";
 import { deleteStep, END, insertAfter, nextOf, renameStep, STEP_ID, updateStep, type Step, type StepType } from "./edit";
+import { Field } from "./Field";
+import { MessageFields } from "./MessageFields";
 import type { Definition } from "./WorkflowGraph";
 
 const TYPE_LABEL: Record<StepType, string> = {
@@ -15,7 +17,7 @@ const TYPE_LABEL: Record<StepType, string> = {
   parallel: "Agents in parallel",
 };
 const ROLES = [
-  ["operator", "an operator"],
+  ["operator", "a manager"],
   ["admin", "an admin"],
   ["owner", "the owner"],
 ] as const;
@@ -26,16 +28,6 @@ const UNITS = [
 ] as const;
 
 type Failure = { then?: "stop" | "ask" | "skip" | "goto"; retries?: number; goto?: string | null; ask_role?: string };
-
-function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
-  return (
-    <label className="block text-sm">
-      <span className="font-medium">{label}</span>
-      {hint && <span className="ml-2 text-ink-3">{hint}</span>}
-      <span className="mt-1 block">{children}</span>
-    </label>
-  );
-}
 
 /** Where to go: another step, the end, or (for plain steps) simply the next one in order. */
 function Target({ label, value, onChange, steps, self, allowDefault }: { label: string; value: string | null | undefined; onChange: (v: string | null) => void; steps: Step[]; self: string; allowDefault?: string }) {
@@ -203,7 +195,8 @@ export function StepEditor({ definition, stepId, onChange, onSelect, onClose }: 
             <select className="field w-full" value={String(step.min_role ?? "operator")} onChange={(e) => set({ min_role: e.target.value })}>
               {ROLES.map(([v, l]) => (
                 <option key={v} value={v}>
-                  {l} or above
+                  {l}
+                  {v === "owner" ? "" : " or above"}
                 </option>
               ))}
             </select>
@@ -228,22 +221,7 @@ export function StepEditor({ definition, stepId, onChange, onSelect, onClose }: 
         </div>
       )}
 
-      {type === "notify" && (
-        <>
-          <Field label="Send">
-            <select className="field w-full" value={String(step.channel ?? "email")} onChange={(e) => set({ channel: e.target.value })}>
-              <option value="email">An email</option>
-              <option value="sms">A text</option>
-            </select>
-          </Field>
-          <Field label="Template">
-            <input className="field w-full" value={String(step.template ?? "")} onChange={(e) => set({ template: e.target.value })} />
-          </Field>
-          <Field label="To" hint="Leave empty to reply to whoever the event is about">
-            <input className="field w-full" value={String(step.to ?? "")} onChange={(e) => set({ to: e.target.value || null })} />
-          </Field>
-        </>
-      )}
+      {type === "notify" && <MessageFields step={step} set={set} />}
 
       {type === "parallel" && (
         <fieldset className="space-y-3">

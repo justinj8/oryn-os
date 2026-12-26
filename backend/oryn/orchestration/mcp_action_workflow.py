@@ -8,12 +8,14 @@ from typing import Any
 
 from pydantic import BaseModel
 from temporalio import workflow
+from temporalio.exceptions import ActivityError
 
 with workflow.unsafe.imports_passed_through():
     from oryn.core.tenancy import Role
     from oryn.models import RunStatus
     from oryn.orchestration.activities import OrynActivities
     from oryn.orchestration.approval_loop import ApprovalLoopCtx, run_approval_loop
+    from oryn.orchestration.failures import action_error
     from oryn.orchestration.models import ApprovalDecisionSignal, ExecuteActionInput, FinalizeInput
     from oryn.orchestration.retry import ACTION_RETRY, ACTION_START_TO_CLOSE, QUICK_RETRY, QUICK_START_TO_CLOSE
     from oryn.policies.escalation import EscalationPolicy
@@ -46,6 +48,11 @@ class McpActionWorkflow:
     def cancel(self) -> None:
         self.cancelled = True
 
+    @workflow.query
+    def pending_approval_ids(self) -> list[str]:
+        """The requests it is waiting on. The recovery loop asks, to find decisions that never arrived."""
+        return [str(self.pending)] if self.pending else []
+
     def _add_pending(self, approval_id) -> None:
         self.pending = approval_id
 
@@ -76,23 +83,33 @@ class McpActionWorkflow:
             min_role=inp.min_role,
         )
         base = {"tenant_id": inp.tenant_id, "run_id": inp.run_id}
+        error: str | None = None
         if r.approved:
-            result = await workflow.execute_activity_method(
-                OrynActivities.execute_action,
-                ExecuteActionInput(
-                    **base, agent_id=None, tool=inp.tool, args=inp.args, idempotency_key=inp.idempotency_key
-                ),
-                start_to_close_timeout=ACTION_START_TO_CLOSE,
-                retry_policy=ACTION_RETRY,
-            )
-            out, status, summary = {"status": "executed", "result": result}, RunStatus.completed, f"{inp.tool} executed"
+            applied = (r.response or {}).get("edited_args") or inp.args
+            try:
+                result = await workflow.execute_activity_method(
+                    OrynActivities.execute_action,
+                    ExecuteActionInput(
+                        **base, agent_id=None, tool=inp.tool, args=applied, idempotency_key=inp.idempotency_key
+                    ),
+                    start_to_close_timeout=ACTION_START_TO_CLOSE,
+                    retry_policy=ACTION_RETRY,
+                )
+                out, status = {"status": "executed", "result": result}, RunStatus.completed
+                summary = f"{inp.tool} executed" + (" as edited by the approver" if applied != inp.args else "")
+            except ActivityError as e:
+                if not workflow.patched("mcp-action-failure-finishes-run"):
+                    raise
+                error = action_error(e)["error"]
+                out, status = {"status": "failed", "error": error}, RunStatus.failed
+                summary = f"{inp.tool} was approved but didn't go through: {error}"
         else:
             out = {"status": "cancelled" if r.cancelled else "rejected", "comment": r.comment}
-            status = RunStatus.cancelled if r.cancelled else RunStatus.completed
+            status = RunStatus.cancelled
             summary = f"{inp.tool} not approved" + (f": {r.comment}" if r.comment else "")
         await workflow.execute_activity_method(
             OrynActivities.finalize_run,
-            FinalizeInput(**base, status=status, summary=summary),
+            FinalizeInput(**base, status=status, summary=summary, error=error),
             start_to_close_timeout=QUICK_START_TO_CLOSE,
             retry_policy=QUICK_RETRY,
         )

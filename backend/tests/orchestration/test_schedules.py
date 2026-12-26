@@ -7,8 +7,8 @@ from sqlalchemy import func, select
 
 from oryn.core.db import owner_session, tenant_session
 from oryn.core.tenancy import Role
-from oryn.models import Run, RunStatus, Schedule
-from oryn.services.schedules import prepare_run, sync
+from oryn.models import Run, RunStatus, Schedule, Workflow
+from oryn.services.schedules import plan, prepare_run, sync
 from tests.orchestration.wf_helpers import worker
 from tests.workflow_factory import make_workflow
 
@@ -123,6 +123,35 @@ async def test_a_workflow_target_records_its_event(tenant) -> None:
     out, _, _ = await _prepare(tenant, sched, datetime(2026, 12, 1, 9, tzinfo=UTC))
     assert out.run_input.trigger["source"] == "cron" and out.run_input.trigger["scheduled_for"].startswith("2026-12-01")
     assert out.run_input.trigger_event_id is not None and out.run_input.workflow_version_id is not None
+
+
+async def test_a_workflow_that_is_off_or_archived_does_not_run_on_its_schedule(tenant) -> None:
+    at = datetime(2026, 12, 1, 9, tzinfo=UTC)
+    wid = await make_workflow(tenant, LEAD_FLOW)
+    sched = await make_schedule(tenant, target="workflow", workflow_id=wid, agent_role=None, goal=None)
+    first, _, _ = await _prepare(tenant, sched, at)
+
+    async def switch(**fields) -> None:
+        async with owner_session() as s:
+            wf = await s.get(Workflow, wid)
+            for k, v in fields.items():
+                setattr(wf, k, v)
+
+    await switch(enabled=False)
+    out, count, last = await _prepare(tenant, sched, at + timedelta(hours=1))
+    assert (out.outcome, out.run_input, count, last) == ("workflow_off", None, 1, "workflow_off")
+    assert (await _prepare(tenant, sched, at, manual=True))[0].outcome == "workflow_off"
+    again, _, _ = await _prepare(tenant, sched, at)  # a retried fire: that run had already started
+    assert again.workflow_id == first.workflow_id
+    await switch(enabled=True, archived_at=at)
+    assert (await _prepare(tenant, sched, at + timedelta(hours=2)))[0].outcome == "workflow_off"
+
+
+async def test_turning_a_workflow_back_on_waits_for_the_next_occurrence(tenant) -> None:
+    fired = datetime(2026, 12, 1, 9, tzinfo=UTC)
+    sched = await make_schedule(tenant, last_fired_at=fired, starts_at=fired - timedelta(days=1))
+    status, occurrence, _ = plan(sched, 1, fired + timedelta(days=3, minutes=20))  # three days off
+    assert (status, occurrence) == ("active", fired + timedelta(days=3, hours=1))
 
 
 async def test_runs_left_are_counted_from_now_not_from_the_range_shown(tenant) -> None:

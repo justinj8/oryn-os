@@ -135,7 +135,7 @@ function eventRuns(event: string) {
 
 function check({ body }: Req): S["CheckResult"] {
   const { definition, errors } = read(body.definition);
-  return { errors, findings: errors.length ? [] : findings(definition, body.workflow_id) };
+  return { errors, explanation: [], findings: errors.length ? [] : findings(definition, body.workflow_id) };
 }
 
 function compose({ body }: Req): S["DraftOut"] {
