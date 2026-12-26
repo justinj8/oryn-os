@@ -263,7 +263,10 @@ for (const r of runs) {
   }
   for (const s of r.spans.filter((x) => x.kind === "llm_call")) {
     for (const c of s.output?.tool_calls ?? []) {
-      if (c.name === "control.remember") memories.push({ id: idFor(`memory ${s.id}`), scope: c.arguments.scope, subject_key: c.arguments.subject_key, content: c.arguments.fact, source_run_id: r.detail.id, created_at: s.ended_at });
+      if (c.name === "control.remember") {
+        c.arguments = { fact: c.arguments.fact }; // whose record it goes on is up to the run
+        memories.push({ id: idFor(`memory ${s.id}`), scope: "contact", subject_key: `contact:${r.trigger.email}`, content: c.arguments.fact, source_run_id: r.detail.id, created_at: s.ended_at });
+      }
       if (r.detail.kind !== "conversation" || !c.arguments.reply) continue;
       const talk = { channel: "chat", from_addr: null, conversation_id: idFor(`chat ${r.detail.id}`) };
       message(idFor(`question ${s.id}`), r.spans[0].started_at, { ...talk, direction: "in", body: r.spans[0].input.inbound });
@@ -302,7 +305,7 @@ Object.assign(get, {
   "/api/sandbox/messages": newest(messages),
   "/api/sandbox/invoices": invoices,
   "/api/sandbox/tickets": [],
-  "/api/memories": newest(memories),
+  "/api/memories": newest(memories).slice(0, 80), // the Agents page lists 100, and visitors add some
   "/api/audit": newest(audit),
 });
 
