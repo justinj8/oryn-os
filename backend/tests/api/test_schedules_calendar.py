@@ -115,6 +115,41 @@ async def test_edit_skip_pause_run_now_and_delete(api, tenant, temporal_env) -> 
     )
 
 
+async def test_operators_can_pause_and_resume(api, tenant, temporal_env) -> None:
+    from oryn.services.schedules import scheduler_id
+
+    sid = (await api.post("/api/schedules", headers=await _h(tenant), json=TASK)).json()["id"]
+    timer = temporal_env.client.get_workflow_handle(scheduler_id(tenant.id, uuid.UUID(sid)))
+    op, viewer = await _h(tenant, Role.operator), await _h(tenant, Role.viewer)
+
+    assert (await api.post(f"/api/schedules/{sid}/pause", headers=viewer)).status_code == 403
+    paused = await api.post(f"/api/schedules/{sid}/pause", headers=op)
+    assert paused.status_code == 200, paused.text
+    assert paused.json()["enabled"] is False and paused.json()["next_runs"] == []
+    assert (await timer.describe()).status.name != "RUNNING"
+    # Pressing it twice changes nothing more.
+    assert (await api.post(f"/api/schedules/{sid}/pause", headers=op)).json()["enabled"] is False
+
+    resumed = (await api.post(f"/api/schedules/{sid}/resume", headers=op)).json()
+    assert resumed["enabled"] is True and len(resumed["next_runs"]) == 3
+    assert (await timer.describe()).status.name == "RUNNING"
+    async with owner_session() as s:
+        actions = (await s.execute(select(AuditLog.action).order_by(AuditLog.created_at))).scalars().all()
+        assert actions == ["schedule.created", "schedule.paused", "schedule.resumed"]
+        assert (await s.get(Schedule, uuid.UUID(sid))).generation == 3
+
+
+async def test_a_schedule_with_no_runs_left_says_why_it_cannot_resume(api, tenant, temporal_env) -> None:
+    h = await _h(tenant)
+    sid = (await api.post("/api/schedules", headers=h, json=TASK)).json()["id"]
+    await api.post(f"/api/schedules/{sid}/pause", headers=h)
+    async with owner_session() as s:
+        (await s.get(Schedule, uuid.UUID(sid))).ends_at = datetime.now(UTC) - timedelta(days=1)
+    r = await api.post(f"/api/schedules/{sid}/resume", headers=h)
+    assert r.status_code == 422 and r.json()["detail"]["errors"]
+    assert (await api.get(f"/api/schedules/{sid}", headers=h)).json()["enabled"] is False
+
+
 async def test_every_monday_workflows_get_a_schedule(api, tenant) -> None:
     h = await _h(tenant)
     weekly = {

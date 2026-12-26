@@ -292,6 +292,42 @@ async def update_schedule(
     return out
 
 
+async def _set_enabled(ctx: TenantContext, client: Client, schedule_id: uuid.UUID, enabled: bool) -> ScheduleOut:
+    async with tenant_session(ctx.tenant_id) as s:
+        sched = await _get(s, schedule_id)
+        if sched.enabled is enabled:
+            return await _out(s, sched)
+        sched.enabled = enabled
+        sched.generation += 1
+        if enabled and svc.plan(sched, sched.generation, datetime.now(UTC))[0] == "finished":
+            raise _unprocessable(["this schedule has no runs left; change when it runs before resuming it"])
+        await record_audit(s, ctx, f"schedule.{'resumed' if enabled else 'paused'}", "schedule", sched.id)
+        await s.flush()
+        out = await _out(s, sched)
+    await svc.sync(client, sched)
+    return out
+
+
+@router.post("/{schedule_id}/pause", response_model=ScheduleOut)
+async def pause_schedule(
+    schedule_id: uuid.UUID,
+    ctx: TenantContext = Depends(require_role(Role.operator)),
+    client: Client = Depends(temporal_client),
+) -> ScheduleOut:
+    """Stop starting runs until it is resumed. Runs already going carry on."""
+    return await _set_enabled(ctx, client, schedule_id, False)
+
+
+@router.post("/{schedule_id}/resume", response_model=ScheduleOut)
+async def resume_schedule(
+    schedule_id: uuid.UUID,
+    ctx: TenantContext = Depends(require_role(Role.operator)),
+    client: Client = Depends(temporal_client),
+) -> ScheduleOut:
+    """Start again from the next time it is due. Runs missed while it was paused are not made up."""
+    return await _set_enabled(ctx, client, schedule_id, True)
+
+
 @router.delete("/{schedule_id}", status_code=204)
 async def delete_schedule(
     schedule_id: uuid.UUID,
