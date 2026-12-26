@@ -16,21 +16,22 @@ from oryn.builder.preview import PreviewResult, Sample, preview_paths
 from oryn.core.audit import record_audit
 from oryn.core.db import tenant_session
 from oryn.core.tenancy import Role
-from oryn.models import Agent, Event, Run, Schedule, Workflow, WorkflowVersion
+from oryn.models import Agent, Event, Run, Schedule, User, Workflow, WorkflowVersion
 from oryn.orchestration.client import LazyClient, lazy_temporal_client
-from oryn.services.schedules import ensure_default_schedule, follow_workflow, sync
+from oryn.services.schedules import ensure_default_schedule, follow_workflow, sync, tenant_timezone
 from oryn.workflows.dsl import WorkflowDefinition
 
 router = APIRouter(prefix="/api/workflows", tags=["workflows"])
 
 
 class DraftIn(BaseModel):
-    text: str
+    text: str = Field(max_length=4000)
     workflow_id: uuid.UUID | None = None  # when drafting a new version of an existing workflow
 
 
 class DraftOut(DraftResult):
     findings: list[Finding] = []
+    explanation: list[str] = []  # the draft read back in plain sentences
 
 
 class CheckIn(BaseModel):
@@ -173,12 +174,15 @@ async def draft(body: DraftIn, ctx: TenantContext = Depends(require_role(Role.ad
     async with tenant_session(ctx.tenant_id) as s:
         rows = await s.execute(select(Agent.key, Agent.name, Agent.description).order_by(Agent.name))
         agents = [(k, n, d) for k, n, d in rows]
-    result = await draft_workflow(body.text, agents=agents)
+        me = (await s.execute(select(User.email).where(User.id == ctx.user_id))).scalar_one_or_none()
+    result = await draft_workflow(body.text, agents=agents, me=me)
     out = DraftOut(**result.model_dump())
     out.definition = result.definition
     if result.definition is not None and not result.errors:
         async with tenant_session(ctx.tenant_id) as s:
-            out.findings = (await check_definition(s, result.definition, body.workflow_id)).findings
+            tz = await tenant_timezone(s, ctx.tenant_id)
+            checked = await check_definition(s, result.definition, body.workflow_id, tz)
+        out.findings, out.explanation = checked.findings, checked.explanation
     return out
 
 
@@ -190,7 +194,7 @@ async def check(body: CheckIn, ctx: TenantContext = Depends(require_role(Role.vi
     except ValidationError as e:
         return CheckResult(errors=_messages(e))
     async with tenant_session(ctx.tenant_id) as s:
-        return await check_definition(s, d, body.workflow_id)
+        return await check_definition(s, d, body.workflow_id, await tenant_timezone(s, ctx.tenant_id))
 
 
 @router.post("/preview", response_model=PreviewResult)

@@ -2,7 +2,7 @@
 
 import uuid
 
-from oryn.builder.check import static_findings
+from oryn.builder.check import check_against, static_findings
 from oryn.builder.diff import diff_definitions
 from oryn.builder.preview import Sample, preview_paths, walk
 from oryn.workflows.dsl import WorkflowDefinition
@@ -71,6 +71,65 @@ def test_viewer_cannot_decide_an_approval_step() -> None:
     assert any("Viewers can't decide" in m for m in messages(defn))
 
 
+def test_an_approval_that_leads_nowhere() -> None:
+    gate = {"id": "g", "type": "approval", "description": "OK?", "min_role": "owner"}
+    assert any(
+        "Nothing happens after the yes" in m for m in messages(flow({"id": "a", "role": "sales", **AGENT}, gate))
+    )
+    assert messages(flow(gate, {"id": "a", "role": "sales", **AGENT})) == []
+
+
+def test_messages_that_would_not_arrive_or_would_read_wrong() -> None:
+    def said(event: str = "lead.created", **notify) -> list[str]:
+        return messages(flow({"id": "n", "type": "notify", "channel": "email", **notify}, event=event))
+
+    assert any("no phone number" in m for m in said(channel="sms", to="role:owner", message="Hi"))
+    assert any("written to a customer" in m for m in said(to="role:owner", template="nurture"))
+    assert any("your team's summary" in m for m in said(template="team_update"))
+    assert any("no customer" in m for m in said("schedule.weekly", to="customer", message="Hi"))
+    assert said(to="role:owner", template="team_update") == said(message="Hi", to="customer") == []
+
+
+def test_a_schedule_with_no_days_or_times() -> None:
+    defn = flow({"id": "a", "role": "sales", **AGENT}, event="schedule.custom")
+    assert any("which days and times" in m for m in messages(defn))
+
+
+def test_a_check_on_facts_before_any_agent_has_run() -> None:
+    check = {"id": "c", "type": "condition", "if": "blackboard.qualified == true", "then": "a", "else": "end"}
+    agent = {"id": "a", "role": "sales", **AGENT}
+    assert any("nothing to go on" in m for m in messages(flow(check, agent)))
+    first = {"id": "f", "role": "sales", **AGENT}
+    assert messages(flow(first, check, agent)) == []
+
+
+def test_conditions_recent_events_say_can_never_be_true() -> None:
+    def said(expr: str, payloads: list[dict], facts: list[dict] | None = None) -> list[tuple[str, str]]:
+        check = {"id": "c", "type": "condition", "if": expr, "then": "a", "else": "end"}
+        defn = flow({"id": "f", "role": "sales", **AGENT}, check, {"id": "a", "role": "sales", **AGENT})
+        return [(f.level, f.message) for f in check_against(defn, payloads, facts or [])]
+
+    small = [{"budget_usd": 100}] * 5
+    assert said("trigger.budget_usd > 50", small) == []
+    assert said("trigger.budgit_usd > 50", small) == [
+        ("warning", "None of the last 5 lead.created events had 'budgit_usd', so this check can't tell them apart.")
+    ]
+    assert said("trigger.budget_usd > 5000", small) == [
+        ("info", "This wasn't true for any of the last 5 lead.created events.")
+    ]
+    assert said("trigger.budgit_usd > 50", small[:2]) == []  # two events prove nothing
+    assert said("blackboard.vip == true", [], [{"qualified": True}] * 4) == [
+        ("info", "No agent recorded 'vip' in the last 4 finished runs. Ask for it in the agent's goal.")
+    ]
+    assert said("blackboard.qualified == true", [], [{"qualified": False}] * 4) == []
+
+
+def test_a_filter_nothing_recent_passes() -> None:
+    defn = d({**LEAD_FLOW, "trigger": {"event": "lead.created", "filter": {"source": "fax"}}})
+    (f,) = check_against(defn, [{"source": "web"}] * 3, [])
+    assert "None of the last 3" in f.message and "filter" in f.message
+
+
 # ---------------------------------------------------------------- paths
 
 
@@ -86,7 +145,7 @@ def test_walk_notes_assumptions() -> None:
 
     defn = compile_offline(next(e for e in EXAMPLES if "owner's approval" in e)).definition  # budget > $10k → owner
     steps, notes = walk(defn, {"budget_usd": 20000}, {})
-    assert steps == ["check_budget", "approval"] and any("approved" in n for n in notes)
+    assert steps == ["check_budget", "approval", "sales"] and any("approved" in n for n in notes)
     steps, notes = walk(d(LEAD_FLOW), {}, {})
     assert any("no finished run" in n for n in notes)
 
@@ -144,6 +203,13 @@ def test_diff_reports_added_removed_changed_and_policies() -> None:
     assert ("changed", "steps.sales.on_failure") in changes
     pct = changes[("changed", "policies.approval.discount_pct_over")]
     assert (pct.before, pct.after) == (10.0, 15.0) and "10 → 15" in pct.summary
+
+
+def test_diff_says_days_and_times_in_words() -> None:
+    old = {**LEAD_FLOW, "trigger": {"event": "schedule.weekly"}}  # before days could be named: Monday at 09:00
+    new = {"event": "schedule.weekly", "cadence": {"kind": "weekly", "weekdays": [1], "times": ["16:00"]}}
+    (c,) = diff_definitions(old, {**old, "trigger": new})
+    assert c.summary == "Runs: Every Monday at 09:00 → Every Tuesday at 16:00"
 
 
 def test_diff_of_identical_definitions_is_empty() -> None:
