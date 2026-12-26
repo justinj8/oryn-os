@@ -1,11 +1,12 @@
 """Draft a new agent from a plain-words description: a model when one is live, keyword rules otherwise.
 
 Either way the result is only a draft. A person reviews every field before the agent exists, and the
-drafter never gives an agent more independence than the description asks for.
+drafter never gives an agent more independence than the description asks for, or a tool it rules out.
 """
 
 import fnmatch
 import re
+from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Literal
 
@@ -59,7 +60,9 @@ LEAD_IN = re.compile(
     re.I,
 )
 CALLED = re.compile(r"\b(?:called|named)\s+[\"“']?([A-Za-z][\w&' -]{0,38}?)[\"”']?(?=[.,;:!?]|\s+(?:that|who|to)\b|$)")
-BUDGET = re.compile(r"\$\s?(\d+(?:\.\d{1,2})?)\s*(?:per|a|each|every)\s*(?:run|task|job|time)", re.I)
+BUDGET = re.compile(
+    r"(?:\$\s?(\d+(?:\.\d{1,2})?)|(\d{1,2})\s*(?:cents?|¢))\s*(?:per|a|each|every)\s*(?:run|task|job|time)", re.I
+)
 RULE = re.compile(r"\b(?:never|always|don't|do not|only|must|should|avoid|make sure)\b", re.I)
 
 # (words, tool, why) — tools a description asks for by mentioning what they do
@@ -76,20 +79,92 @@ MENTIONS: tuple[tuple[tuple[str, ...], str, str], ...] = (
 )
 SUGGEST = ("draft", "suggest", "for me to send", "for a person to send", "don't send", "never send", "for review")
 AUTONOMOUS = ("on its own", "automatically", "without asking", "no need to ask", "don't ask", "fully autonomous")
-ASK_FIRST = ("check with", "ask me", "ask first", "approval", "approve", "before sending", "before it sends")
+ASK_FIRST = (
+    "check with",
+    "checks with",
+    "ask me",
+    "asks me",
+    "ask first",
+    "asks first",
+    "approval",
+    "approve",
+    "before sending",
+    "before it sends",
+)
+NOT_ALONE = re.compile(
+    r"\b(?:never|not|don't|doesn't|shouldn't|mustn't|can't|cannot)\b[^.;!?]*?"
+    r"\b(?:on its own|on their own|automatically|without (?:asking|checking|approval|permission))\b",
+    re.I,
+)
+
+# "Never …", "don't …", "no refunds": what follows is ruled out, not asked for.
+NEGATED = re.compile(
+    r"\b(?:never|(?:do|does|should|must|can|will|may)(?:n't| not)|won't|cannot|not (?:to|allowed to)|avoid"
+    r"|no(?=\s+(?:refund|discount|e-?mail|text|sms|cancel)\w*)"
+    r"|without(?=\s+(?:giv|offer|issu|send|text|email|touch|chang|book|cancel|refund|discount)\w*ing\b))(?!\w)",
+    re.I,
+)
+PASSIVE = re.compile(
+    r"\b(refunds?|discounts?|e-?mails?|texts?|cancellations?)\s+(?:are|is)\s+(?:not|never|n't)\s+(?:allowed|ok(?:ay)?)\b",
+    re.I,
+)
+# "customers who don't answer the phone" is about the customer, unless it's about what they get.
+THEIRS = re.compile(
+    r"\b(?:who|they|customers|clients|people|leads)\s+(?:do|can|will|may)(?:n't| not)$|\bwho\s+won't$", re.I
+)
+GETS = re.compile(r"^\s+(?:get|receive|be given|have)\b", re.I)
+# A limit on when, who or how much is a rule to follow; it doesn't take the tool away.
+LIMIT = re.compile(
+    r"\b(?:over|above|under|below|more than|less than|at least|before|after|without|unless|until|if|when|except|during|"
+    r"outside|twice|again|at night|on (?:the )?(?:week\w*|holidays?|\w+days?))\b|\d",
+    re.I,
+)
+TURN = re.compile(r"\s+(?:but|instead|however)\b|\s+and\s+(?=(?:always|only|just)\b)", re.I)
+SAID_AS_RULE = re.compile(r"\b(?:always|only|make sure|asks? me|asks? first|checks? with)\b.*$", re.I | re.S)
+CONTINUES = re.compile(r"\b(?:or|nor)\b|^(?:and\s+)?(?:refund|discount)|\b(?:refund|discount)", re.I)
+
+# (what is ruled out, the tools that do it)
+RULED_OUT: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (r"\brefund|money back", ("billing.issue_refund",)),
+    (r"\bdiscount|money off|%\s*off|price cuts?\b", ("crm.apply_discount",)),
+    (r"\be-?mail", ("messaging.send_email",)),
+    (r"\b(?:text|sms)", ("messaging.send_sms",)),
+    (
+        r"\b(?:contact|messag|write to|reach out to)\w*\s+(?:the\s+|our\s+|any\s+)?"
+        r"(?:customer|client|people|person|anyone|anybody|them|lead)|\bsend(?:ing|s)?\s+(?:anything|messages?)\b",
+        ("messaging.*",),
+    ),
+    (r"\bcancel", ("calendar.cancel",)),
+    (r"\b(?:re)?(?:book|schedul)(?!\w*[^.]*\bcancel)", ("calendar.book",)),
+    (
+        r"\b(?:creat|send|issu|rais|mak|writ)\w*\s+(?:\w+\s+)?(?:invoice|bill)|\b(?:charg|bill|invoic)(?:e|ing)?\b",
+        ("billing.create_invoice",),
+    ),
+    (r"\b(?:creat|open|mak|add)\w*\s+(?:\w+\s+)?deals?\b", ("crm.create_deal",)),
+    (r"\bnotes?\b", ("crm.add_note",)),
+    (r"\b(?:touch|us|access|open|look)\w*\s+(?:\w+\s+){0,2}(?:crm|customer records?)\b", ("crm.*",)),
+    (
+        r"\b(?:crm|(?:customer|contact) (?:record|detail|info)\w*)\b",
+        ("crm.upsert_contact", "crm.add_note", "crm.create_deal", "crm.apply_discount"),
+    ),
+    (r"\b(?:touch|us|access|chang|edit)\w*\s+(?:\w+\s+){0,2}calendar\b", ("calendar.*",)),
+    (r"\b(?:touch|us|access|chang|edit)\w*\s+(?:\w+\s+){0,2}(?:billing|invoices)\b", ("billing.*",)),
+)
 
 
 def _has(text: str, words: tuple[str, ...]) -> list[str]:
     return [w for w in words if re.search(rf"(?<![\w-]){re.escape(w)}(?:s|es)?(?![\w-])", text)]
 
 
-def _pick(text: str) -> tuple[AgentTemplate, list[str]]:
-    scored = [(len(_has(text, t.keywords)), i, t) for i, t in enumerate(TEMPLATES)]
-    # Most keyword hits wins; on a tie the more specific job (listed later) wins.
-    best = max(scored, key=lambda x: (x[0], x[1]))
-    if best[0] == 0:
+def _pick(asked: str, text: str) -> tuple[AgentTemplate, list[str]]:
+    asked = re.sub(r"\bhelp\s+(?:me|us|with)\b", "", asked)  # that's a request, not the help desk
+    # Most keyword hits wins, in what's asked for and then in everything said ("never cancel an appointment" is still
+    # about appointments); on a tie the more specific job (listed later) wins.
+    scored = [(len(_has(asked, t.keywords)), len(_has(text, t.keywords)), i) for i, t in enumerate(TEMPLATES)]
+    hits, _, i = max(scored)
+    if hits == 0:
         return next(t for t in TEMPLATES if t.id == "support"), []
-    return best[2], _has(text, best[2].keywords)
+    return TEMPLATES[i], _has(asked, TEMPLATES[i].keywords)
 
 
 def _sentences(text: str) -> list[str]:
@@ -105,10 +180,88 @@ def _covered(tool: str, patterns: list[str]) -> bool:
     return any(fnmatch.fnmatchcase(tool, p) or p == tool for p in patterns)
 
 
+def _tools() -> dict[str, tuple[str, bool]]:
+    """Every tool an agent can be given: its description, and whether it changes anything."""
+    return {s.name: (s.description, s.side_effect) for s in default_registry().all_specs() if not s.is_control}
+
+
+@dataclass
+class _Said:
+    """The description, split into what it asks for and what it rules out."""
+
+    asked: str  # without the parts that say what not to do
+    rules: list[str] = field(default_factory=list)
+    nevers: list[str] = field(default_factory=list)  # the rules that rule something out
+    banned: dict[str, str] = field(default_factory=dict)  # tool -> the words that ruled it out
+
+
+def _ruled_out(clause: str) -> set[str]:
+    patterns = [p for words, tools in RULED_OUT if re.search(words, clause, re.I) for p in tools]
+    return {t for t in _tools() if _covered(t, patterns)}
+
+
+def _read(text: str) -> _Said:
+    said = _Said(asked="")
+    for n, sentence in enumerate(_sentences(PASSIVE.sub(r"no \1", text.replace("\u2019", "'")))):
+        parts = [p for p in re.split(r"[,;]\s*|\s+(?=(?:but|however)\s)", sentence) if p.strip()]
+        asked: list[str] = []
+        nevers: list[str] = []
+        k = 0
+        while k < len(parts):
+            part, k = parts[k], k + 1
+            m = NEGATED.search(part)
+            if m is None:
+                asked.append(part)
+                if n == 0 and (rule := SAID_AS_RULE.search(part)):
+                    said.rules.append(_sentence(rule.group()))
+                continue
+            theirs = THEIRS.search(part[: m.end()]) and not GETS.match(part[m.end() :])
+            scope = part[m.start() :]
+            if turn := TURN.search(scope):
+                parts.insert(k, scope[turn.end() :])
+                scope = scope[: turn.start()]
+            else:  # "never issue refunds, give discounts or cancel appointments"
+                while k < len(parts) and CONTINUES.search(parts[k]) and not NEGATED.search(parts[k]):
+                    if re.match(r"(?:but|however|always|only|just)\b", parts[k], re.I):
+                        break
+                    scope, k = f"{scope}, {parts[k]}", k + 1
+            asked.append(part[: m.start()])
+            if theirs:
+                continue
+            clause = scope.strip().rstrip(".!?")
+            nevers.append(clause)
+            if not LIMIT.search(scope[m.end() - m.start() :]):
+                for tool in _ruled_out(clause):
+                    said.banned.setdefault(tool, clause)
+        said.nevers += [_sentence(c) for c in nevers]
+        if n == 0:
+            said.rules += [_sentence(c) for c in nevers]
+        elif nevers or RULE.search(sentence):
+            said.rules.append(_sentence(sentence))
+        said.asked += ", ".join(a.strip() for a in asked if a.strip()) + "\n"
+    return said
+
+
+def _without(tools: list[str], said: _Said, notes: list[str]) -> list[str]:
+    """The tools minus everything the description rules out. 'billing.*' becomes the ones that are left."""
+    out: list[str] = []
+    dropped: dict[str, list[str]] = {}
+    for pattern in tools:
+        covers = [t for t in _tools() if _covered(t, [pattern])]
+        banned = [t for t in covers if t in said.banned]
+        for t in banned:
+            dropped.setdefault(said.banned[t], []).append(t)
+        out += [pattern] if not banned else [t for t in covers if t not in banned]
+    notes += [f"Left out {', '.join(dict.fromkeys(t))} because you said '{why}'." for why, t in dropped.items()]
+    return list(dict.fromkeys(out))
+
+
 def autonomy_asked(text: str) -> tuple[Autonomy | None, str | None]:
-    low = text.lower()
+    low = text.lower().replace("\u2019", "'")
     if hit := _has(low, SUGGEST):
         return Autonomy.suggest, hit[0]
+    if m := NOT_ALONE.search(low):
+        return Autonomy.act_with_approval, m.group()
     if hit := _has(low, ASK_FIRST):
         return Autonomy.act_with_approval, hit[0]
     if hit := _has(low, AUTONOMOUS):
@@ -119,12 +272,17 @@ def autonomy_asked(text: str) -> tuple[Autonomy | None, str | None]:
 def draft_offline(text: str, taken: set[str]) -> AgentDraftResult:
     text = text.strip()
     low = text.lower()
+    said = _read(text)
+    asked = said.asked.lower()
     notes: list[str] = []
-    template, hits = _pick(low)
+    template, hits = _pick(asked, low)
     if hits:
         notes.append(f"Built on {template.name} because you mentioned {', '.join(repr(h) for h in hits[:3])}.")
     else:
-        notes.append("Couldn't tell what kind of work this is, so it's built on Support. Change it if that's wrong.")
+        notes.append(
+            "Couldn't tell what kind of work this is, so it's built on Support and can only look things up. "
+            "Change that if it's wrong, and add the tools it needs."
+        )
 
     called = CALLED.search(text)
     name = called.group(1).strip().title() if called else template.name
@@ -134,10 +292,14 @@ def draft_offline(text: str, taken: set[str]) -> AgentDraftResult:
     description = _sentence(first)[:300] if first else template.description
 
     tools = list(template.allowed_tools)
+    if not hits:  # a guess doesn't get to change anything
+        tools = [t for p in tools for t, (_, changes) in _tools().items() if _covered(t, [p]) and not changes]
+    tools = _without(tools, said, notes)
     for words, tool, purpose in MENTIONS:
-        if _has(low, words) and not _covered(tool, tools):
-            tools.append(tool)
-            notes.append(f"Added {tool} for {purpose}.")
+        more = [t for t in _without([tool], said, []) if not _covered(t, tools)]
+        if more and _has(asked, words):
+            tools += more
+            notes.append(f"Added {', '.join(more)} for {purpose}.")
 
     autonomy, why = autonomy_asked(text)
     if autonomy is None:
@@ -147,14 +309,14 @@ def draft_offline(text: str, taken: set[str]) -> AgentDraftResult:
     else:
         notes.append(f"Autonomy set from '{why}'.")
 
-    rules = [_sentence(s) for s in sentences[1:] if RULE.search(s)]
+    rules = list(dict.fromkeys(said.rules))
     if rules:
         notes.append(f"Added your {'rule' if len(rules) == 1 else f'{len(rules)} rules'} to its instructions.")
     instructions = "\n".join([template.instructions, *(f"- {r}" for r in rules)])
 
     cost = Decimal("0.50")
     if m := BUDGET.search(text):
-        cost = Decimal(m.group(1))
+        cost = Decimal(m.group(1)) if m.group(1) else Decimal(m.group(2)).scaleb(-2)
         notes.append(f"Spends at most ${cost} per run, as you said.")
 
     model = next((m.id for m in CATALOG if m.id in low or m.label.lower() in low), None)
@@ -194,7 +356,7 @@ async def draft_agent(text: str, taken: set[str], provider: LLMProvider | None =
     offline = draft_offline(text, taken)
     if isinstance(provider, ReplayProvider) or not text.strip():
         return offline
-    tools = {s.name: s.description for s in default_registry().all_specs() if not s.is_control}
+    tools = {n: d for n, (d, _) in _tools().items()}
     try:
         res = await provider.complete(
             model=get_settings().default_model,
@@ -212,6 +374,10 @@ async def draft_agent(text: str, taken: set[str], provider: LLMProvider | None =
     kept = [t for t in got.allowed_tools if t in tools]
     if dropped := [t for t in got.allowed_tools if t not in tools]:
         notes.append(f"Left out tools that don't exist: {', '.join(dropped)}.")
+    said = _read(text)
+    kept = _without(kept, said, notes)
+    # What the person ruled out is too important to leave to a paraphrase.
+    nevers = [f"- {r}" for r in dict.fromkeys(said.nevers) if r.rstrip(".").lower() not in got.instructions.lower()]
     asked, _ = autonomy_asked(text)
     autonomy = got.autonomy
     if autonomy is Autonomy.autonomous and asked is not Autonomy.autonomous:
@@ -225,7 +391,7 @@ async def draft_agent(text: str, taken: set[str], provider: LLMProvider | None =
                 "key": agent_key_from(got.name or d.name, taken),
                 "description": got.description[:300],
                 "role": got.role,
-                "system_prompt": got.instructions,
+                "system_prompt": "\n".join([got.instructions, *nevers]),
                 "allowed_tools": kept or d.allowed_tools,
                 "autonomy": autonomy,
                 "template": None,

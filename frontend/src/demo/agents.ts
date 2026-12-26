@@ -64,28 +64,103 @@ const MENTIONS: [string[], string, string][] = [
 ];
 const covered = (tool: string, patterns: string[]) => patterns.some((p) => p === tool || (p.endsWith(".*") && tool.startsWith(p.slice(0, -1))));
 
+const READS = ["crm.find_contact", "crm.get_contact", "crm.list_deals", "calendar.find_slots", "billing.list_overdue", "db.query", "docs.search"];
+const TOOLS = [...READS, "crm.upsert_contact", "crm.add_note", "crm.create_deal", "crm.apply_discount", "calendar.book", "calendar.cancel", "messaging.send_email", "messaging.send_sms", "billing.create_invoice", "billing.issue_refund"];
+const NEVER = /\b(?:never|(?:do|does|should|must|can|will|may)(?:n't| not)|won't|cannot|not (?:to|allowed to)|avoid|no(?=\s+(?:refund|discount|e-?mail|text|sms|cancel)\w*)|without(?=\s+(?:giv|offer|issu|send|text|email|touch|chang|book|cancel|refund|discount)\w*ing\b))(?!\w)/i;
+/** A limit on when, who or how much is a rule to follow; it doesn't take the tool away. */
+const LIMIT = /\b(?:over|above|under|below|more than|less than|at least|before|after|without|unless|until|if|when|except|during|outside|twice|again|at night|on (?:the )?(?:week\w*|holidays?|\w+days?))\b|\d/i;
+const RULED_OUT: [RegExp, string[]][] = [
+  [/\brefund|money back/i, ["billing.issue_refund"]],
+  [/\bdiscount|money off|%\s*off/i, ["crm.apply_discount"]],
+  [/\be-?mail/i, ["messaging.send_email"]],
+  [/\b(?:text|sms)/i, ["messaging.send_sms"]],
+  [/\b(?:contact|messag|write to|reach out to)\w*\s+(?:the\s+|our\s+|any\s+)?(?:customer|client|people|person|anyone|anybody|them|lead)|\bsend(?:ing|s)?\s+(?:anything|messages?)\b/i, ["messaging.*"]],
+  [/\bcancel/i, ["calendar.cancel"]],
+  [/\b(?:re)?(?:book|schedul)/i, ["calendar.book"]],
+  [/\b(?:creat|send|issu|mak)\w*\s+(?:\w+\s+)?(?:invoice|bill)|\bcharg(?:e|ing)\b/i, ["billing.create_invoice"]],
+  [/\bnotes?\b/i, ["crm.add_note"]],
+  [/\bcrm\b/i, ["crm.*"]],
+];
+
+/** What a description asks for, the rules it sets, and the tools it rules out ("never issue refunds"). */
+function read(text: string) {
+  const asked: string[] = [];
+  const rules: string[] = [];
+  const banned = new Map<string, string>();
+  const tidy = (s: string) => (s = s.trim().replace(/[.!?;,]+$/, "")) && `- ${s[0].toUpperCase()}${s.slice(1)}.`;
+  text.replace(/\u2019/g, "'").split(/(?<=[.!?])\s+|\n+/).filter((s) => s.trim()).forEach((sentence, n) => {
+    const parts = sentence.split(/[,;]\s*|\s+(?=(?:but|however)\s)/).filter((p) => p.trim());
+    let never = false;
+    for (let i = 0; i < parts.length; i++) {
+      const m = NEVER.exec(parts[i]);
+      if (!m) {
+        asked.push(parts[i]);
+        const said = n === 0 && /\b(?:always|only|make sure|asks? me|asks? first|checks? with)\b.*$/i.exec(parts[i]);
+        if (said) rules.push(tidy(said[0]));
+        continue;
+      }
+      asked.push(parts[i].slice(0, m.index));
+      let scope = parts[i].slice(m.index);
+      const turn = /\s+and\s+(?=(?:always|only|just)\b)/i.exec(scope);
+      if (turn) {
+        parts.splice(i + 1, 0, scope.slice(turn.index + turn[0].length));
+        scope = scope.slice(0, turn.index);
+      }
+      // "never issue refunds, give discounts or cancel appointments"
+      while (!turn && parts[i + 1] && !/^(?:but|however|always|only|just)\b/i.test(parts[i + 1]) && /\b(?:or|nor|refund\w*|discount\w*)\b/i.test(parts[i + 1]) && !NEVER.test(parts[i + 1])) scope += `, ${parts[++i]}`;
+      const theirs = /\b(?:who|they|customers|clients|people|leads)\s+(?:do|can|will|may)(?:n't| not)$/i.test(parts[i].slice(0, m.index + m[0].length)) && !/^\s+(?:get|receive|have)\b/i.test(scope.slice(m[0].length));
+      if (theirs) continue;
+      never = true;
+      const clause = scope.trim().replace(/[.!?]+$/, "");
+      if (n === 0) rules.push(tidy(clause));
+      if (LIMIT.test(scope.slice(m[0].length))) continue;
+      const cancels = /\bcancel/i.test(clause);
+      for (const [words, tools] of RULED_OUT)
+        if (words.test(clause) && !(cancels && tools[0] === "calendar.book"))
+          for (const tool of TOOLS) if (covered(tool, tools) && !banned.has(tool)) banned.set(tool, clause);
+    }
+    if (n > 0 && (never || /\b(never|always|don't|do not|only|must|should|avoid|make sure)\b/i.test(sentence))) rules.push(tidy(sentence));
+  });
+  return { asked: asked.join(", ").toLowerCase(), rules: [...new Set(rules)], banned };
+}
+
 /** The same rules as the server's offline drafter, enough for the demo. */
 export function draftAgent(text: string, taken: string[]): S["AgentDraftResult"] {
-  const low = text.toLowerCase();
-  const scored = TEMPLATES.map((tp, i) => ({ tp, i, hits: has(low, tp.keywords) })).sort((a, b) => b.hits.length - a.hits.length || b.i - a.i);
+  const low = text.toLowerCase().replace(/\u2019/g, "'");
+  const { asked, rules, banned } = read(text);
+  const work = asked.replace(/\bhelp\s+(?:me|us|with)\b/g, "");
+  const scored = TEMPLATES.map((tp, i) => ({ tp, i, hits: has(work, tp.keywords), all: has(low, tp.keywords).length })).sort((a, b) => b.hits.length - a.hits.length || b.all - a.all || b.i - a.i);
   const best = scored[0].hits.length ? scored[0] : { tp: TEMPLATES[1], hits: [] as string[] };
-  const notes = [best.hits.length ? `Built on ${best.tp.name} because you mentioned ${best.hits.slice(0, 3).map((h) => `'${h}'`).join(", ")}.` : "Couldn't tell what kind of work this is, so it's built on Support. Change it if that's wrong."];
+  const known = best.hits.length > 0;
+  const notes = [known ? `Built on ${best.tp.name} because you mentioned ${best.hits.slice(0, 3).map((h) => `'${h}'`).join(", ")}.` : "Couldn't tell what kind of work this is, so it's built on Support and can only look things up. Change that if it's wrong, and add the tools it needs."];
   const called = text.match(/\b(?:called|named)\s+["“']?([A-Za-z][\w&' -]{0,38}?)["”']?(?=[.,;:!?]|\s+(?:that|who|to)\b|$)/);
   const name = called ? called[1].replace(/\b\w/g, (c) => c.toUpperCase()) : best.tp.name;
   const sentences = text.split(/(?<=[.!?])\s+|\n+/).filter((s) => s.trim());
   let first = (sentences[0] ?? "").replace(called?.[0] ?? "\u0000", "").replace(/\s+/g, " ");
   first = first.replace(/^\s*(?:i\s+(?:want|need)\s+)?(?:an?\s+|the\s+)?(?:new\s+)?(?:agent|assistant|bot|helper|someone)\s+(?:that|who|which|to)\s+/i, "").replace(/[.!?;,\s]+$/, "");
-  const tools = [...best.tp.allowed_tools];
-  for (const [words, tool, why] of MENTIONS)
-    if (has(low, words).length && !covered(tool, tools)) {
-      tools.push(tool);
-      notes.push(`Added ${tool} for ${why}.`);
+  // A guess doesn't get to change anything, and nothing gets a tool the words rule out.
+  const dropped = new Map<string, string[]>();
+  const without = (patterns: string[], note = true) =>
+    patterns.flatMap((p) => {
+      const covers = TOOLS.filter((t) => covered(t, [p]));
+      const out = covers.filter((t) => banned.has(t));
+      if (note) for (const t of out) dropped.set(banned.get(t)!, [...(dropped.get(banned.get(t)!) ?? []), t]);
+      return out.length ? covers.filter((t) => !banned.has(t)) : [p];
+    });
+  const tools = without(known ? best.tp.allowed_tools : best.tp.allowed_tools.flatMap((p) => READS.filter((t) => covered(t, [p]))));
+  for (const [why, list] of dropped) notes.push(`Left out ${list.join(", ")} because you said '${why}'.`);
+  for (const [words, tool, why] of MENTIONS) {
+    const more = without([tool], false).filter((t) => !covered(t, tools));
+    if (more.length && has(asked, words).length) {
+      tools.push(...more);
+      notes.push(`Added ${more.join(", ")} for ${why}.`);
     }
+  }
   let autonomy = best.tp.autonomy;
   if (has(low, ["draft", "suggest", "for me to send"]).length) autonomy = "suggest";
-  else if (has(low, ["check with", "ask me", "ask first", "approval"]).length) autonomy = "act_with_approval";
+  else if (/\b(?:never|not|don't|doesn't|shouldn't|mustn't|can't|cannot)\b[^.;!?]*?\b(?:on its own|automatically|without (?:asking|checking|approval))\b/.test(low)) autonomy = "act_with_approval";
+  else if (has(low, ["check with", "checks with", "ask me", "asks me", "ask first", "asks first", "approval"]).length) autonomy = "act_with_approval";
   else if (has(low, ["on its own", "automatically", "without asking"]).length) autonomy = "autonomous";
-  const rules = sentences.slice(1).filter((s) => /\b(never|always|don't|only|must|should)\b/i.test(s)).map((s) => `- ${s.trim().replace(/[.!?]+$/, "")}.`);
   if (rules.length) notes.push(`Added your ${rules.length === 1 ? "rule" : `${rules.length} rules`} to its instructions.`);
   const budget = text.match(/\$\s?(\d+(?:\.\d{1,2})?)\s*(?:per|a|each)\s*(?:run|task|job)/i);
   if (budget) notes.push(`Spends at most $${budget[1]} per run, as you said.`);

@@ -108,12 +108,17 @@ and are re-checked against the approval policy for the editor's role. Retried st
 The builder compiles a description (offline grammar, or Claude), then `POST /api/workflows/check` reports
 blocking errors and findings that are valid but probably unintended: a step nothing leads to, an agent
 that doesn't exist or is turned off, an approval nobody in the workspace can give, a second workflow on the same
-trigger, a cost limit below what recent runs cost. `POST /api/workflows/preview` walks the definition over
+trigger, a cost limit below what recent runs cost, an approval nothing follows, a message that can't arrive, a
+condition no recent event could meet. Both return the workflow **read back in sentences** made from the definition
+alone (`builder/explain.py`), so a misreading shows up as a sentence nobody asked for. Whatever a draft leaves out
+of the request is listed in `left_out`, and the page then saves only with "Save without these". `POST /api/workflows/preview` walks the definition over
 recent real events and the facts their runs recorded, without starting anything. Versions are immutable;
 `/diff` compares any two and `/rollback` makes an old one current again as a new version. In the
 builder, any step can also be edited on the diagram; the edits are plain changes to the definition
 (`frontend/src/components/workflow/edit.ts` keeps links right on rename, insert and delete), checked with
-`/check` as they're made and saved as a new version.
+`/check` as they're made and saved as a new version. Unsaved work stays in the browser until it's saved or
+discarded. Archiving a workflow (`workflows.archived_at`) turns it off and takes it out of the list; its versions
+and runs stay.
 
 ### Scheduled tasks and the calendar
 A task is a `schedules` row: a target (a workflow with a trigger payload, or an agent with a goal), a
@@ -122,7 +127,9 @@ loops: `plan_schedule` (activity) works out the next occurrence after skips, win
 the workflow sleeps until then; `prepare_scheduled_run` (activity) creates the run row (and event)
 idempotently per occurrence, honouring overlap, catch-up and "ask a person first" (a gate step in front
 of the run); the workflow starts the run as a child with `ABANDON`. Every edit bumps `generation` and
-restarts the scheduler, so an old timer can't fire. The worker re-starts missing schedulers on boot.
+restarts the scheduler, so an old timer can't fire. A workflow that names its days and times gets a task of its
+own, which follows new versions until a person changes its timetable. While a workflow is off its task keeps
+time but starts nothing (`workflow_off`), so turning it back on picks up at the next occurrence. The worker re-starts missing schedulers on boot.
 `GET /api/calendar` merges the same occurrences with past scheduled runs, bookings and blocks, runs
 whose wait step is sleeping (`runs.wake_at`) and pending request deadlines.
 

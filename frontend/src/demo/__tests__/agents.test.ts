@@ -1,3 +1,4 @@
+import { draftAgent } from "@/demo/agents";
 import { demoRequest } from "@/demo/server";
 import type { S } from "@/api/client";
 
@@ -36,4 +37,24 @@ test("in the demo an agent can be drafted, created, edited and restored", async 
   await expect(demoRequest("POST", `/api/agents/${made.id}/practice`, {}, { goal: "x" })).rejects.toThrow(/real system/);
   await demoRequest("DELETE", `/api/agents/${made.id}`);
   expect((await get<S["AgentOut"][]>("/api/agents")).some((a) => a.id === made.id)).toBe(false);
+});
+
+test.each([
+  ["An agent that answers customer questions but should never issue refunds", "billing.issue_refund", "- Never issue refunds."],
+  ["collections agent, be nice, don't give discounts", "crm.apply_discount", "- Don't give discounts."],
+  ["Handles tickets. Never issue refunds, give discounts or cancel appointments.", "billing.issue_refund", "- Never issue refunds, give discounts or cancel appointments."],
+  ["Chase unpaid invoices by email. Never text anyone.", "messaging.send_sms", "- Never text anyone."],
+])("a drafted agent never gets a tool the words rule out: %s", (text, tool, rule) => {
+  const { draft } = draftAgent(text, []);
+  expect(draft.allowed_tools).not.toContain(tool);
+  expect(draft.allowed_tools).not.toContain(`${tool.split(".")[0]}.*`);
+  expect(draft.system_prompt?.split("\n")).toContain(rule);
+});
+
+test("a limit on when or how much keeps the tool, and an unknown job starts read-only", () => {
+  expect(draftAgent("Texts people before their appointment, never before 9am", []).draft.allowed_tools).toContain("messaging.*");
+  expect(draftAgent("Answers tickets. Never issue refunds without asking me.", []).draft.autonomy).toBe("act_with_approval");
+  const vague = draftAgent("Help me write job posts and screen resumes", []);
+  expect(vague.draft.allowed_tools).toEqual(["docs.search", "db.query", "billing.list_overdue", "crm.find_contact"]);
+  expect(vague.notes?.[0]).toMatch(/only look things up/);
 });

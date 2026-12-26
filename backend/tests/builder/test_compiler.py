@@ -85,6 +85,31 @@ async def test_llm_draft_is_validated() -> None:
     assert r.errors == [] and r.definition.trigger.event == "ticket.created"
 
 
+async def test_what_the_model_could_not_cover_is_listed_not_dropped() -> None:
+    import json
+
+    from oryn.builder.drafts import draft_workflow
+    from tests.builder.goldens import GOLDENS
+
+    r = await draft_workflow("anything", _JsonLLM(json.dumps({**GOLDENS[1][1], "not_covered": ["post it on Slack"]})))
+    assert [(x.text, x.reason) for x in r.left_out] == [("post it on Slack", "The draft doesn't do this.")]
+    assert "not_covered" not in r.definition.model_dump()
+
+
+async def test_a_model_cannot_invent_a_message_name() -> None:
+    import json
+
+    from oryn.builder.drafts import draft_workflow
+
+    made_up = {
+        "name": "x",
+        "trigger": {"event": "lead.created"},
+        "steps": [{"id": "n", "type": "notify", "channel": "email", "template": "the_owner_a_summary"}],
+    }
+    r = await draft_workflow("anything", _JsonLLM(json.dumps(made_up)))
+    assert any("isn't a ready-made message" in e for e in r.errors)
+
+
 async def test_llm_failure_falls_back_to_offline() -> None:
     from oryn.builder.drafts import draft_workflow
     from tests.builder.goldens import GOLDENS

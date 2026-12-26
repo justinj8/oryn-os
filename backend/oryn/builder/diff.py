@@ -4,7 +4,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
+from oryn.scheduling.cadence import describe
 from oryn.workflows.dsl import WorkflowDefinition
+
+LABELS = {"trigger.event": "Starts on", "trigger.cadence": "Runs"}
 
 
 class Change(BaseModel):
@@ -17,7 +20,11 @@ class Change(BaseModel):
 
 def _normalized(defn: dict[str, Any]) -> dict[str, Any]:
     """Parse and re-dump so defaults and aliases compare equal however a version was stored."""
-    return WorkflowDefinition.model_validate(defn).model_dump(mode="json", by_alias=True)
+    d = WorkflowDefinition.model_validate(defn)
+    out = d.model_dump(mode="json", by_alias=True)
+    if d.trigger.runs_on is not None:  # days and times read better than the fields that hold them
+        out["trigger"]["cadence"] = describe(d.trigger.runs_on)
+    return out
 
 
 def _flatten(value: Any, prefix: str) -> dict[str, Any]:
@@ -48,7 +55,7 @@ def _compare(before: dict[str, Any], after: dict[str, Any], label: str) -> list[
                     path=path,
                     before=b,
                     after=a,
-                    summary=f"{label}{path.split('.', 1)[-1]}: {_show(b)} → {_show(a)}",
+                    summary=f"{label}{LABELS.get(path) or path.split('.', 1)[-1]}: {_show(b)} → {_show(a)}",
                 )
             )
     return out

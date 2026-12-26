@@ -1,5 +1,6 @@
 """The workflow DSL: a validated JSON document that the Temporal workflow interprets."""
 
+import re
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer, model_validator
@@ -8,9 +9,13 @@ from oryn.core.tenancy import Role
 from oryn.models import AgentKey
 from oryn.policies.approval import WorkflowPolicies
 from oryn.policies.escalation import EscalationPolicy
+from oryn.scheduling.cadence import Cadence
 from oryn.workflows.conditions import ConditionSyntaxError, parse
 
 END = "end"
+CUSTOMER = "customer"  # NotifyStep.to: whoever the run is about
+ROLE_TO = "role:"  # NotifyStep.to: everyone in the workspace with this role ("role:owner")
+OWN_WORDS = "own_words"  # NotifyStep.template when `message` carries the text
 
 
 class FailurePolicy(BaseModel):
@@ -50,10 +55,10 @@ class _Step(BaseModel):
 
     @model_serializer(mode="wrap")
     def _omit_default_failure_policy(self, handler: SerializerFunctionWrapHandler):
-        # Stored definitions only mention a failure policy where one was set.
+        # Stored definitions only mention these where one was set.
         data = handler(self)
         if isinstance(data, dict):
-            for optional in ("on_failure", "model"):
+            for optional in ("on_failure", "model", "message"):
                 if data.get(optional) is None:
                     data.pop(optional, None)
         return data
@@ -88,8 +93,9 @@ class WaitStep(_Step):
 class NotifyStep(_Step):
     type: Literal["notify"] = "notify"
     channel: Literal["email", "sms"]
-    template: str
-    to: str | None = None
+    template: str = OWN_WORDS  # a ready-made message (orchestration/templates.py), unless `message` is set
+    message: str | None = Field(None, min_length=1, max_length=2000)
+    to: str | None = None  # "customer" (the default), "role:owner" and so on, or an address
     on_failure: FailurePolicy | None = None
 
 
@@ -104,9 +110,35 @@ Step = Annotated[
 ]
 
 
+# What a definition said before it could name its days and times.
+DEFAULT_CADENCE = {
+    "schedule.weekly": Cadence(kind="weekly", weekdays=[0], times=["09:00"]),
+    "schedule.daily": Cadence(kind="daily", times=["08:00"]),
+}
+
+
 class Trigger(BaseModel):
     event: str
     filter: dict[str, str | int | float | bool] = {}
+    cadence: Cadence | None = None  # for schedule.* events: when it runs, in the workspace's time zone
+
+    @property
+    def scheduled(self) -> bool:
+        return self.event.startswith("schedule.")
+
+    @property
+    def runs_on(self) -> Cadence | None:
+        return (self.cadence or DEFAULT_CADENCE.get(self.event)) if self.scheduled else None
+
+    @model_serializer(mode="wrap")
+    def _compact_cadence(self, handler: SerializerFunctionWrapHandler):
+        data = handler(self)
+        if isinstance(data, dict):
+            if self.cadence is None:
+                data.pop("cadence", None)
+            else:
+                data["cadence"] = self.cadence.model_dump(mode="json", exclude_defaults=True)
+        return data
 
     def accepts(self, payload: dict) -> bool:
         """Does an event payload pass this trigger's filter? (Compared as text, like the ingest.)"""
@@ -178,6 +210,34 @@ def _targets(d: WorkflowDefinition, s: Step) -> list[str]:
 step_targets = _targets  # public: the steps a step can lead to (next, branches, failure jump)
 
 
+_ADDRESS = {"email": re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$"), "sms": re.compile(r"^\+?[\d\s().-]{4,}$")}
+
+
+def recipient_role(to: str | None) -> Role | None:
+    """The role a message goes to, or None when it goes to the customer or to an address."""
+    try:
+        return Role(to.removeprefix(ROLE_TO)) if to and to.startswith(ROLE_TO) else None
+    except ValueError:
+        return None
+
+
+def _notify_errors(s: NotifyStep) -> list[str]:
+    from oryn.orchestration.templates import is_known
+
+    out: list[str] = []
+    if s.message is None and s.template == OWN_WORDS:
+        out.append(f"step '{s.id}' has no message. Pick a ready-made one, or write your own.")
+    elif s.message is None and not is_known(s.template):
+        out.append(
+            f"step '{s.id}' sends '{s.template}', which isn't a ready-made message. Pick one, or write your own."
+        )
+    to = s.to
+    if to and to != CUSTOMER and "{{" not in to and recipient_role(to) is None and not _ADDRESS[s.channel].match(to):
+        what = "an email address" if s.channel == "email" else "a phone number"
+        out.append(f"step '{s.id}' goes to '{to}', which isn't {what}. Pick the customer or a role, or type {what}.")
+    return out
+
+
 def validate_definition(d: WorkflowDefinition) -> list[str]:
     errors: list[str] = []
     if not d.steps:
@@ -195,6 +255,10 @@ def validate_definition(d: WorkflowDefinition) -> list[str]:
         for a in s.branches if isinstance(s, ParallelStep) else [s] if isinstance(s, AgentStep) else []:
             if a.model and resolve(a.model) is None:
                 errors.append(f"step '{a.id}' uses unknown model '{a.model}'")
+        if isinstance(s, NotifyStep):
+            errors += _notify_errors(s)
+    if d.trigger.cadence is not None and not d.trigger.scheduled:
+        errors.append(f"this starts on {d.trigger.event}, so it can't also run at set times")
     if d.policies.on_failure.then == "goto":
         errors.append("the workflow-wide on_failure can't jump to a step; set goto on the steps that need it")
     for s in d.steps:
