@@ -17,7 +17,7 @@ from decimal import Decimal
 from typing import Any
 
 from temporalio import workflow
-from temporalio.exceptions import ActivityError, ApplicationError
+from temporalio.exceptions import ActivityError
 from temporalio.exceptions import CancelledError as TemporalCancelledError
 
 with workflow.unsafe.imports_passed_through():
@@ -26,6 +26,7 @@ with workflow.unsafe.imports_passed_through():
     from oryn.models import MemoryScope, OutcomeType, RequestKind, RunStatus
     from oryn.orchestration.activities import OrynActivities
     from oryn.orchestration.approval_loop import ApprovalLoopCtx, run_approval_loop
+    from oryn.orchestration.failures import action_error, activity_message
     from oryn.orchestration.models import (
         ApprovalDecisionSignal,
         CompensateInput,
@@ -78,11 +79,6 @@ class _StepFailed(Exception):
     def __init__(self, status: RunStatus, summary: str, error: str | None = None) -> None:
         super().__init__(summary)
         self.status, self.summary, self.error = status, summary, error
-
-
-def _activity_message(e: ActivityError) -> str:
-    cause = e.cause
-    return cause.message if isinstance(cause, ApplicationError) else str(cause or e)
 
 
 def _short(result: dict[str, Any], limit: int = 160) -> str:
@@ -346,19 +342,28 @@ class OrynRunWorkflow:
                             f"approved with edits: {_describe(p.tool, applied)}",
                             {"requested": p.args, "applied": applied},
                         )
-                    result = await workflow.execute_activity_method(
-                        OrynActivities.execute_action,
-                        ExecuteActionInput(
-                            **self._base,
-                            agent_id=p.agent_id,
-                            tool=p.tool,
-                            args=applied,
-                            idempotency_key=p.idempotency_key,
-                        ),
-                        start_to_close_timeout=ACTION_START_TO_CLOSE,
-                        retry_policy=ACTION_RETRY,
-                    )
-                    self.executed.append(ExecutedAction(tool=p.tool, idempotency_key=p.idempotency_key, result=result))
+                    try:
+                        result = await workflow.execute_activity_method(
+                            OrynActivities.execute_action,
+                            ExecuteActionInput(
+                                **self._base,
+                                agent_id=p.agent_id,
+                                tool=p.tool,
+                                args=applied,
+                                idempotency_key=p.idempotency_key,
+                            ),
+                            start_to_close_timeout=ACTION_START_TO_CLOSE,
+                            retry_policy=ACTION_RETRY,
+                        )
+                        self.executed.append(
+                            ExecutedAction(tool=p.tool, idempotency_key=p.idempotency_key, result=result)
+                        )
+                    except ActivityError as e:
+                        # The agent hears what went wrong and explains, tries another way or gives up;
+                        # giving up is a failed step, so the step's failure policy decides what's next.
+                        if not workflow.patched("approved-action-error-to-agent"):
+                            raise
+                        result = action_error(e)
                     resume = ActionOutcome(
                         approved=True,
                         result=result,
@@ -452,7 +457,7 @@ class OrynRunWorkflow:
             except ActivityError as e:
                 if isinstance(e.cause, TemporalCancelledError):
                     raise asyncio.CancelledError() from e
-                msg = _activity_message(e)
+                msg = activity_message(e)
                 failure = _StepFailed(RunStatus.failed, f"Failed at step '{step_id}': {msg}", error=msg)
             await self._span(
                 "decision",
@@ -637,7 +642,7 @@ class OrynRunWorkflow:
             self.summaries.append(f.summary)
         except ActivityError as e:
             status = RunStatus.failed
-            error = _activity_message(e)
+            error = activity_message(e)
             self.summaries.append(f"Failed at step '{self.current_step}': {error}")
         if status in (RunStatus.failed, RunStatus.cancelled) and self.executed:
             await self._quick(OrynActivities.compensate, CompensateInput(**self._base, actions=self.executed))
