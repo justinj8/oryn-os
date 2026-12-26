@@ -220,7 +220,7 @@ function record() {
 
 export const STATE_KEY = "oryn.demo";
 /** Raise this when the shape of a saved row changes: older saved states are then dropped, not misread. */
-const VERSION = 1;
+const VERSION = 2;
 const MAX_CHARS = 2_000_000; // browsers allow about 5 MB for the whole site; leave room for uploaded pictures
 
 type State = { v: number; tables: Partial<Record<keyof typeof db, Saved>> };

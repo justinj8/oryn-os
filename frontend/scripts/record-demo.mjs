@@ -3,7 +3,8 @@
 //   node scripts/record-demo.mjs [api base, default http://localhost:8800]
 //
 // It signs in with the local demo accounts, starts one fresh lead so there is a decision waiting,
-// then saves every response the dashboard reads to src/demo/snapshot.json.
+// then saves every response the dashboard reads to src/demo/snapshot.json. Run clean-demo.mjs next: a recording
+// has test customers and test times in it.
 import { writeFileSync } from "node:fs";
 
 const BASE = process.argv[2] ?? "http://localhost:8800";
@@ -41,7 +42,7 @@ const api = client(owner, tenant.tenant_id);
 const operator = await login("operator@northwind.test");
 await client(operator, tenant.tenant_id).post("/api/simulate/events", {
   type: "lead.created",
-  payload: { name: "Maya Chen", email: `maya.${Date.now()}@example.com`, phone: "+15550199", company: "Chen Dental", need: "rooftop unit replacement", budget_usd: 14800, requested_discount_pct: 15, source: "web" },
+  payload: { name: "Maya Chen", email: `maya.${Date.now()}@example.com`, phone: "+15550199", company: "Chen Residence", need: "rooftop unit replacement", budget_usd: 14800, requested_discount_pct: 15, source: "web" },
 });
 for (let i = 0; i < 40; i++) {
   const waiting = await api.get("/api/approvals", { status: "pending" });

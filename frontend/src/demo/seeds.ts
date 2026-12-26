@@ -49,7 +49,7 @@ function pastRuns(t: number, seed: number) {
 onSeed(() => {
   const t = nowMs();
   const before = (minutes: number, seed: number, fn: () => void) => pretend(t - minutes * MINUTE, seed, fn);
-  before(20 * 1440, 1, () => {
+  before(45 * 1440, 1, () => {
     seedAgents();
     schedules();
     partnerWorkflow();
@@ -60,5 +60,5 @@ onSeed(() => {
   before(12, 2, () => fire("lead.created", { name: "Maya Chen", email: "maya.chen@example.com", phone: "+12025550148", company: "Chen Residence", need: "heat pump install", budget_usd: 9600, requested_discount_pct: 15, source: "web" }, operator()));
   before(26, 3, () => fire("ticket.created", { name: "Nina Alvarez", email: "nina.alvarez@example.com", subject: "Refund", body: "I was charged twice for my tune-up. Please refund $95 on INV-1043" }, operator()));
   before(40, 4, () => startScheduled(db.schedules.all().find((s) => s.name === "Morning invoice sweep")!, null, operator(), { down: "messaging.send_sms" }));
-  before(8, 5, () => fire("lead.created", { name: "Hannah Brooks", email: "hannah.brooks@example.com", phone: "+12025550173", company: "Brooks Dental", need: "rooftop unit replacement", budget_usd: 14500, source: "partner", preferred_time: "morning" }, operator()));
+  before(8, 5, () => fire("lead.created", { name: "Hannah Brooks", email: "hannah.brooks@example.com", phone: "+12025550173", company: "Brooks Hardware", need: "rooftop unit replacement", budget_usd: 14500, source: "partner", preferred_time: "morning" }, operator()));
 });
