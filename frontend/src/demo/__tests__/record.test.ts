@@ -61,6 +61,13 @@ test("money refunded on the invoices was refunded by a run", async () => {
   expect(invoices.reduce((n, i) => n + Number(i.refunded_usd), 0)).toBe(total);
 });
 
+test("a finished run says who worked on it, and this month is compared with a whole one before it", async () => {
+  const runs = (await get<S["RunPage"]>("/api/runs", { limit: 500 })).items;
+  expect(runs.filter((r) => r.kind !== "conversation" && r.route.length === 0)).toEqual([]);
+  const now = await get<S["OverviewMetrics"]>("/api/metrics/overview", { range: 30 });
+  expect(now.runs_total / now.previous!.runs_total).toBeLessThan(2.5);
+});
+
 test("the recorded runs reach up to today, and past decisions say what was asked", async () => {
   const series = await get<{ day: string; runs: number }[]>("/api/metrics/timeseries", { range: 30 });
   const working = series.filter((d) => new Date(`${d.day}T12:00:00Z`).getUTCDay() % 6 !== 0);

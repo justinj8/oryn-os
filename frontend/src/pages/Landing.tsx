@@ -171,7 +171,7 @@ export default function Landing() {
 
         <section className="border-t border-line/70 px-5 py-24 text-center sm:py-28">
           <h2 className="text-[44px] leading-none font-semibold tracking-[-0.035em] sm:text-[64px]">See it run.</h2>
-          <p className="mx-auto mt-4 max-w-[40ch] text-[17px] text-balance text-ink-3">Three demo roles, a month of history and requests waiting for a decision.</p>
+          <p className="mx-auto mt-4 max-w-[40ch] text-[17px] text-balance text-ink-3">Three demo roles, two months of history and requests waiting for a decision.</p>
           <div className="mt-8 flex flex-wrap items-center justify-center gap-x-8 gap-y-4">
             <Link to="/login" className="inline-flex h-11 items-center rounded-full bg-accent px-6 text-[16px] font-medium text-white transition hover:brightness-110 active:scale-[0.98]">
               Open the app

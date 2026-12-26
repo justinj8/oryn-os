@@ -124,12 +124,12 @@ function tidyWords(run, i) {
 
 const captured = ms(snap.capturedAt);
 const anchor = Math.floor(captured / DAY) * DAY;
-const [FROM, TO] = [anchor - 30 * DAY, anchor + 7 * DAY];
+const [FROM, TO] = [anchor - 61 * DAY, anchor + 7 * DAY]; // a 30-day figure has 30 days before it to compare with
 
-/** `n` moments on working days, more of them on some days than on others, during the hours people write in. */
+/** `n` moments on working days during the hours people write in: some days are busier, and each month a little more so. */
 function moments(n) {
   const days = [];
-  for (let d = FROM; d < TO; d += DAY) if (weekday(d)) days.push([d, 0.6 + random() * 0.8]);
+  for (let d = FROM; d < TO; d += DAY) if (weekday(d)) days.push([d, (0.6 + random() * 0.8) * (0.7 + (0.6 * (d - FROM)) / (TO - FROM))]);
   const total = days.reduce((sum, [, w]) => sum + w, 0);
   const out = [];
   let owed = 0;
@@ -209,7 +209,7 @@ const recorded = Object.values(snap.runs)
   .filter((r) => r.detail.ended_at) // one that is still waiting can't be carried on in the browser
   .sort((a, b) => a.detail.started_at.localeCompare(b.detail.started_at));
 let person = 0;
-let runs = recorded.map(({ detail, spans }) => ({ detail, spans: [...spans].sort((a, b) => a.started_at.localeCompare(b.started_at)) }));
+let runs = recorded.map(({ summary, detail, spans }) => ({ detail: { ...detail, route: summary.route }, spans: [...spans].sort((a, b) => a.started_at.localeCompare(b.started_at)) }));
 runs = runs.map((r) => (isLead(r) && REPEATED.test(about(r)) ? rename(r, person++) : r)).map(tidyWords);
 
 const scheduled = { "Overdue invoice workflow": [-22, -19, -13, -8, -5], "Weekly schedule workflow": [-16, -9] }; // days from the recording's own

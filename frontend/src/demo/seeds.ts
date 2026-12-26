@@ -49,7 +49,7 @@ function pastRuns(t: number, seed: number) {
 onSeed(() => {
   const t = nowMs();
   const before = (minutes: number, seed: number, fn: () => void) => pretend(t - minutes * MINUTE, seed, fn);
-  before(45 * 1440, 1, () => {
+  before(68 * 1440, 1, () => {
     seedAgents();
     schedules();
     partnerWorkflow();
