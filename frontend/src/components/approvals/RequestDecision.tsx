@@ -19,7 +19,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, ApiError } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
@@ -215,7 +215,8 @@ export function RequestDecision({ a, onDecided, onBack, onNext, settle = false, 
 
   const off = !allowed || decide.isPending || settling;
   // A is the positive answer, R the negative one; S skips a failed step. Only for a request you can see and decide.
-  useEffect(() => {
+  // A layout effect, so the keys work from the moment the buttons do.
+  useLayoutEffect(() => {
     if (!pending) return;
     const onKey = (e: KeyboardEvent) => {
       if (!isPageKey(e) || e.repeat || off) return;
