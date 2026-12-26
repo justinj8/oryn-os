@@ -2065,6 +2065,8 @@ export interface components {
             customer_message?: string | null;
             /** About */
             about?: string | null;
+            /** Agent Id */
+            agent_id?: string | null;
             /** Agent Name */
             agent_name?: string | null;
             /** Agent Note */

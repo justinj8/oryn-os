@@ -1,5 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
+  Brain,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -22,6 +23,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, ApiError } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
+import { TeachLesson } from "@/components/agents/TeachLesson";
 import { RequestFacts } from "@/components/approvals/RequestFacts";
 import { Button, cx, Kbd, PANE, Tag, Toolbar } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
@@ -120,6 +122,24 @@ function Decided({ a, late, onNext }: { a: Request; late: boolean; onNext?: () =
       {onNext && (
         <Button size="sm" variant="primary" onClick={onNext}>
           Next request <ChevronRight size={13} aria-hidden />
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/** A decision fixes this one case; a lesson fixes the next ones. Starts from what the person already wrote. */
+function Teach({ a, suggestion }: { a: Request; suggestion: string }) {
+  const { can } = useAuth();
+  const [open, setOpen] = useState(false);
+  if (!a.agent_id || !can("operator")) return null;
+  return (
+    <div className="mt-6 border-t border-line/70 pt-4">
+      {open ? (
+        <TeachLesson agentId={a.agent_id} runId={a.run_id} suggestion={suggestion} onDone={() => setOpen(false)} />
+      ) : (
+        <Button size="sm" onClick={() => setOpen(true)}>
+          <Brain size={13} aria-hidden /> Teach {a.agent_name ?? "the agent"} for next time
         </Button>
       )}
     </div>
@@ -359,6 +379,7 @@ export function RequestDecision({ a, onDecided, onBack, onNext, settle = false, 
               {changes.length > 0 && <p className="mt-3 text-[12.5px] text-ink-3">Your changes are checked against the approval policy again before anything runs.</p>}
             </div>
           )}
+          {(allowed || !pending) && <Teach a={a} suggestion={(pending ? (kind === "question" ? answer : comment) : a.decided_by ? a.comment : null) ?? ""} />}
         </div>
       </div>
     </section>

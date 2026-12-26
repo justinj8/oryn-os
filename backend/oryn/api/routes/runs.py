@@ -104,6 +104,7 @@ class ApprovalOut(BaseModel):
     customer: CustomerOut | None = None
     customer_message: str | None = None
     about: str | None = None
+    agent_id: uuid.UUID | None = None
     agent_name: str | None = None
     agent_note: str | None = None
     decided_by_name: str | None = None

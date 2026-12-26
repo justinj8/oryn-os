@@ -137,3 +137,34 @@ test("after a decision there is a way to watch the run finish", async () => {
   await act(() => userEvent.click(watch));
   expect(screen.getByTestId("at")).toHaveTextContent("/runs/r1");
 });
+
+test("a correction can be taught to the agent while deciding, starting from the note", async () => {
+  const spy = server(() => [200, [{ ...refund, agent_id: "g1" }]], undefined, () => [201, { id: "l1" }]);
+  renderWithApp(<App />, "/approvals/a1");
+  const p = within(await pane());
+  await act(() => userEvent.type(p.getByLabelText("Note for the record (optional)"), "Ask for a photo first."));
+  await act(() => userEvent.click(p.getByRole("button", { name: "Teach Support for next time" })));
+  expect(p.getByLabelText("What should it remember for next time?")).toHaveValue("Ask for a photo first.");
+  await act(() => userEvent.click(p.getByRole("button", { name: "Remember this" })));
+  await waitFor(() => expect(p.queryByLabelText("What should it remember for next time?")).not.toBeInTheDocument());
+  const posts = spy.mock.calls.filter(([, i]) => i?.method === "POST");
+  // Only the lesson was sent: teaching is not deciding.
+  expect(posts.map(([u]) => String(u))).toEqual(["/api/agents/g1/lessons"]);
+  expect(JSON.parse(String(posts[0][1]!.body))).toEqual({ content: "Ask for a photo first.", source_run_id: "r1" });
+  expect(p.getByRole("button", { name: /^Approve/ })).toBeEnabled();
+});
+
+test("teaching is offered on a decided request too, and never when no agent asked", async () => {
+  server(
+    () => [200, []],
+    (id) => [200, id === "a1" ? { ...refund, agent_id: "g1", status: "denied", can_decide: false, comment: "Too soon", decided_by: "u" } : { ...other, agent_id: null }],
+  );
+  const { unmount } = renderWithApp(<App />, "/approvals/a1");
+  const p = within(await pane());
+  await act(async () => userEvent.click(await p.findByRole("button", { name: "Teach Support for next time" })));
+  expect(p.getByLabelText("What should it remember for next time?")).toHaveValue("Too soon");
+  unmount();
+  renderWithApp(<App />, "/approvals/a2");
+  await within(await pane()).findByRole("button", { name: /^Approve/ });
+  expect(screen.queryByRole("button", { name: /^Teach/ })).not.toBeInTheDocument();
+});

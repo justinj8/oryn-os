@@ -52,6 +52,7 @@ class RequestContext:
     customer: CustomerOut | None = None
     customer_message: str | None = None  # their own words: plain text, whatever is in it
     about: str | None = None  # the record this touches, e.g. "Invoice INV-1042, $655.00 open"
+    agent_id: uuid.UUID | None = None  # who to teach when the request shows it got something wrong
     agent_name: str | None = None
     agent_note: str | None = None
     decided_by_name: str | None = None
@@ -185,6 +186,7 @@ async def request_contexts(s: AsyncSession, rows: Sequence[tuple[Approval, Run]]
             if event and _from_a_person(event)
             else None,
             about=_about(ids[a.id], records, owner, customer, tz),
+            agent_id=agent.id if agent else None,
             agent_name=agent.name if agent else None,
             agent_note=note if isinstance(note, str) and note.strip() else None,
             decided_by_name=person.name if person else None,

@@ -90,7 +90,7 @@ async def test_a_request_says_who_wrote_what_and_which_record_it_touches(api, te
     assert got["customer"] == {"name": "Ann Lee", "company": None, "email": "Ann@example.com", "phone": "+15550199"}
     assert got["customer_message"] == "Refund\nPlease refund $300 on INV-1001"
     assert got["about"] == "Invoice INV-1001, $300.00 open"
-    assert got["agent_name"] == "Support"
+    assert got["agent_name"] == "Support" and got["agent_id"]
     assert got["agent_note"] == "Ann asked within 30 days, so the refund policy covers it."
     assert got["can_decide"] is True and got["blocked_reason"] is None
     listed = (await api.get("/api/approvals?status=pending", headers=auth_headers(op, tenant))).json()
