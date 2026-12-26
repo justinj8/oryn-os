@@ -64,6 +64,7 @@ from oryn.orchestration.models import (
     UpdateApprovalInput,
 )
 from oryn.orchestration.templates import TEAM_TEMPLATES, is_known, notification_scope, render
+from oryn.services.alerts import tell_soon
 from oryn.services.run_records import add_up, already_done
 from oryn.tools.registry import ToolArgsError, ToolContext, ToolRegistry, default_registry
 from oryn.workflows.dsl import CUSTOMER, recipient_role
@@ -198,6 +199,10 @@ class OrynActivities:
             log.warning("run.add_up_failed", run_id=str(run_id), error=str(e))
 
     # ------------------------------------------------------------------ approvals
+    async def _email_deciders(self, inp: RequestApprovalInput | UpdateApprovalInput) -> None:
+        if inp.time_offset_seconds == 0:
+            await tell_soon(inp.tenant_id, self.settings)
+
     @activity.defn(name="request_approval")
     async def request_approval(self, inp: RequestApprovalInput) -> uuid.UUID:
         clock = OffsetClock(inp.time_offset_seconds)
@@ -251,6 +256,7 @@ class OrynActivities:
                 "min_role": inp.min_role.value,
             },
         )
+        await self._email_deciders(inp)
         return approval_id
 
     @activity.defn(name="read_approval")
@@ -287,6 +293,8 @@ class OrynActivities:
             inp.run_id,
             {"approval_id": str(inp.approval_id), "status": inp.status.value},
         )
+        if inp.status == ApprovalStatus.pending:
+            await self._email_deciders(inp)
         return inp.status.value
 
     # ------------------------------------------------------------------ side effects
