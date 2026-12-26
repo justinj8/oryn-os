@@ -31,17 +31,19 @@ def verify_password(password: str, password_hash: str) -> bool:
         return False
 
 
-def create_access_token(user_id: uuid.UUID) -> str:
+def create_access_token(user_id: uuid.UUID, issued_at: datetime | None = None) -> str:
     s = get_settings()
-    now = datetime.now(UTC)
-    payload = {"sub": str(user_id), "iat": now, "exp": now + timedelta(minutes=s.jwt_ttl_minutes)}
+    at = issued_at or datetime.now(UTC)
+    # Fractions of a second matter: a password change ends the sign-ins made just before it, not the one it makes.
+    payload = {"sub": str(user_id), "iat": at.timestamp(), "exp": at + timedelta(minutes=s.jwt_ttl_minutes)}
     return jwt.encode(payload, s.jwt_secret.get_secret_value(), algorithm="HS256")
 
 
-def decode_access_token(token: str) -> uuid.UUID:
+def decode_access_token(token: str) -> tuple[uuid.UUID, datetime]:
+    """Who signed in, and when."""
     try:
         payload = jwt.decode(token, get_settings().jwt_secret.get_secret_value(), algorithms=["HS256"])
-        return uuid.UUID(payload["sub"])
+        return uuid.UUID(payload["sub"]), datetime.fromtimestamp(payload["iat"], UTC)
     except (jwt.PyJWTError, KeyError, ValueError) as e:
         raise AuthError("invalid token") from e
 
@@ -65,6 +67,16 @@ def read_device_token(token: str | None, email: str) -> str | None:
 
 def hash_api_key(full_key: str) -> str:
     return hashlib.sha256(full_key.encode()).hexdigest()
+
+
+def generate_invite_token() -> tuple[str, str]:
+    """Returns (token, token_hash). Only the hash is stored."""
+    token = secrets.token_urlsafe(32)
+    return token, hash_invite_token(token)
+
+
+def hash_invite_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
 
 
 def generate_api_key() -> tuple[str, str, str]:

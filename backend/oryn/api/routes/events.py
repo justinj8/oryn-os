@@ -27,7 +27,7 @@ async def events_stream(request: Request, tenant_id: uuid.UUID, token: str) -> E
     """Server-sent events for one tenant. ``EventSource`` can't send headers, so the JWT comes
     as a query parameter; membership is checked exactly like ``X-Tenant-Id``."""
     try:
-        user_id = decode_access_token(token)
+        user_id, _ = decode_access_token(token)
     except AuthError as e:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid token") from e
     async with tenant_session(tenant_id) as s:

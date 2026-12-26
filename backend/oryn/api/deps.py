@@ -42,13 +42,19 @@ def _bearer(authorization: str | None) -> str:
 async def current_user(authorization: str | None = Header(default=None)) -> User:
     token = _bearer(authorization)
     try:
-        user_id = decode_access_token(token)
+        user_id, signed_in_at = decode_access_token(token)
     except AuthError as e:
         raise _unauthorized("invalid token") from e
+    return await user_since(user_id, signed_in_at)
+
+
+async def user_since(user_id: uuid.UUID, signed_in_at: datetime) -> User:
     async with system_session() as s:
         user = await s.get(User, user_id)
     if not user:
         raise _unauthorized("unknown user")
+    if user.password_changed_at and signed_in_at < user.password_changed_at:
+        raise _unauthorized("your password was changed, so sign in again")
     return user
 
 
