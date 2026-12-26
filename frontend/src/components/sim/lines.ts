@@ -1,8 +1,35 @@
 import { useQuery } from "@tanstack/react-query";
+import { useSyncExternalStore } from "react";
 import { api, type S } from "@/api/client";
 
 export type Line = { who: "you" | "agent"; text: string; status?: string; at: number };
 type Said = { body: string; sent_at: string };
+
+/*
+ * What was said in a simulator, kept while the page is open: you leave it to decide a request, and come back to see what
+ * the customer was told. A reply that arrives while you're away is kept too.
+ */
+const kept = new Map<string, unknown>();
+const readers = new Set<() => void>();
+const changed = () => readers.forEach((r) => r());
+const listen = (r: () => void) => {
+  readers.add(r);
+  return () => void readers.delete(r);
+};
+
+export function useKept<T>(key: string, initial: T): [T, (next: T | ((now: T) => T)) => void] {
+  const read = () => (kept.has(key) ? (kept.get(key) as T) : initial);
+  const set = (next: T | ((now: T) => T)) => {
+    kept.set(key, typeof next === "function" ? (next as (now: T) => T)(read()) : next);
+    changed();
+  };
+  return [useSyncExternalStore(listen, () => kept.get(key) as T | undefined) ?? initial, set];
+}
+
+export function clearSimulators() {
+  kept.clear();
+  changed();
+}
 
 /** The conversation with what the business said afterwards, unprompted: a manager's decision comes after the reply. */
 export function withLater(lines: Line[], said: Said[]): Line[] {

@@ -3,7 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { ChatSim } from "@/components/sim/ChatSim";
 import { EmailSim } from "@/components/sim/EmailSim";
 import { PhoneSim } from "@/components/sim/PhoneSim";
+import { clearSimulators } from "@/components/sim/lines";
 import { renderWithApp } from "@/test/render";
+
+afterEach(() => act(clearSimulators));
 
 type Answer = { status?: number; body: unknown; xml?: boolean };
 function respond(handler: (url: string, init?: RequestInit) => Answer) {
@@ -31,6 +34,17 @@ test("a decision made later shows up in the chat", async () => {
   await type("Message as a website visitor", "Refund $300");
   await screen.findByText("Your refund has been processed.");
   expect(screen.getAllByRole("listitem").map((x) => x.textContent)).toEqual(["Refund $300", `${HOLD}pending approval`, "Your refund has been processed."]);
+});
+
+test("a conversation is still there after deciding its request on another page", async () => {
+  respond((url, init) => (init?.method !== "POST" ? { body: [] } : { body: url.endsWith("/sessions") ? { session_id: "s1" } : { text: HOLD, status: "pending_approval" } }));
+  const { unmount } = renderWithApp(<ChatSim slug="n" />);
+  await type("Message as a website visitor", "Refund $300");
+  await screen.findByText(HOLD);
+  unmount();
+  renderWithApp(<ChatSim slug="n" />);
+  expect(screen.getByText("Refund $300")).toBeInTheDocument();
+  expect(screen.getByText(HOLD)).toBeInTheDocument();
 });
 
 test("each thing said in a phone call is its own turn", async () => {

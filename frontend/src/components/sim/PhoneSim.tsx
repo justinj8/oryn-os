@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ApiError, DEMO, api, getAuth, type S } from "@/api/client";
 import { cx } from "@/components/ui";
 import { Composer, Thread } from "./ChatSim";
-import { useSentTo, withLater, type Line } from "./lines";
+import { useKept, useSentTo, withLater, type Line } from "./lines";
 
 /** Posts the exact form payloads Twilio sends, to the real webhook handlers. A call's turns are numbered, as Twilio's are. */
 async function twilio(path: string, form: Record<string, string>, turn = 0): Promise<string> {
@@ -27,17 +27,22 @@ function detail(text: string): unknown {
   }
 }
 
+const HUNG_UP = { sid: "", turn: 0 };
+const NONE: Line[] = [];
+
 export function PhoneSim({ slug }: { slug: string }) {
-  const [mode, setMode] = useState<"sms" | "voice">("sms");
-  const [phone] = useState(() => `+1555${Math.floor(1000000 + Math.random() * 8999999)}`);
-  const [call, setCall] = useState({ sid: "", turn: 0 });
-  const [lines, setLines] = useState<Line[]>([]);
+  const [mode, setMode] = useKept<"sms" | "voice">(`${slug}/phone/mode`, "sms");
+  const [fresh] = useState(() => `+1555${Math.floor(1000000 + Math.random() * 8999999)}`);
+  const [phone, setPhone] = useKept(`${slug}/phone/number`, fresh);
+  const [call, setCall] = useKept(`${slug}/phone/call`, HUNG_UP);
+  const [lines, setLines] = useKept<Line[]>(`${slug}/phone`, NONE);
   const [busy, setBusy] = useState(false);
   const add = (line: Omit<Line, "at">) => setLines((l) => [...l, { ...line, at: Date.now() }]);
   const later = useSentTo(phone, mode, lines[0]?.at ?? null);
 
   async function send(text: string) {
     setBusy(true);
+    setPhone(phone);
     try {
       if (mode === "sms") {
         add({ who: "you", text });
@@ -68,7 +73,7 @@ export function PhoneSim({ slug }: { slug: string }) {
               onClick={() => {
                 setMode(m);
                 setLines([]);
-                setCall({ sid: "", turn: 0 });
+                setCall(HUNG_UP);
               }}
               className={cx("rounded px-2 py-0.5", mode === m ? "bg-ink text-paper" : "text-ink-2")}
             >

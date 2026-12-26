@@ -1,13 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
 import { Send } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, type S } from "@/api/client";
 import { Button, cx } from "@/components/ui";
-import { withLater, type Line } from "./lines";
+import { useKept, withLater, type Line } from "./lines";
 
 export function Thread({ lines }: { lines: Omit<Line, "at">[] }) {
+  const list = useRef<HTMLOListElement>(null);
+  useEffect(() => {
+    if (list.current) list.current.scrollTop = list.current.scrollHeight; // the newest line is the one to read
+  }, [lines.length]);
   return (
-    <ol className="flex h-72 flex-col gap-2 overflow-y-auto rounded-xl bg-fill p-3" aria-live="polite">
+    <ol ref={list} className="flex h-72 flex-col gap-2 overflow-y-auto rounded-xl bg-fill p-3" aria-live="polite">
       {lines.map((l, i) => (
         <li key={i} className={cx("max-w-[85%] rounded-lg px-3 py-2 text-sm", l.who === "you" ? "self-end bg-ink text-paper" : "self-start border border-line bg-panel")}>
           {l.text}
@@ -36,9 +40,11 @@ export function Composer({ onSend, busy, placeholder }: { onSend: (t: string) =>
   );
 }
 
+const NONE: Line[] = [];
+
 export function ChatSim({ slug }: { slug: string }) {
-  const [session, setSession] = useState<string | null>(null);
-  const [lines, setLines] = useState<Line[]>([]);
+  const [session, setSession] = useKept<string | null>(`${slug}/chat/session`, null);
+  const [lines, setLines] = useKept<Line[]>(`${slug}/chat`, NONE);
   const [busy, setBusy] = useState(false);
   const add = (line: Omit<Line, "at">) => setLines((l) => [...l, { ...line, at: Date.now() }]);
   const transcript = useQuery({

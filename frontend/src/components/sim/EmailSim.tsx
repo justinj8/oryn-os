@@ -1,13 +1,13 @@
 import { useState, type FormEvent } from "react";
 import { api, type S } from "@/api/client";
 import { Button, ErrorNote } from "@/components/ui";
-import { useSentTo, withLater } from "./lines";
+import { useKept, useSentTo, withLater } from "./lines";
 
 export function EmailSim({ slug }: { slug: string }) {
   const [from, setFrom] = useState("ann.lee@example.com");
   const [subject, setSubject] = useState("Question about my service");
   const [body, setBody] = useState("What is your refund policy?");
-  const [reply, setReply] = useState<{ to: string; text: string; at: number } | null>(null);
+  const [reply, setReply] = useKept<{ to: string; text: string; at: number } | null>(`${slug}/email`, null);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   async function submit(e: FormEvent) {
