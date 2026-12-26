@@ -50,20 +50,8 @@ async def talk(
                 agent_role=agent_key,
                 started_by_user_id=ctx.user_id,
             )
-    except WorkflowUpdateFailedError as e:
-        if "conversation is closed" in str(e.cause):
-            raise HTTPException(status.HTTP_409_CONFLICT, "This conversation has just ended. Send it again.") from e
-        why = "The agent couldn't answer. Try again in a minute, with the same message_id."
-        log.warning("talk.failed", channel=channel, error=type(e.cause).__name__)
-    except (TimeoutError, WorkflowUpdateRPCTimeoutOrCancelledError) as e:
-        why = (
-            "The agent hasn't replied yet. Its reply will join this conversation when it's ready. Sending the same "
-            "message_id again waits for that reply; it doesn't ask twice."
-        )
-        log.warning("talk.no_reply", channel=channel, error=type(e).__name__)
-    except RPCError as e:
-        why = "Agents can't be reached right now. Try again in a minute, with the same message_id."
-        log.warning("talk.unreachable", channel=channel, error=str(e.status))
+    except (TimeoutError, WorkflowUpdateFailedError, WorkflowUpdateRPCTimeoutOrCancelledError, RPCError) as e:
+        why = _why(e)
     run_id = await _run_of(ctx, channel, external_id, began)
     if reply is None or run_id is None:
         raise HTTPException(
@@ -77,6 +65,21 @@ async def talk(
             headers={"Retry-After": "10"},
         )
     return reply, run_id
+
+
+def _why(e: BaseException) -> str:
+    """Why there is no reply, and what to do about it."""
+    log.warning("talk.no_reply", error=type(e).__name__, detail=str(e)[:200])
+    if isinstance(e, WorkflowUpdateFailedError):
+        if "conversation is closed" in str(e.cause):
+            raise HTTPException(status.HTTP_409_CONFLICT, "This conversation has just ended. Send it again.") from e
+        return "The agent couldn't answer. Try again in a minute, with the same message_id."
+    if isinstance(e, RPCError):
+        return "Agents can't be reached right now. Try again in a minute, with the same message_id."
+    return (
+        "The agent hasn't replied yet. If its reply comes later, it joins this conversation. Sending the same "
+        "message_id again is safe: the agent isn't asked twice."
+    )
 
 
 async def _run_of(ctx: TenantContext, channel: str, external_id: str, began: datetime) -> uuid.UUID | None:

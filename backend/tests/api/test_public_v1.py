@@ -9,6 +9,7 @@ from oryn.api import talk as talk_module
 from oryn.core.db import owner_session
 from oryn.core.tenancy import Role
 from oryn.models import Agent, AgentRole, Span
+from oryn.services import conversations
 from tests.factories import auth_headers, make_api_key, make_member, make_tenant
 from tests.orchestration.wf_helpers import worker
 
@@ -142,6 +143,15 @@ async def test_a_slow_reply_is_a_503_that_says_where_to_find_it(api, temporal_en
     assert "hasn't replied yet" in late["message"] and late["message_id"]
     got = (await api.get(f"/v1/sessions/{late['session_id']}/messages", headers=key)).json()
     assert got["run_id"] == late["run_id"] and "30 days" in got["messages"][-1]["text"]
+
+
+async def test_nobody_answering_is_a_503_too(api, tenant, monkeypatch) -> None:
+    """Through the real ``send_message``, whichever of the two waits gives up first."""
+    monkeypatch.setattr(conversations, "REPLY_TIMEOUT_S", 1.0, raising=False)
+    monkeypatch.setattr(talk_module, "REPLY_WAIT_S", 3.0)
+    _, key = await make_api_key(tenant)
+    r = await _send(api, key, await _agent_id(AgentRole.support))  # no worker is running
+    assert r.status_code == 503 and r.json()["detail"]["session_id"]
 
 
 async def test_an_outage_is_a_503_in_plain_words(api, tenant, monkeypatch) -> None:
