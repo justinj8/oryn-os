@@ -3,7 +3,7 @@
 import contextlib
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, Field
@@ -22,6 +22,19 @@ from oryn.services.inputs import Moment, Plain
 
 router = APIRouter(prefix="/api/schedules", tags=["schedules"])
 
+WorkflowState = Literal["on", "off", "archived"]
+# Why "Run now" started nothing, in words.
+NOT_STARTED = {
+    "off": "its workflow is off; turn the workflow on first",
+    "archived": "its workflow is archived; bring the workflow back first",
+}
+
+
+def workflow_state(wf: Workflow | None) -> WorkflowState | None:
+    if wf is None:
+        return None
+    return "archived" if wf.archived_at is not None else "on" if wf.enabled else "off"
+
 
 class ScheduleOut(BaseModel):
     id: uuid.UUID
@@ -30,6 +43,7 @@ class ScheduleOut(BaseModel):
     target: str
     workflow_id: uuid.UUID | None
     workflow_name: str | None = None
+    workflow_state: WorkflowState | None = None  # nothing runs unless it is on; none for an agent's task
     payload: dict[str, Any]
     agent_role: str | None
     goal: str | None
@@ -55,15 +69,19 @@ class ScheduleOut(BaseModel):
     created_at: datetime
 
     @classmethod
-    def of(cls, s: Schedule, workflow_name: str | None, now: datetime) -> "ScheduleOut":
-        nxt = [t for t, skipped in svc.upcoming(s, now, now + timedelta(days=366), limit=12) if not skipped][:3]
+    def of(cls, s: Schedule, wf: Workflow | None, now: datetime) -> "ScheduleOut":
+        state = workflow_state(wf)
+        nxt: list[datetime] = []
+        if s.enabled and state in (None, "on"):
+            nxt = [t for t, skipped in svc.upcoming(s, now, now + timedelta(days=366), limit=12) if not skipped][:3]
         return cls(
             id=s.id,
             name=s.name,
             enabled=s.enabled,
             target=s.target,
             workflow_id=s.workflow_id,
-            workflow_name=workflow_name,
+            workflow_name=wf.name if wf else None,
+            workflow_state=state,
             payload=s.payload or {},
             agent_role=s.agent_role,
             goal=s.goal,
@@ -85,7 +103,7 @@ class ScheduleOut(BaseModel):
             last_fired_at=s.last_fired_at,
             last_run_id=s.last_run_id,
             last_outcome=s.last_outcome,
-            next_runs=nxt if s.enabled else [],
+            next_runs=nxt,
             created_at=s.created_at,
         )
 
@@ -149,16 +167,20 @@ async def _get(s, schedule_id: uuid.UUID) -> Schedule:
 async def _out(s, sched: Schedule) -> ScheduleOut:
     wf = await s.get(Workflow, sched.workflow_id) if sched.workflow_id else None
     await s.refresh(sched)
-    return ScheduleOut.of(sched, wf.name if wf else None, datetime.now(UTC))
+    return ScheduleOut.of(sched, wf, datetime.now(UTC))
 
 
 @router.get("", response_model=list[ScheduleOut])
 async def list_schedules(ctx: TenantContext = Depends(require_role(Role.viewer))) -> list[ScheduleOut]:
     now = datetime.now(UTC)
     async with tenant_session(ctx.tenant_id) as s:
-        names = dict((await s.execute(select(Workflow.id, Workflow.name))).all())
-        rows = (await s.execute(select(Schedule).order_by(Schedule.name))).scalars().all()
-        return [ScheduleOut.of(r, names.get(r.workflow_id) if r.workflow_id else None, now) for r in rows]
+        rows = await s.execute(
+            select(Schedule, Workflow)
+            .outerjoin(Workflow, Workflow.id == Schedule.workflow_id)
+            .where(Workflow.archived_at.is_(None))  # put away with its workflow, and back when it comes back
+            .order_by(Schedule.name)
+        )
+        return [ScheduleOut.of(sched, wf, now) for sched, wf in rows.tuples()]
 
 
 class DefaultsOut(BaseModel):
@@ -388,9 +410,11 @@ async def run_now(
     async with tenant_session(ctx.tenant_id) as s:
         sched = await _get(s, schedule_id)
         prepared = await svc.prepare_run(s, sched, datetime.now(UTC), manual=True, started_by=ctx.user_id)
+        if prepared.run_input is None or prepared.workflow_id is None:
+            wf = await s.get(Workflow, sched.workflow_id) if sched.workflow_id else None
+            why = NOT_STARTED.get(workflow_state(wf) or "", "what it runs no longer exists")
+            raise HTTPException(status.HTTP_409_CONFLICT, f"couldn't start it: {why}")
         await record_audit(s, ctx, "schedule.run_now", "schedule", sched.id)
-    if prepared.run_input is None or prepared.workflow_id is None:
-        raise HTTPException(status.HTTP_409_CONFLICT, f"couldn't start it: {prepared.outcome.replace('_', ' ')}")
     await client.start_workflow(
         OrynRunWorkflow.run, prepared.run_input, id=prepared.workflow_id, task_queue=get_task_queue()
     )

@@ -7,8 +7,21 @@ from sqlalchemy import select
 
 from oryn.core.db import owner_session
 from oryn.core.tenancy import Role
-from oryn.models import Agent, AgentRole, Approval, ApprovalStatus, Conversation, Event, Run, RunStatus, SbContact
+from oryn.models import (
+    Agent,
+    AgentRole,
+    Approval,
+    ApprovalStatus,
+    Conversation,
+    Event,
+    Run,
+    RunStatus,
+    SbContact,
+    Workflow,
+)
 from tests.factories import auth_headers, make_member, make_tenant
+from tests.orchestration.wf_helpers import GOLDEN
+from tests.workflow_factory import make_workflow
 
 
 async def _run(tenant, title: str, status: RunStatus = RunStatus.completed, minutes_ago: int = 0) -> uuid.UUID:
@@ -208,6 +221,27 @@ async def test_an_agent_hit_opens_that_agent(api, tenant) -> None:
 
 
 # ---- paging -------------------------------------------------------------------------------------
+
+
+async def test_archived_workflows_and_their_schedules_are_left_out(api, tenant) -> None:
+    h = auth_headers(await make_member(tenant, Role.admin), tenant)
+    body = {**GOLDEN, "name": "Invoice sweep"}
+    wid = await make_workflow(tenant, body)
+    cadence = {"kind": "daily", "times": ["09:00"]}
+    task = {"name": "Invoice sweep at nine", "target": "workflow", "workflow_id": str(wid), "cadence": cadence}
+    assert (await api.post("/api/schedules", headers=h, json=task)).status_code == 201
+
+    async def found() -> list[tuple[str, str]]:
+        hits = (await api.get("/api/search", params={"q": "invoice"}, headers=h)).json()
+        return [(x["kind"], x["subtitle"]) for x in hits]
+
+    assert await found() == [("workflow", "Runs on lead.created"), ("schedule", "Every day at 09:00")]
+    async with owner_session() as s:
+        (await s.get(Workflow, wid)).enabled = False
+    assert await found() == [("workflow", "Turned off"), ("schedule", "Its workflow is off")]
+    async with owner_session() as s:
+        (await s.get(Workflow, wid)).archived_at = datetime.now(UTC)
+    assert await found() == []
 
 
 async def test_paging_never_skips_runs_that_started_together(api, tenant) -> None:

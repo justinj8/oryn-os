@@ -12,13 +12,13 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 
 from oryn.api.deps import TenantContext, require_role
 from oryn.core.audit import record_audit
 from oryn.core.db import tenant_session
 from oryn.core.tenancy import Role
-from oryn.models import Approval, ApprovalStatus, Run, RunStatus, SbCalendarEvent, Schedule
+from oryn.models import Approval, ApprovalStatus, Run, RunStatus, SbCalendarEvent, Schedule, Workflow
 from oryn.scheduling.cadence import CadenceError, zone
 from oryn.services import schedules as svc
 from oryn.services.inputs import Plain
@@ -109,7 +109,13 @@ async def calendar(
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from e
 
         if "scheduled" in wanted and end > now:
-            for sched in (await s.execute(select(Schedule).where(Schedule.enabled.is_(True)))).scalars():
+            on = and_(Workflow.enabled.is_(True), Workflow.archived_at.is_(None))
+            due = (
+                select(Schedule)
+                .outerjoin(Workflow, Workflow.id == Schedule.workflow_id)
+                .where(Schedule.enabled.is_(True), or_(Schedule.workflow_id.is_(None), on))
+            )
+            for sched in (await s.execute(due)).scalars():
                 for at, skipped in svc.upcoming(sched, max(start, now), end, limit=200, now=now):
                     items.append(
                         CalendarItem(

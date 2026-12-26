@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select, true
 
 from oryn.api.deps import TenantContext, require_role
 from oryn.core.db import tenant_session
@@ -78,29 +78,36 @@ async def search(
             for a in agents.scalars()
         ]
         workflows = await s.execute(
-            select(Workflow).where(text_matches(Workflow.name, q)).order_by(Workflow.name).limit(limit)
+            select(Workflow)
+            .where(text_matches(Workflow.name, q), Workflow.archived_at.is_(None))
+            .order_by(Workflow.name)
+            .limit(limit)
         )
         hits += [
             SearchHit(
                 kind="workflow",
                 id=str(w.id),
                 title=w.name,
-                subtitle=f"Runs on {w.trigger_event}",
+                subtitle=f"Runs on {w.trigger_event}" if w.enabled else "Turned off",
                 href=f"/workflows/{w.id}",
             )
             for w in workflows.scalars()
         ]
         schedules = await s.execute(
-            select(Schedule).where(text_matches(Schedule.name, q)).order_by(Schedule.name).limit(limit)
+            select(Schedule, func.coalesce(Workflow.enabled, true()))
+            .outerjoin(Workflow, Workflow.id == Schedule.workflow_id)
+            .where(text_matches(Schedule.name, q), Workflow.archived_at.is_(None))
+            .order_by(Schedule.name)
+            .limit(limit)
         )
         hits += [
             SearchHit(
                 kind="schedule",
                 id=str(t.id),
                 title=t.name,
-                subtitle=describe_schedule(t) if t.enabled else "Paused",
+                subtitle="Paused" if not t.enabled else describe_schedule(t) if runs else "Its workflow is off",
                 href=f"/schedules/{t.id}",
             )
-            for t in schedules.scalars()
+            for t, runs in schedules.tuples()
         ]
     return hits

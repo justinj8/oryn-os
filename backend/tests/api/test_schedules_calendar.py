@@ -257,11 +257,44 @@ async def test_turning_the_workflow_back_on_clears_why_it_did_not_run(api, tenan
     (sched,) = (await api.get("/api/schedules", headers=h)).json()
     await api.patch(f"/api/workflows/{wid}", headers=h, json={"enabled": False})
     r = await api.post(f"/api/schedules/{sched['id']}/run-now", headers=h)
-    assert r.status_code == 409 and "workflow off" in r.text
+    assert r.status_code == 409 and "its workflow is off" in r.text
     async with owner_session() as s:
         (await s.get(Schedule, uuid.UUID(sched["id"]))).last_outcome = "workflow_off"
     await api.patch(f"/api/workflows/{wid}", headers=h, json={"enabled": True})
     assert (await api.get(f"/api/schedules/{sched['id']}", headers=h)).json()["last_outcome"] is None
+
+
+async def test_a_schedule_whose_workflow_is_off_or_archived_shows_no_runs(api, tenant, temporal_env) -> None:
+    h = await _h(tenant)
+    wid = (await api.post("/api/workflows", headers=h, json=_every(0))).json()["id"]
+    (sched,) = (await api.get("/api/schedules", headers=h)).json()
+    task = (await api.post("/api/schedules", headers=h, json=TASK)).json()
+    assert (sched["workflow_state"], len(sched["next_runs"])) == ("on", 3)
+    assert task["workflow_state"] is None
+    now = datetime.now(UTC)
+    month = {"start": now.isoformat(), "end": (now + timedelta(days=30)).isoformat(), "layers": "scheduled"}
+
+    async def coming_up() -> set[str]:
+        items = (await api.get("/api/calendar", headers=h, params=month)).json()["items"]
+        return {i["schedule_id"] for i in items}
+
+    assert await coming_up() == {sched["id"], task["id"]}
+
+    await api.patch(f"/api/workflows/{wid}", headers=h, json={"enabled": False})
+    off = next(x for x in (await api.get("/api/schedules", headers=h)).json() if x["id"] == sched["id"])
+    # Still on itself, so it picks up again with the workflow, but nothing will run until then.
+    assert (off["enabled"], off["workflow_state"], off["next_runs"]) == (True, "off", [])
+    assert await coming_up() == {task["id"]}
+
+    await api.patch(f"/api/workflows/{wid}", headers=h, json={"archived": True})
+    assert [x["id"] for x in (await api.get("/api/schedules", headers=h)).json()] == [task["id"]]
+    kept = (await api.get(f"/api/schedules/{sched['id']}", headers=h)).json()
+    assert (kept["workflow_state"], kept["next_runs"]) == ("archived", [])
+    r = await api.post(f"/api/schedules/{sched['id']}/run-now", headers=h)
+    assert r.status_code == 409 and "archived" in r.json()["detail"]
+    assert await coming_up() == {task["id"]}
+    async with owner_session() as s:
+        assert (await s.execute(select(AuditLog).where(AuditLog.action == "schedule.run_now"))).first() is None
 
 
 async def test_a_timetable_that_never_runs_cannot_be_saved(api, tenant) -> None:
