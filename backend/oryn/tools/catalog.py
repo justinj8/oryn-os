@@ -226,7 +226,16 @@ def register_catalog(reg: ToolRegistry) -> None:
     add("crm.upsert_contact", "Create or update a contact.", ContactIn, upsert_contact, R.medium, True, K.crm)
     add("crm.add_note", "Add a note to a contact.", AddNoteIn, add_note, R.medium, True, K.crm)
     add("crm.create_deal", "Create a sales deal for a contact.", CreateDealIn, create_deal, R.medium, True, K.crm)
-    add("calendar.book", "Book an appointment in an open slot.", BookIn, book, R.medium, True, K.calendar)
+    add(
+        "calendar.book",
+        "Book an appointment in an open slot. If the slot is no longer available, someone else just took it: "
+        "look for slots again and offer or book another time.",
+        BookIn,
+        book,
+        R.medium,
+        True,
+        K.calendar,
+    )
     add("calendar.cancel", "Cancel a booked appointment.", CancelIn, cancel, R.medium, True, K.calendar)
     add("messaging.send_email", "Send an email.", SendEmailIn, send_email, R.medium, True, K.email)
     add("messaging.send_sms", "Send an SMS.", SendSmsIn, send_sms, R.medium, True, K.sms)

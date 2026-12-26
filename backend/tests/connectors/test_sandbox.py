@@ -1,10 +1,12 @@
+import asyncio
 import random
+from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
 from sqlalchemy import func, select
 
-from oryn.connectors.base import ContactIn, DealIn
+from oryn.connectors.base import ContactIn, DealIn, Slot
 from oryn.connectors.errors import NonRetryableConnectorError, RetryableConnectorError
 from oryn.connectors.faults import FaultInjector
 from oryn.connectors.sandbox.billing import SandboxBilling
@@ -13,6 +15,7 @@ from oryn.connectors.sandbox.crm import SandboxCRM
 from oryn.connectors.sandbox.database import SandboxDatabase
 from oryn.connectors.sandbox.docs import SandboxDocs
 from oryn.connectors.sandbox.messaging import SandboxMessaging
+from oryn.core.db import tenant_session
 from oryn.models import SbCalendarEvent, SbDocument, SbMessage
 from tests.connectors.conftest import FIXED_NOW
 
@@ -43,14 +46,53 @@ async def test_find_slots_business_hours_and_skips_booked(session, tenant, no_fa
     assert slots[0].starts_at not in {s.starts_at for s in again}
 
 
+async def test_one_slot_booked_many_times_at_once_goes_to_one_customer(tenant, no_faults) -> None:
+    async with tenant_session(tenant.id) as s:
+        slot = (await _cal(s, tenant, no_faults).find_slots(30, 5, "any"))[0]
+    ready = asyncio.Barrier(12)
+
+    async def book(i: int) -> str:
+        async with tenant_session(tenant.id) as s:
+            await ready.wait()
+            try:
+                await _cal(s, tenant, no_faults).book(slot, f"Customer {i}", None, idempotency_key=f"k{i}")
+            except NonRetryableConnectorError as e:
+                # The transaction is still usable, so the agent can go on and offer another time.
+                assert (await s.execute(select(func.count()).select_from(SbDocument))).scalar_one() == 0
+                return str(e)
+            await asyncio.sleep(0.05)  # hold the slot uncommitted, as a step that is still working does
+            return "booked"
+
+    results = await asyncio.gather(*(book(i) for i in range(12)))
+    assert sorted(results) == ["booked"] + ["slot no longer available"] * 11
+
+
+async def test_a_slot_another_step_is_still_booking_is_not_waited_for_long(tenant, no_faults, monkeypatch) -> None:
+    from oryn.connectors.sandbox import calendar
+
+    monkeypatch.setattr(calendar, "SLOT_WAIT", "200ms")
+    async with tenant_session(tenant.id) as first, tenant_session(tenant.id) as second:
+        slot = (await _cal(first, tenant, no_faults).find_slots(30, 5, "any"))[0]
+        await _cal(first, tenant, no_faults).book(slot, "First", None, idempotency_key="k1")
+        with pytest.raises(NonRetryableConnectorError, match="slot no longer available"):
+            await _cal(second, tenant, no_faults).book(slot, "Second", None, idempotency_key="k2")
+
+
+async def test_a_time_without_an_offset_is_the_business_local_time(session, tenant, no_faults) -> None:
+    nine, half_past = datetime(2026, 11, 17, 9, 0), datetime(2026, 11, 17, 9, 30)
+    cal = _cal(session, tenant, no_faults)
+    b = await cal.book(Slot(starts_at=nine, ends_at=half_past), "Consult", None, idempotency_key="k1")
+    assert b.starts_at.astimezone(UTC) == datetime(2026, 11, 17, 14, 0, tzinfo=UTC)
+    with pytest.raises(NonRetryableConnectorError, match="end after it starts"):
+        await cal.book(Slot(starts_at=half_past, ends_at=nine), "Backwards", None, idempotency_key="k2")
+
+
 async def test_find_slots_prefers_afternoon(session, tenant, no_faults) -> None:
     slots = await _cal(session, tenant, no_faults).find_slots(30, 5, "afternoon")
     assert slots[0].starts_at.astimezone(slots[0].starts_at.tzinfo).hour >= 17  # 12:00 ET == 17:00 UTC
 
 
 def test_fault_injector_rate_one_always_raises() -> None:
-    import asyncio
-
     f = FaultInjector(1.0, 0, random.Random(1))
     with pytest.raises(RetryableConnectorError, match="injected"):
         asyncio.run(f.maybe_fail("op"))

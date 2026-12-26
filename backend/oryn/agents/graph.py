@@ -54,6 +54,18 @@ def _signature(call: ToolCall) -> str:
     return call.name + json.dumps(call.arguments, sort_keys=True, default=str)
 
 
+def _times_called(turn: list[ToolCall], call: ToolCall, actions: set[str]) -> int:
+    """How often this exact call was made in the turn. For a lookup, count from the last action: booking,
+    or losing, a slot changes what looking for slots returns."""
+    sig, n = _signature(call), 0
+    for c in turn:
+        if _signature(c) == sig:
+            n += 1
+        elif c.name in actions and call.name not in actions:
+            n = 0
+    return n
+
+
 def _normalize(question: str) -> str:
     return " ".join(question.lower().split())
 
@@ -79,6 +91,7 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
     inp = scope.inp
     specs = deps.registry.specs_for(agent.allowed_tools)
     allowed = {s.name for s in specs}
+    actions = {s.name for s in specs if s.side_effect}
 
     mult = scope.budget_multiplier
     caps = (MAX_AGENT_ITERATIONS * mult, scope.max_tokens * mult, scope.max_cost * mult)
@@ -181,7 +194,7 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
         executed = list(state["executed"])
         out: GraphState = {}
         calls = list(state["queued_calls"])
-        turn_sigs = [_signature(c) for c, _ in _calls_with_results(_turn(messages))]
+        turn_calls = [c for c, _ in _calls_with_results(_turn(messages))]
         for i, call in enumerate(calls):
             deps.heartbeat()
             if out.get("status"):  # an earlier call ended the step; answer the rest so history stays valid
@@ -244,7 +257,7 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
                     continue  # the answer becomes its tool_result when it comes back
                 messages.append(_tool_msg(call, asked))
             else:
-                repeats = turn_sigs.count(_signature(call))
+                repeats = _times_called(turn_calls, call, actions)
                 if repeats >= REPEAT_WARN_AT:
                     span = await deps.spans.start(
                         SpanKind.decision, f"repeat detected: {name}", call.arguments, scope.agent_span, scope.agent_id
