@@ -33,7 +33,8 @@ test("in the demo an agent can be drafted, created, edited and restored", async 
   await demoRequest("POST", `/api/agents/${made.id}/versions/1/restore`);
   versions = await get<S["AgentVersionOut"][]>(`/api/agents/${made.id}/versions`);
   expect(versions[0]).toMatchObject({ version: 3, note: "Restored version 1" });
-  await expect(demoRequest("POST", `/api/agents/${made.id}/practice`, {}, { goal: "x" })).rejects.toThrow(/real system/);
+  const { run_id } = (await demoRequest("POST", `/api/agents/${made.id}/practice`, {}, { goal: "Chase overdue invoices" })) as S["PracticeOut"];
+  expect(await get<S["RunDetail"]>(`/api/runs/${run_id}`)).toMatchObject({ kind: "practice", title: "Practice: Dunning" });
   await demoRequest("DELETE", `/api/agents/${made.id}`);
   expect((await get<S["AgentOut"][]>("/api/agents")).some((a) => a.id === made.id)).toBe(false);
 });

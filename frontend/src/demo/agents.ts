@@ -1,24 +1,10 @@
-/**
- * Making agents in the hosted demo: templates, a keyword drafter, keys, history, usage and a
- * scorecard read from the recorded runs. Kept in memory, like the scheduled tasks. Practice runs
- * need the real system (there's no agent loop in the browser).
- */
+/** Making and changing agents: templates, a keyword drafter, history, what uses them, and a scorecard from their runs. */
 import type { S } from "@/api/client";
 import { keyFrom } from "@/components/agents/form";
-
-type Agent = S["AgentOut"];
-type Version = S["AgentVersionOut"];
-type Detail = S["RunDetail"];
-type Span = S["SpanOut"];
-
-export class DemoAgentError extends Error {
-  constructor(
-    public status: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
+import { isLive } from "./engine";
+import type { FlowStep } from "./flow";
+import type { Req, Route } from "./router";
+import { DemoError, audit, db, me, now, nowMs, uuid, type Agent, type Json, type Run } from "./world";
 
 const DESCRIPTIONS: Record<string, string> = {
   sales: "Qualifies new leads and turns them into deals.",
@@ -108,23 +94,7 @@ export function draftAgent(text: string, taken: string[]): S["AgentDraftResult"]
   };
 }
 
-// ------------------------------------------------------------------ state
-const versions = new Map<string, Version[]>();
-const tests = new Map<string, S["TestOut"][]>();
-function label(e: S["Expectation"]): string {
-  const v = e.value ?? "";
-  return {
-    finishes: "Finishes the task",
-    escalates: "Hands it to a person",
-    uses_tool: `Uses ${v}`,
-    avoids_tool: `Never uses ${v}`,
-    asks_approval_for: `Asks before ${v}`,
-    asks_a_question: "Asks a person a question",
-    hands_off_to: `Hands off to ${v}`,
-    summary_mentions: `Its summary mentions “${v}”`,
-    costs_at_most: `Costs at most $${Number(v.replace("$", "") || 0).toFixed(2)}`,
-  }[e.kind];
-}
+// ---- history ------------------------------------------------------------------------------------------
 const FIELDS = ["name", "description", "model", "fallback_models", "system_prompt", "allowed_tools", "autonomy", "max_tokens_per_run", "max_cost_usd_per_run", "enabled", "channels"] as const;
 const config = (a: Agent) => Object.fromEntries(FIELDS.map((f) => [f, a[f] ?? null]));
 const WORDS: Record<string, string> = { suggest: "Suggests only", act_with_approval: "Asks before acting", autonomous: "Acts on its own" };
@@ -151,52 +121,47 @@ function changes(before: Record<string, unknown> | null, after: Record<string, u
   return out;
 }
 
-function record(a: Agent, by: string | null, note: string): void {
-  const list = versions.get(a.id) ?? [];
+/** Writes down a change to an agent, unless nothing changed. */
+export function record(a: Agent, by: string | null, note: string): boolean {
+  const list = db.agentVersions.get(a.id)?.list ?? [];
   const cfg = config(a);
-  if (list.length && JSON.stringify(list[0].config) === JSON.stringify(cfg)) return;
-  list.unshift({ version: list.length + 1, created_at: new Date().toISOString(), created_by: by, note, changes: changes(list[0]?.config ?? null, cfg), config: cfg });
-  versions.set(a.id, list);
+  if (list.length && JSON.stringify(list[0].config) === JSON.stringify(cfg)) return false;
+  db.agentVersions.put({ id: a.id, list: [{ version: list.length + 1, created_at: now(), created_by: by, note, changes: changes(list[0]?.config ?? null, cfg), config: cfg }, ...list] });
+  return true;
 }
 
-/** Recorded agents predate keys: give each its key and a line about what it's for. */
-export function withKeys(agents: Agent[], since: string): Agent[] {
-  return agents.map((a) => {
-    const out = { ...a, key: a.key ?? a.role, description: a.description ?? DESCRIPTIONS[a.role] ?? "" };
-    if (!versions.has(out.id)) versions.set(out.id, [{ version: 1, created_at: since, created_by: null, note: "Set up with the workspace", changes: ["Created"], config: config(out) }]);
-    return out;
-  });
+/** Recorded agents predate keys: give each its key, a line about what it's for, and a first version. */
+export function seedAgents() {
+  for (const a of db.agents.all()) record(db.agents.put({ ...a, key: a.key ?? a.role, description: a.description || DESCRIPTIONS[a.role] || "" }), null, "Set up with the workspace");
 }
 
-export type DemoWorkflow = { id: string; name: string; definition?: { steps?: { id: string; type: string; role?: string; branches?: { id: string; role?: string }[] }[] } };
+// ---- where it's used and how it's doing -----------------------------------------------------------------
 
-type Ctx = {
-  agents: () => Agent[];
-  setAgents: (a: Agent[]) => void;
-  workflows: DemoWorkflow[];
-  schedules: { id: string; name: string; target: string; agent_role?: string | null; description?: string }[];
-  runs: { detail: Detail; spans: Span[] }[];
-  user: string;
-  need: (role: "operator" | "admin") => void;
-};
-
-function usage(a: Agent, ctx: Ctx): S["AgentUsage"][] {
+function usage(a: Agent): S["AgentUsage"][] {
   const out: S["AgentUsage"][] = [];
-  for (const w of ctx.workflows) {
-    const steps = (w.definition?.steps ?? []).flatMap((s) => (s.type === "parallel" ? (s.branches ?? []) : s.type === "agent" ? [s] : [])).filter((s) => s.role === a.key);
+  for (const w of db.workflows.all()) {
+    const steps = ((w.definition.steps as FlowStep[]) ?? []).flatMap((s) => (s.type === "parallel" ? (s.branches ?? []) : s.type === "agent" ? [s] : [])).filter((s) => s.role === a.key);
     if (steps.length) out.push({ kind: "workflow", id: w.id, name: w.name, detail: `${steps.length === 1 ? "step" : "steps"} ${steps.map((s) => s.id).join(", ")}` });
   }
-  for (const s of ctx.schedules) if (s.target === "agent_task" && s.agent_role === a.key) out.push({ kind: "schedule", id: s.id, name: s.name, detail: s.description ?? "" });
+  for (const s of db.schedules.all()) if (s.target === "agent_task" && s.agent_role === a.key) out.push({ kind: "schedule", id: s.id, name: s.name, detail: s.description });
   return out;
 }
 
-function stats(a: Agent, ctx: Ctx): S["AgentStats"] {
-  const since = Date.now() - 30 * 86_400_000;
-  const mine = ctx.runs.filter((r) => +new Date(r.detail.started_at) >= since && r.spans.some((s) => s.agent_id === a.id && s.kind === "agent"));
+const worked = (a: Agent, r: Run) => r.spans.some((s) => s.agent_id === a.id && s.kind === "agent");
+/** The runs in which it was this agent that chose to remember something. */
+const taught = (a: Agent) =>
+  new Set(db.runs.all().filter((r) => r.spans.some((s) => s.agent_id === a.id && s.kind === "llm_call" && ((s.output?.tool_calls as Json[]) ?? []).some((c) => c.name === "control.remember"))).map((r) => r.id));
+
+function stats(a: Agent, days: number): S["AgentStats"] {
+  const since = new Date(nowMs() - days * 86_400_000).toISOString();
+  const all = db.runs.all().filter((r) => r.detail.started_at >= since && worked(a, r));
+  const mine = all.filter((r) => r.detail.kind !== "practice");
   const cost = mine.reduce((n, r) => n + r.spans.filter((s) => s.agent_id === a.id && s.kind === "llm_call").reduce((m, s) => m + Number(s.cost_usd), 0), 0);
-  const asked = mine.flatMap((r) => r.detail.approvals ?? []);
+  // A request belongs to the agent that was working on that step.
+  const asked = db.approvals.all().filter((x) => mine.some((r) => r.id === x.run_id && r.spans.some((s) => s.kind === "agent" && s.agent_id === a.id && s.name.endsWith(` · ${x.step_id}`))));
+  const runs = taught(a);
   return {
-    days: 30,
+    days,
     runs: mine.length,
     finished: mine.filter((r) => r.detail.status === "completed").length,
     failed: mine.filter((r) => r.detail.status === "failed" || r.detail.status === "escalated").length,
@@ -205,88 +170,65 @@ function stats(a: Agent, ctx: Ctx): S["AgentStats"] {
     cost_usd: cost.toFixed(6),
     avg_cost_usd: mine.length ? (cost / mine.length).toFixed(4) : null,
     last_run_at: mine.map((r) => r.detail.started_at).sort().pop() ?? null,
-    memories: 0,
-    practice_runs: 0,
+    memories: db.memories.all().filter((m) => m.subject_key === `agent:${a.key}` || (m.source_run_id && runs.has(m.source_run_id))).length,
+    practice_runs: all.filter((r) => r.detail.kind === "practice" && !isLive(r)).length,
   };
 }
 
-/** Answers the agent endpoints the recording doesn't have; undefined for anything else. */
-export function agentRequest(method: string, path: string, b: Record<string, unknown>, ctx: Ctx): unknown {
-  const list = ctx.agents();
-  const byId = (id: string) => {
-    const a = list.find((x) => x.id === id);
-    if (!a) throw new DemoAgentError(404, "agent not found");
-    return a;
-  };
-  let m: RegExpMatchArray | null;
-  if (method === "GET" && path === "/api/agents/templates") return TEMPLATES.map(({ keywords: _, ...rest }) => rest);
-  if (method === "POST" && path === "/api/agents/draft") {
-    ctx.need("admin");
-    return draftAgent(String(b.text ?? ""), list.map((a) => a.key));
-  }
-  if (method === "POST" && path === "/api/agents") {
-    ctx.need("admin");
-    const key = String(b.key ?? keyFrom(String(b.name), list.map((a) => a.key)));
-    if (list.some((a) => a.key === key)) throw new DemoAgentError(409, `there's already an agent called '${key}'`);
-    const a = { ...(b as unknown as Agent), id: crypto.randomUUID(), key, model: (b.model as string) || "claude-opus-5-5", channels: [], enabled: true, updated_at: new Date().toISOString() };
-    delete (a as Record<string, unknown>).note;
-    ctx.setAgents([...list, a].sort((x, y) => x.name.localeCompare(y.name)));
-    record(a, ctx.user, String(b.note || "Created"));
-    return a;
-  }
-  if ((m = path.match(/^\/api\/agents\/([^/]+)\/(usage|stats|versions)$/)) && method === "GET") {
-    const a = byId(m[1]);
-    return m[2] === "usage" ? usage(a, ctx) : m[2] === "stats" ? stats(a, ctx) : versions.get(a.id) ?? [];
-  }
-  if ((m = path.match(/^\/api\/agents\/([^/]+)\/versions\/(\d+)\/restore$/)) && method === "POST") {
-    ctx.need("admin");
-    const a = byId(m[1]);
-    const v = (versions.get(a.id) ?? []).find((x) => x.version === Number(m![2]));
-    if (!v) throw new DemoAgentError(404, "version not found");
-    if (JSON.stringify(v.config) === JSON.stringify(config(a))) throw new DemoAgentError(409, `it's already the same as version ${v.version}`);
-    Object.assign(a, v.config, { updated_at: new Date().toISOString() });
-    record(a, ctx.user, `Restored version ${v.version}`);
-    return a;
-  }
-  if ((m = path.match(/^\/api\/agents\/([^/]+)\/tests(?:\/(.+))?$/))) {
-    const a = byId(m[1]);
-    const mine = tests.get(a.id) ?? [];
-    if (method === "GET" && !m[2]) return { tests: mine, latest: null };
-    if (m[2] === "run" || m[2] === "suggest") throw new DemoAgentError(403, "Tests run as practice runs, which need the real system; this hosted demo replays a recording.");
-    ctx.need("admin");
-    if (method === "POST" && !m[2]) {
-      const t = { ...(b as unknown as S["TestOut"]), id: crypto.randomUUID(), labels: (b.expectations as S["Expectation"][]).map(label), last: null };
-      tests.set(a.id, [...mine, t]);
-      return t;
-    }
-    const t = mine.find((x) => x.id === m![2]);
-    if (!t) throw new DemoAgentError(404, "test not found");
-    if (method === "PATCH") {
-      Object.assign(t, b, b.expectations ? { labels: (b.expectations as S["Expectation"][]).map(label) } : {});
-      return t;
-    }
-    if (method === "DELETE") {
-      tests.set(a.id, mine.filter((x) => x.id !== t.id));
-      return null;
-    }
-  }
-  if ((m = path.match(/^\/api\/agents\/([^/]+)\/practice$/)) && method === "POST")
-    throw new DemoAgentError(403, "Practice runs need the real system; this hosted demo replays a recording.");
-  if ((m = path.match(/^\/api\/agents\/([^/]+)$/)) && method === "PATCH") {
-    ctx.need("admin");
-    const a = byId(m[1]);
-    const { note, ...rest } = b;
-    Object.assign(a, rest, { updated_at: new Date().toISOString() });
-    record(a, ctx.user, String(note ?? ""));
-    return a;
-  }
-  if ((m = path.match(/^\/api\/agents\/([^/]+)$/)) && method === "DELETE") {
-    ctx.need("admin");
-    const a = byId(m[1]);
-    const used = usage(a, ctx);
-    if (used.length) throw new DemoAgentError(409, `${a.name} is still used by ${used.slice(0, 3).map((u) => u.name).join(", ")}. Change those first, or turn it off instead.`);
-    ctx.setAgents(list.filter((x) => x.id !== a.id));
-    return null;
-  }
-  return undefined;
+// ---- the API ----------------------------------------------------------------------------------------------
+
+export function agent(id: string): Agent {
+  const a = db.agents.get(id);
+  if (!a) throw new DemoError(404, "agent not found");
+  return a;
 }
+const taken = () => db.agents.all().map((a) => a.key);
+
+function create({ body: { note, ...b } }: Req): Agent {
+  const key = String(b.key || keyFrom(String(b.name), taken()));
+  if (taken().includes(key)) throw new DemoError(409, `there's already an agent called '${key}'`);
+  const a = db.agents.put({ ...(b as unknown as Agent), id: uuid(), key, model: (b.model as string) || "claude-opus-5-5", channels: [], enabled: true, updated_at: now() });
+  record(a, me().name, String(note || "Created"));
+  audit("agent.created", "agent", a.id, null, { name: a.name, key, role: a.role });
+  return a;
+}
+
+function update({ id, body: { note, ...b } }: Req): Agent {
+  const before = agent(id);
+  const a = db.agents.put({ ...before, ...(b as Partial<Agent>), updated_at: now() });
+  audit("agent.updated", "agent", id, Object.fromEntries(Object.keys(b).map((k) => [k, String((before as Json)[k])])), Object.fromEntries(Object.entries(b).map(([k, v]) => [k, String(v)])));
+  record(a, me().name, String(note ?? ""));
+  return a;
+}
+
+function restore({ id, part }: Req): Agent {
+  const a = agent(id);
+  const v = db.agentVersions.get(id)?.list.find((x) => x.version === Number(part));
+  if (!v) throw new DemoError(404, "version not found");
+  const back = { ...a, ...(v.config as Partial<Agent>), updated_at: now() };
+  if (!record(back, me().name, `Restored version ${v.version}`)) throw new DemoError(409, `it's already the same as version ${v.version}`);
+  audit("agent.restored", "agent", id, null, { version: v.version });
+  return db.agents.put(back);
+}
+
+function remove({ id }: Req) {
+  const a = agent(id);
+  const used = usage(a);
+  if (used.length) throw new DemoError(409, `${a.name} is still used by ${used.slice(0, 3).map((u) => u.name).join(", ")}${used.length > 3 ? " and more" : ""}. Change those first, or turn it off instead.`);
+  db.agents.remove(id);
+  audit("agent.deleted", "agent", id, { name: a.name, key: a.key });
+}
+
+export const agentRoutes: Route[] = [
+  ["GET", "/api/agents", null, () => db.agents.all().sort((a, b) => a.name.localeCompare(b.name))],
+  ["POST", "/api/agents", "admin", create],
+  ["GET", "/api/agents/templates", null, () => TEMPLATES.map(({ keywords: _, ...rest }) => rest)],
+  ["POST", "/api/agents/draft", "admin", (r) => draftAgent(String(r.body.text ?? ""), taken())],
+  ["GET", "/api/agents/:id", null, (r) => agent(r.id)],
+  ["PATCH", "/api/agents/:id", "admin", update],
+  ["DELETE", "/api/agents/:id", "admin", remove],
+  ["GET", "/api/agents/:id/usage", null, (r) => usage(agent(r.id))],
+  ["GET", "/api/agents/:id/stats", null, (r) => stats(agent(r.id), Number(r.query.days ?? 30))],
+  ["GET", "/api/agents/:id/versions", null, (r) => db.agentVersions.get(agent(r.id).id)?.list ?? []],
+  ["POST", "/api/agents/:id/versions/:part/restore", "admin", restore],
+];

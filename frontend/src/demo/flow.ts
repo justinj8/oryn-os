@@ -1,0 +1,522 @@
+/**
+ * Plays any workflow definition step by step, the way the real run does (backend/oryn/orchestration/run_workflow.py):
+ * agents and their handoffs, conditions, approvals, waits, messages, and what happens when a step fails or a limit is hit.
+ */
+import type { S } from "@/api/client";
+import { POLICY, describe, money, needsApproval, type Need, type Policy } from "./approvals";
+import { evaluate } from "./conditions";
+import { act, closeSpan, end, openRun, program, span, start, type Ask, type Decision, type Program } from "./engine";
+import { DEMO_MODELS } from "./models";
+import { nextMove, type Move, type State } from "./scripts";
+import { TOOL, latency, message, outage, pretendTool } from "./tools";
+import { TOOLS, db, emit, now, nowMs, uuid, type Agent, type Json, type Run, type Thread } from "./world";
+
+export type FailurePolicy = { then: "stop" | "skip" | "goto" | "ask"; retries: number; goto?: string | null; ask_role?: S["Role"] };
+export type FlowStep = {
+  id: string;
+  type: "agent" | "condition" | "approval" | "wait" | "notify" | "parallel";
+  next?: string | null;
+  role?: string;
+  goal?: string;
+  model?: string | null;
+  on_failure?: FailurePolicy | null;
+  if?: string;
+  then?: string;
+  else?: string;
+  description?: string;
+  min_role?: S["Role"];
+  seconds?: number;
+  channel?: "email" | "sms";
+  template?: string;
+  to?: string | null;
+  branches?: FlowStep[];
+};
+export type Definition = {
+  name: string;
+  trigger: { event: string; filter?: Json };
+  steps: FlowStep[];
+  policies?: { approval?: Partial<Policy>; escalation?: { timeout_seconds?: number }; on_failure?: FailurePolicy | null; limits?: { max_cost_usd?: number | null; max_agent_steps?: number } };
+};
+type FlowInput = {
+  definition: Definition;
+  practice?: boolean;
+  /** Unsaved agent settings to try, by agent key (agent tests). */
+  overrides?: Record<string, Partial<Agent>>;
+  /** A tool that is down on the first attempt at a step, for a run that needs a person's help. */
+  down?: string;
+};
+
+// ---- one agent working ------------------------------------------------------------------------------
+
+export type Ctx = { runId: string; trigger: Json; policy: Policy; practice: boolean; overrides: Record<string, Partial<Agent>>; down?: string; blackboard: Json; threads: Record<string, Thread>; done: Record<string, Json>; conversation?: string };
+export type Pending = { kind: "action" | "question"; tool: string; args: Json; need: Need; options: string[] };
+export type Result =
+  | { status: "finished"; summary: string; reply: string | null; outcome: string | null; value: number; cost: number }
+  | { status: "handoff"; summary: string; role: string; goal: string; context: Json; cost: number }
+  | { status: "pending"; summary: string; pending: Pending; cost: number }
+  | { status: "escalated" | "failed"; summary: string; cost: number }
+  | { status: "over_budget"; summary: string; detail: string; usage: Json; cost: number };
+
+const ATTEMPTS = 4;
+const THINK_MS = 380;
+const TOOL_MS = 160;
+const permitted = (a: Agent) => TOOLS.filter((t) => a.allowed_tools.some((p) => p === t.name || (p.endsWith(".*") && t.name.startsWith(p.slice(0, -1))))).map((t) => t.name);
+
+const newThread = (): Thread => ({ calls: [], texts: [], turn: 0, tokens: 0, cost: 0, extensions: 0 });
+export const thread = (c: Ctx, key: string) => (c.threads[key] ??= newThread());
+
+/** Works on one step until the agent finishes, hands over, needs a person or can't go on. */
+export function* agentStep(c: Ctx, key: string, role: string, goal: string, opts: { model?: string | null; inbound?: string | null; resume?: boolean } = {}): Program<Result> {
+  const agent = yield* act(() => {
+    const a = db.agents.all().find((x) => x.key === role && x.enabled);
+    return a ? { ...a, ...c.overrides[role] } : null;
+  }, 60);
+  if (!agent) return { status: "failed", summary: `no enabled ${role} agent is configured`, cost: 0 };
+  const t = thread(c, key);
+  for (let attempt = 1; ; attempt++) {
+    const before = structuredClone(t);
+    const out = yield* attemptStep(c, t, agent, key, goal, opts, attempt);
+    if (!("transient" in out)) return out;
+    if (attempt === ATTEMPTS) return { status: "failed", summary: out.transient, cost: 0 };
+    Object.assign(t, before);
+    yield* act(() => span(c.runId, { kind: "retry", name: `retry ${key} (attempt ${attempt + 1})`, status: "error", input: { attempt: attempt + 1 }, output: { attempt: attempt + 1 }, attempt: attempt + 1 }), 400 * 2 ** attempt);
+  }
+}
+
+function* attemptStep(c: Ctx, t: Thread, agent: Agent, key: string, goal: string, opts: { model?: string | null; inbound?: string | null; resume?: boolean }, attempt: number): Program<Result | { transient: string }> {
+  const model = opts.model || agent.model;
+  const tools = permitted(agent);
+  const inside = yield* act(() => span(c.runId, { kind: "agent", name: `${agent.name} · ${key}`, agent_id: agent.id, status: "running", input: { goal, resume: !!opts.resume, inbound: opts.inbound ?? null }, ended_at: null, attempt }));
+  const note = (kind: string, name: string, input: Json | null, output: Json | null) => act(() => span(c.runId, { kind, name: name.slice(0, 200), parent_span_id: inside, agent_id: agent.id, input, output }));
+  const spent = { tokens: 0, cost: 0 };
+  const close = function* <R extends Result>(out: R): Program<R> {
+    const bad = out.status === "escalated" || out.status === "failed";
+    yield* act(() => closeSpan(c.runId, inside, { status: out.status === "pending" ? "pending_action" : out.status, summary: out.summary }, bad ? "error" : "ok"));
+    return { ...out, cost: spent.cost };
+  };
+
+  while (true) {
+    const times = 1 + t.extensions;
+    const [maxTokens, maxCost] = [agent.max_tokens_per_run * times, Number(agent.max_cost_usd_per_run) * times];
+    if (t.tokens > maxTokens || t.cost > maxCost) {
+      const reason = t.tokens > maxTokens ? "tokens" : "cost";
+      const detail = reason === "tokens" ? `${t.tokens.toLocaleString("en-US")} of ${maxTokens.toLocaleString("en-US")} tokens` : `$${t.cost.toFixed(4)} of $${maxCost.toFixed(2)}`;
+      const usage = { reason, tokens: t.tokens, cost_usd: t.cost.toFixed(6), max_tokens: maxTokens, max_cost_usd: maxCost.toFixed(2) };
+      return yield* close({ status: "over_budget", summary: `Paused: per-step budget reached (${detail}).`, detail, usage, cost: 0 });
+    }
+
+    const next = nextMove(agent.role, { stepKey: key, goal, trigger: c.trigger, blackboard: c.blackboard, thread: t, tools } satisfies State);
+    const id = `replay_${t.calls.length * 2 + 1}`;
+    const llm = think(model, t, goal, c, next, id);
+    yield* act(() => span(c.runId, { ...llm, parent_span_id: inside, agent_id: agent.id, started_at: new Date(nowMs() - THINK_MS * 0.9).toISOString() }), THINK_MS);
+    for (const s of [t, spent]) {
+      s.tokens += llm.input_tokens + llm.output_tokens;
+      s.cost += Number(llm.cost_usd);
+    }
+    const { name, args } = next;
+    const call = { id, name, args, result: null as Json | null };
+    t.calls.push(call);
+
+    if (name === "control.finish")
+      return yield* close({ status: "finished", summary: String(args.summary), reply: (args.reply as string) ?? null, outcome: (args.outcome as string) ?? null, value: Number(args.outcome_value_usd ?? 0), cost: 0 });
+    if (name === "control.escalate_to_human") return yield* close({ status: "escalated", summary: `Escalated: ${args.reason}`, cost: 0 });
+    if (name === "control.handoff") {
+      call.result = { ok: true };
+      return yield* close({ status: "handoff", summary: `Handed off to ${args.role}: ${args.goal}`, role: String(args.role), goal: String(args.goal), context: (args.context as Json) ?? {}, cost: 0 });
+    }
+    if (name === "control.update_blackboard") {
+      Object.assign(c.blackboard, args.facts);
+      call.result = { ok: true };
+      continue;
+    }
+    if (name === "control.remember") {
+      if (!c.practice) yield* act(() => remember(args, c.runId));
+      call.result = { ok: true };
+      continue;
+    }
+    if (name === "control.ask_human") {
+      if (c.practice) {
+        yield* note("decision", `practice: would ask a person: ${args.question}`, args, { options: [] });
+        call.result = { answered: false, practice: true, note: "Practice run: no one answers questions here. Continue with your best judgment." };
+        continue;
+      }
+      yield* note("decision", `asks a person: ${args.question}`, args, { options: [] });
+      const need: Need = { min_role: "operator", reasons: ["the agent needs information only a person has"] };
+      return yield* close({ status: "pending", summary: "Waiting for an answer", pending: { kind: "question", tool: name, args, need, options: [] }, cost: 0 });
+    }
+    if (!tools.includes(name)) return yield* close({ status: "escalated", summary: `Escalated: tool '${name}' is not available to this agent`, cost: 0 });
+
+    const need = needsApproval(name, args, agent.autonomy, c.policy);
+    const spec = TOOLS.find((x) => x.name === name)!;
+    if (need && c.practice) {
+      const who = { operator: "an operator", admin: "an admin", owner: "the owner" }[need.min_role as string] ?? need.min_role;
+      yield* note("decision", `practice: would ask ${who} to approve ${name} (${need.reasons.join("; ")})`, args, need);
+    } else if (need) {
+      yield* note("decision", `approval required: ${name}`, { args }, need);
+      return yield* close({ status: "pending", summary: `Waiting for approval: ${name}`, pending: { kind: "action", tool: name, args, need, options: [] }, cost: 0 });
+    }
+    if (c.practice && spec.side_effect) {
+      call.result = yield* act(() => {
+        const output = pretendTool(name, args);
+        span(c.runId, { kind: "tool_call", name, parent_span_id: inside, agent_id: agent.id, input: args, output });
+        return output;
+      }, TOOL_MS);
+      continue;
+    }
+    const [res, slow] = yield* callTool(c, name, args, key, attempt, { parent_span_id: inside, agent_id: agent.id });
+    if (slow) {
+      yield* act(() => closeSpan(c.runId, inside, { error: slow }, "error"));
+      return { transient: slow };
+    }
+    call.result = res;
+  }
+}
+
+/** Calls a tool once, however often the step is tried again. Returns its result, or the outage that stopped it. */
+function* callTool(c: Ctx, name: string, args: Json, key: string, attempt: number, on: { parent_span_id: string | null; agent_id: string | null; label?: string }): Program<[Json, string | null]> {
+  const kind = TOOLS.find((t) => t.name === name)?.connector ?? "";
+  const { label = name, ...place } = on;
+  const once = `${key} ${name} ${JSON.stringify(args)}`;
+  const wait = yield* act(() => TOOL_MS + latency(kind));
+  const got = yield* act((): Json => {
+    const down = c.down === name && !key.includes("#") ? `sandbox: simulated outage in ${name} (attempt ${attempt})` : outage(kind, name, attempt);
+    const output = down ? { error: down, class: "retryable" } : (c.done[once] ?? TOOL[name]?.(args) ?? { ok: true });
+    span(c.runId, { kind: "tool_call", name: label, ...place, input: args, output, status: output.error ? "error" : "ok", started_at: new Date(nowMs() - TOOL_MS * 0.8).toISOString(), attempt });
+    return output;
+  }, wait);
+  if (got.class === "retryable") return [got, String(got.error)];
+  if (!got.error && TOOLS.find((t) => t.name === name)?.side_effect) c.done[once] = got;
+  return [got, null];
+}
+
+/** The model call that chose this move: what it read, what it said, and roughly what it cost. */
+function think(model: string, t: Thread, goal: string, c: Ctx, m: Move, id: string) {
+  const size = (v: unknown) => JSON.stringify(v ?? "").length / 4;
+  const input_tokens = Math.round(600 + size(goal) + size(c.trigger) + t.calls.reduce((n, x) => n + 22 + size(x.args) + Math.min(400, size(x.result)), 0));
+  const output_tokens = Math.round(20 + size(m.args));
+  const price = DEMO_MODELS.find((x) => x.id === model);
+  const cost = (input_tokens * Number(price?.input_usd_per_mtok ?? 4) + output_tokens * Number(price?.output_usd_per_mtok ?? 20)) / 1e6;
+  return {
+    kind: "llm_call",
+    name: model,
+    input: { messages: 1 + t.texts.length + 2 * t.calls.length },
+    output: { text: "", tool_calls: [{ id, name: m.name, arguments: m.args }], stop_reason: "tool_use" },
+    input_tokens,
+    output_tokens,
+    cost_usd: cost.toFixed(6),
+    simulated: true,
+  };
+}
+
+function remember(args: Json, runId: string) {
+  const same = db.memories.all().find((m) => m.subject_key === args.subject_key && m.content === args.fact);
+  if (!same) db.memories.put({ id: uuid(), scope: String(args.scope ?? "contact"), subject_key: String(args.subject_key), content: String(args.fact), source_run_id: runId, created_at: now() });
+}
+
+/** What the agent is told once a person has decided. */
+export function settleCall(t: Thread, d: Decision, p: Pending, done: Json | null, applied: Json) {
+  const call = t.calls[t.calls.length - 1];
+  if (p.kind === "question") call.result = d.approved && d.response?.answer ? { answered: true, answer: d.response.answer } : { answered: false, note: `No one answered${d.comment ? ` (${d.comment})` : ""}. Continue with your best judgment.` };
+  else if (!d.approved) call.result = { approved: false, declined: true, comment: d.comment };
+  else call.result = { approved: true, ...done, ...(applied !== p.args && { edited_by_human: true, requested_args: p.args, applied_args: applied }), ...(d.comment && { comment: d.comment }) };
+}
+
+/** Carries out an approved action, as edited. The error that stopped it for good, if any, comes back in the result. */
+export function* carryOut(c: Ctx, p: Pending, d: Decision, key: string): Program<{ done: Json; applied: Json }> {
+  const applied = (d.response?.edited_args as Json | undefined) ?? p.args;
+  if (applied !== p.args) yield* act(() => span(c.runId, { kind: "decision", name: `approved with edits: ${describe(p.tool, applied)}`, input: { requested: p.args, applied }, output: { requested: p.args, applied } }));
+  for (let attempt = 1; ; attempt++) {
+    const [done, down] = yield* callTool(c, p.tool, applied, key, attempt, { parent_span_id: null, agent_id: null, label: `${p.tool} (approved)` });
+    if (!down || attempt === ATTEMPTS + 2) return { done, applied };
+    yield* act(() => null, 400 * 2 ** attempt);
+  }
+}
+
+const MINUTES: Record<string, number> = { meeting_booked: 20, deal_created: 10, ticket_resolved: 12, lead_nurtured: 5, report_delivered: 45, invoice_collected: 15 };
+export function outcome(runId: string, type: string, value: number) {
+  const run = db.runs.get(runId)!;
+  run.detail.outcomes.push({ type, value_usd: value.toFixed(2), minutes_saved: MINUTES[type] ?? 0, occurred_at: now() });
+  db.runs.put(run);
+}
+
+// ---- the whole workflow -----------------------------------------------------------------------------
+
+type Ending = { status: S["RunStatus"]; summary: string; error: string | null };
+/** Ends the run early, or fails a step (which its failure policy may still rescue). */
+class Stop extends Error {
+  constructor(
+    public ending: Ending,
+    public step = false,
+  ) {
+    super(ending.summary);
+  }
+}
+const stop = (status: S["RunStatus"], summary: string, error: string | null = null) => new Stop({ status, summary, error });
+const failed = (status: S["RunStatus"], summary: string, error: string | null = null) => new Stop({ status, summary, error }, true);
+
+class Flow {
+  summaries: string[] = [];
+  handled = new Set<string>();
+  steps = 0;
+  cost = 0;
+  allowed: number | null;
+  c: Ctx;
+  d: Definition;
+
+  constructor(
+    public runId: string,
+    public input: FlowInput,
+    trigger: Json,
+  ) {
+    this.d = input.definition;
+    this.allowed = this.d.policies?.limits?.max_cost_usd ?? null;
+    this.c = { runId, trigger, policy: { ...POLICY, ...this.d.policies?.approval }, practice: !!input.practice, overrides: input.overrides ?? {}, down: input.down, blackboard: {}, threads: {}, done: {} };
+  }
+
+  note = (kind: string, name: string, data: Json, status = "ok") => act(() => span(this.runId, { kind, name, input: data, output: data, status }), 80);
+  *ask(a: Partial<Ask> & Pick<Ask, "step_id" | "kind" | "description" | "risk_reasons">): Program<Decision> {
+    const timeout_s = this.d.policies?.escalation?.timeout_seconds;
+    return (yield { ask: { action_tool: null, action_args: {}, options: [], min_role: "operator", timeout_s, ...a } }) as Decision;
+  }
+
+  /** Before each agent works: past the run's spending limit, a person must allow more. */
+  *budget(key: string): Program {
+    const step = this.d.policies?.limits?.max_cost_usd;
+    while (step && this.allowed !== null && this.cost >= this.allowed) {
+      const [spent, limit, raised] = [this.cost, this.allowed, this.cost + step];
+      const r = yield* this.ask({
+        step_id: key,
+        kind: "budget",
+        action_args: { spent_usd: Number(spent.toFixed(6)), limit_usd: Number(limit.toFixed(6)) },
+        description: `This run has spent $${spent.toFixed(4)}, past its $${limit.toFixed(2)} limit. Let it spend $${step.toFixed(2)} more (up to $${raised.toFixed(2)})?`,
+        risk_reasons: [`run-wide cost limit of $${limit.toFixed(2)} reached`],
+      });
+      if (!r.approved) throw stop("escalated", `Stopped: the run reached its $${limit.toFixed(2)} cost limit.`);
+      this.allowed = raised;
+    }
+  }
+
+  *agent(role: string, goal: string, key: string, model?: string | null, depth = 0): Program {
+    const most = this.d.policies?.limits?.max_agent_steps ?? 25;
+    if (++this.steps > most) throw stop("escalated", `Stopped: more than ${most} agent steps in one run (handoffs and retries count).`);
+    let resume = false;
+    while (true) {
+      yield* this.budget(key);
+      const out: Result = yield* agentStep(this.c, key, role, goal, { model, resume });
+      this.cost += out.cost;
+      const t = thread(this.c, key);
+      if (out.status === "pending") {
+        const p = out.pending;
+        const d = yield* this.ask({
+          step_id: key,
+          kind: p.kind,
+          action_tool: p.tool,
+          action_args: p.args,
+          options: p.options,
+          description: p.kind === "question" ? String(p.args.question) : describe(p.tool, p.args),
+          risk_reasons: p.need.reasons,
+          min_role: p.need.min_role,
+        });
+        if (p.kind === "action" && d.approved) {
+          const { done, applied } = yield* carryOut(this.c, p, d, key);
+          if (done.error) throw failed("failed", `Failed at step '${key.split(/[.#]/)[0]}': ${done.error}`, String(done.error));
+          settleCall(t, d, p, done, applied);
+        } else settleCall(t, d, p, null, p.args);
+        resume = true;
+        continue;
+      }
+      if (out.status === "over_budget") {
+        if (this.c.practice) throw stop("escalated", `Practice ended: the ${role} agent reached its limit (${out.detail}).`);
+        const d = yield* this.ask({ step_id: key, kind: "budget", action_args: out.usage, description: `The ${role} agent reached its limit on '${key}' (${out.detail}). Let it keep going?`, risk_reasons: [out.summary] });
+        if (!d.approved) throw stop("escalated", `Stopped: the ${role} agent reached its limit on '${key}'.`);
+        t.extensions++;
+        resume = false;
+        continue;
+      }
+      if (out.status === "finished") {
+        if (depth) this.handled.add(role);
+        this.summaries.push(out.summary);
+        const { outcome: type, value } = out;
+        if (type && !this.c.practice) yield* act(() => outcome(this.runId, type, value));
+        return;
+      }
+      if (out.status === "handoff") {
+        this.summaries.push(out.summary);
+        if (depth === 3) throw failed("escalated", `Escalated: handoff depth exceeded 3 (${role} → ${out.role})`);
+        yield* this.note("handoff", `${role} → ${out.role}`, { goal: out.goal, context: out.context });
+        Object.assign(this.c.blackboard, out.context);
+        return yield* this.agent(out.role, out.goal, `${key}.h${depth + 1}`, null, depth + 1);
+      }
+      if (out.status === "failed") throw failed("failed", `Failed at step '${key.split(/[.#]/)[0]}': ${out.summary}`, out.summary);
+      throw failed(out.status, out.summary);
+    }
+  }
+
+  /** Tries a step under its failure policy. Returns the step to jump to, if the policy says so. */
+  *guarded(id: string, label: string, policy: FailurePolicy, attempt: (key: string) => Program): Program<string | null> {
+    for (let n = 1; ; n++) {
+      let failure: Ending;
+      try {
+        yield* attempt(n === 1 ? id : `${id}#${n}`);
+        return null;
+      } catch (e) {
+        if (!(e instanceof Stop) || !e.step) throw e;
+        failure = e.ending;
+      }
+      const f = failure.summary;
+      yield* this.note("decision", `${id} failed (attempt ${n}): ${f}`, { policy: { ...policy }, attempt: n }, "error");
+      if (n <= policy.retries) continue;
+      if (policy.then === "stop" || this.c.practice) throw new Stop(failure);
+      if (policy.then === "skip") {
+        this.summaries.push(`Skipped '${id}' after it failed: ${f}`);
+        return null;
+      }
+      if (policy.then === "goto") {
+        this.summaries.push(`'${id}' failed (${f}); continued at '${policy.goto}'.`);
+        return policy.goto ?? null;
+      }
+      const why = f.replace(/^Escalated: /, "");
+      const d = yield* this.ask({
+        step_id: id,
+        kind: "failure",
+        action_args: { attempt: n, summary: f },
+        options: ["retry", "skip", "stop"],
+        description: label,
+        risk_reasons: [why.charAt(0).toUpperCase() + why.slice(1), ...(n > 1 ? [`This was attempt ${n}.`] : [])],
+        min_role: policy.ask_role ?? "operator",
+      });
+      const choice = d.approved ? d.response?.choice : "stop";
+      if (choice === "retry") continue;
+      if (choice === "skip") {
+        this.summaries.push(`Skipped '${id}' after it failed (decided by a person): ${f}`);
+        return null;
+      }
+      throw new Stop({ ...failure, summary: f + (d.timed_out ? " No one decided in time, so the run stopped." : " A person chose to stop.") });
+    }
+  }
+
+  policy = (s: FlowStep, group?: FlowStep): FailurePolicy => s.on_failure ?? group?.on_failure ?? this.d.policies?.on_failure ?? { then: "stop", retries: 0 };
+  work = (s: FlowStep, id = s.id, group?: FlowStep) => {
+    const goal = (s.goal ?? "").trim().replace(/\.$/, "");
+    const label = goal ? `The ${s.role} agent couldn't ${goal[0].toLowerCase()}${goal.slice(1)}` : `The ${s.role} agent couldn't finish '${s.id}'`;
+    return this.guarded(id, label, this.policy(s, group), (key) => this.agent(s.role!, s.goal ?? "", key, s.model));
+  };
+
+  *notify(s: FlowStep, key: string): Program {
+    const [t, b, channel] = [this.c.trigger, this.c.blackboard, s.channel ?? "email"];
+    const { subject, body } = render(s.template ?? "", t, b);
+    const to = s.to ? render(s.to, t, b).body : ((channel === "email" ? (t.email ?? b.contact_email) : (t.phone ?? b.contact_phone)) as string | undefined);
+    const done = yield* act((): string | null => {
+      if (!to) {
+        span(this.runId, { kind: "notify", name: `notify skipped: no ${channel} address`, status: "error" });
+        return null;
+      }
+      const down = this.c.practice ? null : outage(channel, `messaging.send_${channel}`, key.includes("#") ? 2 : 1);
+      if (down) return down;
+      if (!this.c.practice) message({ channel, to_addr: to, subject: channel === "email" ? subject : null, body });
+      span(this.runId, { kind: "notify", name: `${channel} → ${to}`, input: { subject, template: s.template }, output: { subject, template: s.template } });
+      return null;
+    }, 300);
+    if (done) throw failed("failed", `Failed at step '${s.id}': ${done}`, done);
+  }
+
+  *run(): Program<Ending> {
+    const { steps } = this.d;
+    const after = (s: FlowStep) => s.next ?? steps[steps.indexOf(s) + 1]?.id ?? "end";
+    let at = steps[0]?.id ?? "end";
+    let ending: Ending = { status: "completed", summary: "", error: null };
+    try {
+      while (at !== "end") {
+        const s = steps.find((x) => x.id === at)!;
+        if (s.type === "agent" && this.handled.has(s.role!)) {
+          this.handled.clear();
+          yield* this.note("decision", `${s.id}: ${s.role} already handled via handoff — skipped`, {});
+          at = after(s);
+          continue;
+        }
+        if (s.type === "condition") {
+          const result = evaluate(s.if!, { trigger: this.c.trigger, blackboard: this.c.blackboard });
+          at = (result ? s.then : s.else) ?? "end";
+          yield* this.note("decision", `${s.id}: ${s.if} → ${at}`, { result });
+          continue;
+        }
+        this.handled.clear();
+        let jump: string | null = null;
+        if (s.type === "agent") jump = yield* this.work(s);
+        else if (s.type === "parallel") for (const b of s.branches ?? []) yield* this.work(b, `${s.id}.${b.id}`, s);
+        else if (s.type === "notify") jump = yield* this.guarded(s.id, `The ${s.channel === "sms" ? "text" : "email"} '${(s.template ?? "").replace(/_/g, " ")}' couldn't be sent`, this.policy(s), (key) => this.notify(s, key));
+        else if (s.type === "wait") {
+          yield* this.note("wait", `wait ${s.seconds}s`, { seconds: s.seconds });
+          const until = yield* act(() => nowMs() + (this.c.practice ? 500 : Math.max(1, s.seconds ?? 0) * 1000));
+          yield { until };
+        } else if (s.type === "approval") {
+          const description = s.description ?? "";
+          if (this.c.practice) yield* this.note("decision", `practice: would ask a person: ${description}`, {});
+          else {
+            const d = yield* this.ask({ step_id: s.id, kind: "gate", description, risk_reasons: ["workflow requires approval"], min_role: s.min_role ?? "operator" });
+            if (!d.approved) {
+              this.summaries.push(`Stopped: '${description}' was not approved${d.comment ? ` (${d.comment})` : ""}.`);
+              break;
+            }
+          }
+        }
+        at = jump ?? after(s);
+      }
+    } catch (e) {
+      if (!(e instanceof Stop)) throw e;
+      ending = e.ending;
+      this.summaries.push(ending.summary);
+    }
+    return { ...ending, summary: this.summaries.join(" ") || "Completed." };
+  }
+}
+
+const TEMPLATES: Record<string, [string, string]> = {
+  nurture: ["Thanks for reaching out, {{first_name}}", "Hi {{first_name}}, thanks for your interest! We'll send a few helpful resources and follow up when you're ready to talk."],
+  follow_up: ["Following up, {{first_name}}", "Hi {{first_name}}, just checking in on your recent request. Reply any time."],
+  appointment_reminder: ["Appointment reminder", "Hi {{first_name}}, a reminder about your upcoming appointment. Reply to reschedule."],
+  payment_reminder: ["Payment reminder", "Hi {{first_name}}, a friendly reminder that an invoice is past due."],
+  thank_you: ["Thank you!", "Hi {{first_name}}, thank you for choosing us."],
+};
+function render(template: string, trigger: Json, blackboard: Json) {
+  const name = String(trigger.name ?? blackboard.contact_name ?? "there");
+  const scope: Json = { trigger, blackboard, name, first_name: name.split(" ")[0] };
+  const [subject, body] = TEMPLATES[template] ?? [template.replace(/_/g, " ").replace(/^./, (x) => x.toUpperCase()), template];
+  const fill = (s: string) => s.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_, path: string) => String(path.split(".").reduce<unknown>((v, k) => (v as Json | undefined)?.[k], scope) ?? ""));
+  return { subject: fill(subject), body: fill(body) };
+}
+
+// ---- starting and stopping ----------------------------------------------------------------------------
+
+program("flow", function* (job) {
+  const flow = new Flow(job.run_id, job.input as unknown as FlowInput, structuredClone(job.input.trigger as Json));
+  const ending = yield* flow.run();
+  yield* act(() => {
+    const run = db.runs.get(job.run_id)!;
+    run.detail.blackboard = flow.c.blackboard;
+    if (ending.status === "failed") undo(run);
+    end(run, ending.status, ending.summary, ending.error);
+  }, 120);
+});
+
+/** A run that failed or was cancelled gives back the appointments it had booked. */
+export function undo(run: Run) {
+  for (const s of run.spans.filter((x) => x.kind === "tool_call" && x.name.startsWith("calendar.book") && x.status === "ok")) {
+    const booking = db.calendar.get(s.output?.id as string);
+    if (booking?.status !== "confirmed") continue;
+    db.calendar.put({ ...booking, status: "cancelled" });
+    span(run.id, { kind: "decision", name: `compensated: cancelled booking ${booking.id}` });
+  }
+}
+
+type Extra = Omit<FlowInput, "definition"> & { run?: Partial<Run>; kind?: string; workflow_id?: string | null };
+export function startFlow(definition: Definition, title: string, trigger: Json, { run: more, kind = "workflow", workflow_id = null, ...input }: Extra = {}): Run {
+  const run = openRun({ title: title.slice(0, 300), kind, workflow_id }, { trigger, ...more });
+  start("flow", run.id, { definition: structuredClone(definition), trigger, ...input } as unknown as Json);
+  emit("run.updated", run.id);
+  return run;
+}
+
+/** Whether an event is one the workflow wants: every filter field must match, compared as text. */
+export const wants = (d: Definition, payload: Json) => Object.entries(d.trigger.filter ?? {}).every(([k, v]) => String(payload[k] ?? "") === String(v));
+export { money };

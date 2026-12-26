@@ -1,0 +1,114 @@
+/** Runs and the requests waiting for a person: reading them, starting them, stopping them and deciding. */
+import type { S } from "@/api/client";
+import { decide } from "./approvals";
+import { end, isLive, stopJobs } from "./engine";
+import { startFlow, undo, wants, type Definition } from "./flow";
+import type { Query, Route } from "./router";
+import { DemoError, audit, db, me, omit, uuid, type Json, type Run, type Workflow } from "./world";
+
+const words = (status: string) => status.replace(/_/g, " ");
+export const newest = () => db.runs.all().sort((a, b) => b.detail.started_at.localeCompare(a.detail.started_at));
+export const matches = (title: string, q: unknown) => !q || title.toLowerCase().includes(String(q).trim().toLowerCase());
+export const requests = () => db.approvals.all().sort((a, b) => b.requested_at.localeCompare(a.requested_at));
+
+function find(id: string): Run {
+  const run = db.runs.get(id);
+  if (!run) throw new DemoError(404, "run not found");
+  return run;
+}
+
+const summary = ({ detail }: Run): S["RunOut"] => omit(detail, "blackboard", "approvals", "outcomes", "live_state");
+
+function list(q: Query): S["RunPage"] {
+  const wanted = newest().filter((r) => (!q.status || r.detail.status === q.status) && matches(r.detail.title, q.q) && (!q.before || r.detail.started_at < String(q.before)));
+  const limit = Number(q.limit ?? 50);
+  const items = wanted.slice(0, limit).map(summary);
+  return { items, next_cursor: wanted.length > limit ? items[items.length - 1].started_at : null };
+}
+
+const STATUSES = ["running", "waiting_approval", "completed", "failed", "escalated", "cancelled"];
+function counts(q: Query) {
+  const all = db.runs.all().filter((r) => matches(r.detail.title, q.q));
+  return { all: all.length, ...Object.fromEntries(STATUSES.map((s) => [s, all.filter((r) => r.detail.status === s).length])) };
+}
+
+const titleFor = (w: Workflow, p: Json) => {
+  const who = p.name || p.company || p.email || p.subject;
+  return who ? `${w.name} for ${who}` : w.name;
+};
+/** Something happened: every workflow that is on and wants it starts a run about it. */
+export function fire(type: string, payload: Json, by: string | null): string[] {
+  const listening = db.workflows.all().filter((w) => w.enabled && w.trigger_event === type && wants(w.definition as Definition, payload));
+  return listening.map((w) => startFlow(w.definition as Definition, titleFor(w, payload), payload, { run: { started_by: by }, workflow_id: w.id }).id);
+}
+
+function cancel(id: string) {
+  const run = find(id);
+  if (!isLive(run)) throw new DemoError(409, `run is already ${words(run.detail.status)}`);
+  const asked = run.detail.status === "waiting_approval";
+  audit("run.cancel_requested", "run", id);
+  stopJobs(id, "The run was cancelled.");
+  undo(run);
+  end(run, "cancelled", asked ? "Run cancelled while waiting for approval." : "Run cancelled.");
+  return { status: "cancel_requested" };
+}
+
+function rerun(id: string): S["IngestOut"] {
+  const run = find(id);
+  if (isLive(run)) throw new DemoError(409, `run is still ${words(run.detail.status)}`);
+  const w = db.workflows.get(run.detail.workflow_id);
+  if (!run.trigger || !w) throw new DemoError(422, "this run has no triggering event to replay");
+  const d = w.definition as Definition;
+  if (!w.enabled || !wants(d, run.trigger)) throw new DemoError(409, "the workflow is turned off or no longer matches this event");
+  const again = startFlow(d, titleFor(w, run.trigger), run.trigger, { run: { started_by: me().id }, workflow_id: w.id });
+  audit("run.rerun", "run", id, null, { run_id: again.id });
+  return { event_id: uuid(), created: true, run_ids: [again.id] };
+}
+
+// ---- live traffic: when switched on, new work keeps arriving as it would from real customers --------
+
+const SAMPLE: { type: string; payload: Json }[] = [
+  { type: "lead.created", payload: { name: "Ari Patel", email: "ari.patel@example.com", phone: "+12025550161", source: "website", need: "heat pump installation", budget_usd: 9200, preferred_time: "morning" } },
+  { type: "lead.created", payload: { name: "Noah Kim", email: "noah.kim@example.com", source: "referral", need: "thermostat replacement", budget_usd: 700 } },
+  { type: "ticket.created", payload: { name: "Lena Ortiz", email: "lena.ortiz@example.com", subject: "Furnace noise", body: "My furnace is making a rattling noise. Is that a problem?" } },
+  { type: "ticket.created", payload: { name: "Marco Silva", email: "marco.silva@example.com", subject: "Opening hours", body: "What are your hours on Saturday?" } },
+  { type: "lead.created", payload: { name: "Ivy Chen", email: "ivy.chen@example.com", phone: "+12025550164", source: "website", need: "duct cleaning", budget_usd: 3400, preferred_time: "afternoon" } },
+];
+type Traffic = { id: string; enabled: boolean; rate_per_min: number };
+const traffic = () => (db.settings.get("traffic") as Traffic | undefined) ?? { id: "traffic", enabled: false, rate_per_min: 4 };
+let next: ReturnType<typeof setTimeout> | undefined;
+/** Live traffic belongs to the tab that has it on screen, so two tabs don't send twice as much. */
+export function flow(done: () => void) {
+  clearTimeout(next);
+  const { enabled, rate_per_min } = traffic();
+  if (!enabled) return;
+  next = setTimeout(() => {
+    const s = SAMPLE[Math.floor(Math.random() * SAMPLE.length)];
+    if (document.visibilityState === "visible") fire(s.type, s.payload, null);
+    done();
+    flow(done);
+  }, 60_000 / rate_per_min);
+}
+
+export const runRoutes = (done: () => void): Route[] => [
+  ["GET", "/api/runs", null, (r) => list(r.query)],
+  ["GET", "/api/runs/counts", null, (r) => counts(r.query)],
+  ["GET", "/api/runs/:id", null, (r) => ({ ...find(r.id).detail, approvals: requests().filter((a) => a.run_id === r.id).reverse() })],
+  ["GET", "/api/runs/:id/spans", null, (r) => find(r.id).spans.slice().sort((a, b) => a.started_at.localeCompare(b.started_at))],
+  ["POST", "/api/runs/:id/cancel", "operator", (r) => cancel(r.id)],
+  ["POST", "/api/runs/:id/rerun", "operator", (r) => rerun(r.id)],
+  ["GET", "/api/approvals", null, (r) => requests().filter((a) => !r.query.status || a.status === r.query.status)],
+  ["POST", "/api/approvals/:id/decision", "operator", (r) => decide(r.id, r.body)],
+  ["POST", "/api/simulate/events", "operator", (r): S["IngestOut"] => ({ event_id: uuid(), created: true, run_ids: fire(String(r.body.type), (r.body.payload as Json) ?? {}, me().id) })],
+  ["GET", "/api/simulate/traffic", null, () => ({ enabled: traffic().enabled, rate_per_min: traffic().rate_per_min })],
+  [
+    "POST",
+    "/api/simulate/traffic",
+    "operator",
+    (r) => {
+      db.settings.put({ id: "traffic", enabled: !!r.body.enabled, rate_per_min: Number(r.body.rate_per_min ?? 4) });
+      flow(done);
+      return { enabled: traffic().enabled, rate_per_min: traffic().rate_per_min };
+    },
+  ],
+];
