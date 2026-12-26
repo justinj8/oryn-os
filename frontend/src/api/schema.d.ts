@@ -309,6 +309,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/approvals/{approval_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Approval
+         * @description One request, whatever became of it, so a link to a decided one can say who decided.
+         */
+        get: operations["get_approval_api_approvals__approval_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/approvals/{approval_id}/decision": {
         parameters: {
             query?: never;
@@ -934,6 +954,9 @@ export interface paths {
         /**
          * Run Tests
          * @description Run the agent's tests as practice runs: on its saved settings, or on ``changes`` not saved yet.
+         *
+         *     Operators may run the tests as the agent is. Trying ``changes`` needs an admin, like saving them:
+         *     they can grant tools and raise caps, and a practice run still reads real data with them.
          */
         post: operations["run_tests_api_agents__agent_id__tests_run_post"];
         delete?: never;
@@ -1767,6 +1790,25 @@ export interface components {
             comment: string | null;
             /** Escalation Level */
             escalation_level: number;
+            /**
+             * Can Decide
+             * @default false
+             */
+            can_decide: boolean;
+            /** Blocked Reason */
+            blocked_reason?: string | null;
+            customer?: components["schemas"]["CustomerOut"] | null;
+            /** Customer Message */
+            customer_message?: string | null;
+            /** About */
+            about?: string | null;
+            /** Agent Name */
+            agent_name?: string | null;
+            /** Agent Note */
+            agent_note?: string | null;
+            /** Decided By Name */
+            decided_by_name?: string | null;
+            escalates_to?: components["schemas"]["Role"] | null;
         };
         /**
          * ApprovalStatus
@@ -2061,6 +2103,17 @@ export interface components {
         /** ConnectorPatch */
         ConnectorPatch: {
             settings: components["schemas"]["FaultSettings"];
+        };
+        /** CustomerOut */
+        CustomerOut: {
+            /** Name */
+            name?: string | null;
+            /** Company */
+            company?: string | null;
+            /** Email */
+            email?: string | null;
+            /** Phone */
+            phone?: string | null;
         };
         /** DaySummary */
         DaySummary: {
@@ -4109,6 +4162,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApprovalOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_approval_api_approvals__approval_id__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                approval_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalOut"];
                 };
             };
             /** @description Validation Error */
