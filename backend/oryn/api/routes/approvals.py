@@ -1,13 +1,13 @@
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from temporalio.client import Client
 
 from oryn.api.deps import TenantContext, require_role
-from oryn.api.routes.runs import ApprovalOut
+from oryn.api.routes.runs import ApprovalOut, approvals_out
 from oryn.core.db import tenant_session
 from oryn.core.tenancy import Role
 from oryn.models import Approval, ApprovalStatus, Run
@@ -28,18 +28,35 @@ class DecisionIn(BaseModel):
 
 @router.get("/approvals", response_model=list[ApprovalOut])
 async def list_approvals(
-    status: ApprovalStatus | None = None, limit: int = 100, ctx: TenantContext = Depends(require_role(Role.viewer))
+    status: ApprovalStatus | None = None,
+    limit: int = Query(100, ge=1),
+    ctx: TenantContext = Depends(require_role(Role.viewer)),
 ) -> list[ApprovalOut]:
     q = (
-        select(Approval, Run.title)
+        select(Approval, Run)
         .join(Run, Run.id == Approval.run_id)
-        .order_by(Approval.requested_at.desc())
+        .order_by(Approval.requested_at.desc(), Approval.id.desc())
         .limit(min(limit, 500))
     )
     if status:
         q = q.where(Approval.status == status)
     async with tenant_session(ctx.tenant_id) as s:
-        return [ApprovalOut.of(a, title) for a, title in await s.execute(q)]
+        return await approvals_out(s, ctx, [(a, run) for a, run in await s.execute(q)])
+
+
+@router.get("/approvals/{approval_id}", response_model=ApprovalOut)
+async def get_approval(approval_id: uuid.UUID, ctx: TenantContext = Depends(require_role(Role.viewer))) -> ApprovalOut:
+    """One request, whatever became of it, so a link to a decided one can say who decided."""
+    return await _one(ctx, approval_id)
+
+
+async def _one(ctx: TenantContext, approval_id: uuid.UUID) -> ApprovalOut:
+    q = select(Approval, Run).join(Run, Run.id == Approval.run_id).where(Approval.id == approval_id)
+    async with tenant_session(ctx.tenant_id) as s:
+        row = (await s.execute(q)).first()
+        if row is None:
+            raise HTTPException(404, "approval not found")
+        return (await approvals_out(s, ctx, [(row[0], row[1])]))[0]
 
 
 @router.post("/approvals/{approval_id}/decision", response_model=ApprovalOut)
@@ -50,7 +67,7 @@ async def decide_route(
     client: Client = Depends(temporal_client),
 ) -> ApprovalOut:
     try:
-        a = await decide(
+        await decide(
             client,
             ctx,
             approval_id,
@@ -62,4 +79,4 @@ async def decide_route(
         )
     except DecisionError as e:
         raise HTTPException(e.status_code, e.detail) from e
-    return ApprovalOut.of(a)
+    return await _one(ctx, approval_id)

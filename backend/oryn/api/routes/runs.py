@@ -1,4 +1,5 @@
 import uuid
+from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -6,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio.client import Client
 
 from oryn.api.deps import TenantContext, require_role
@@ -13,10 +15,12 @@ from oryn.api.routes.webhooks import IngestOut
 from oryn.core.audit import record_audit
 from oryn.core.db import tenant_session
 from oryn.core.tenancy import Role
-from oryn.models import Approval, Event, Outcome, RequestKind, Run, RunStatus, Span
+from oryn.models import Approval, ApprovalStatus, Event, Outcome, RequestKind, Run, RunStatus, Span
 from oryn.orchestration.client import temporal_client
 from oryn.policies.edits import editable_fields
+from oryn.services.decision_rules import blocked_reason, deciders
 from oryn.services.ingest import ingest_event
+from oryn.services.request_context import CustomerOut, RequestContext, request_contexts
 
 router = APIRouter(prefix="/api", tags=["runs"])
 
@@ -89,13 +93,24 @@ class ApprovalOut(BaseModel):
     decided_at: datetime | None
     comment: str | None
     escalation_level: int
+    # What the person deciding needs to see (services/request_context.py), and whether the decision is theirs to make.
+    can_decide: bool = False
+    blocked_reason: str | None = None
+    customer: CustomerOut | None = None
+    customer_message: str | None = None
+    about: str | None = None
+    agent_name: str | None = None
+    agent_note: str | None = None
+    decided_by_name: str | None = None
+    escalates_to: Role | None = None
 
     @classmethod
-    def of(cls, a: Approval, run_title: str | None = None) -> "ApprovalOut":
+    def of(cls, a: Approval, run: Run, blocked: str | None, context: RequestContext) -> "ApprovalOut":
+        pending = a.status == ApprovalStatus.pending
         return cls(
             id=a.id,
             run_id=a.run_id,
-            run_title=run_title,
+            run_title=run.title,
             step_id=a.step_id,
             kind=RequestKind(a.kind).value,
             action_tool=a.action_tool,
@@ -113,7 +128,23 @@ class ApprovalOut(BaseModel):
             decided_at=a.decided_at,
             comment=a.comment,
             escalation_level=a.escalation_level,
+            can_decide=pending and blocked is None,
+            blocked_reason=blocked if pending else None,
+            **vars(context),
         )
+
+
+async def approvals_out(s: AsyncSession, ctx: TenantContext, rows: Sequence[tuple[Approval, Run]]) -> list[ApprovalOut]:
+    """Requests as the person asking sees them. The only way one leaves the API, so every screen says the same."""
+    people = await deciders(s)
+    contexts = await request_contexts(s, rows)
+
+    def blocked(a: Approval, run: Run) -> str | None:
+        if ctx.via == "api_key":
+            return "approvals must be decided by a person signed in to Oryn OS"
+        return blocked_reason(a, run, user_id=ctx.user_id, role=ctx.role, people=people)
+
+    return [ApprovalOut.of(a, run, blocked(a, run), contexts[a.id]) for a, run in rows]
 
 
 class OutcomeOut(BaseModel):
@@ -153,11 +184,11 @@ async def list_runs(
     status_: RunStatus | None = Query(None, alias="status"),
     workflow_id: uuid.UUID | None = None,
     q: str | None = Query(None, max_length=200, description="Case-insensitive match on the run title"),
-    limit: int = 50,
+    limit: int = Query(50, ge=1),
     before: datetime | None = None,
     ctx: TenantContext = Depends(require_role(Role.viewer)),
 ) -> RunPage:
-    limit = max(1, min(limit, 200))
+    limit = min(limit, 200)
     stmt = select(Run).order_by(Run.started_at.desc()).limit(limit + 1)
     if status_:
         stmt = stmt.where(Run.status == status_)
@@ -231,6 +262,7 @@ async def get_run(
             .scalars()
             .all()
         )
+        requests = await approvals_out(s, ctx, [(a, run) for a in approvals])
         outcomes = (await s.execute(select(Outcome).where(Outcome.run_id == run_id))).scalars().all()
     live = None
     if run.status in (RunStatus.running, RunStatus.waiting_approval) and run.kind == "workflow":
@@ -242,7 +274,7 @@ async def get_run(
     return RunDetail(
         **RunOut.of(run).model_dump(),
         blackboard=run.blackboard or {},
-        approvals=[ApprovalOut.of(a) for a in approvals],
+        approvals=requests,
         outcomes=[
             OutcomeOut(
                 type=o.type.value, value_usd=o.value_usd, minutes_saved=o.minutes_saved, occurred_at=o.occurred_at
