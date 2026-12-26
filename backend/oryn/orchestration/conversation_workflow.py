@@ -404,6 +404,7 @@ class ConversationWorkflow:
                 )
             except TimeoutError:
                 if workflow.now() - self.last_activity >= IDLE_TIMEOUT and not self._busy() and not self.lock.locked():
+                    self.closed = True  # a message arriving from here on is refused, and starts a new chat
                     break
                 continue
             if self.turns >= MAX_TURNS_PER_RUN:
