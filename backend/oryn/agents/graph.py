@@ -11,8 +11,11 @@ durably (minutes or days, surviving restarts), then executes the action in a sep
 idempotent activity and resumes this same thread with the outcome.
 """
 
+import hashlib
 import json
+import re
 from decimal import Decimal
+from itertools import takewhile
 from typing import TYPE_CHECKING, Any
 
 from langgraph.graph import END, START, StateGraph
@@ -44,6 +47,8 @@ MAX_QUESTIONS_PER_STEP = 3
 # agent is told to change course; at STUCK the step ends so the workflow's failure policy takes over.
 REPEAT_WARN_AT = 3
 REPEAT_STUCK_AT = 5
+# These reach a customer the moment they run, even if the step around them is rolled back and runs again.
+SENDS = {"messaging.send_email", "messaging.send_sms"}
 
 
 def _tool_msg(call: ToolCall, payload: dict[str, Any]) -> ChatMessage:
@@ -64,6 +69,30 @@ def _times_called(turn: list[ToolCall], call: ToolCall, actions: set[str]) -> in
         elif c.name in actions and call.name not in actions:
             n = 0
     return n
+
+
+def step_without_attempt(step_key: str) -> str:
+    """The step itself: a failure policy's fresh attempts at 'remind' are 'remind#2', 'remind#3', …"""
+    return re.sub(r"#\d+", "", step_key)
+
+
+def _recipient(call: ToolCall) -> str:
+    to = str(call.arguments.get("to") or "")
+    return re.sub(r"\D", "", to) if call.name == "messaging.send_sms" else to.strip().lower()
+
+
+def _send_key(scope: StepScope, call: ToolCall, messages: list[ChatMessage]) -> str:
+    """What makes a delivery the same delivery: the step, the channel, who it's for, and how many messages
+    the step has already sent them there. The model's call id is new every time a step runs again, so a key
+    made from it would send everything twice."""
+    before = [
+        *(cr for thread in scope.earlier_attempts for cr in _calls_with_results(thread)),
+        *takewhile(lambda cr: cr[0].id != call.id, _calls_with_results(messages)),
+    ]
+    to = _recipient(call)
+    n = sum(1 for c, r in before if c.name == call.name and r and "message" in r and _recipient(c) == to)
+    who = hashlib.sha256(to.encode()).hexdigest()[:16]
+    return f"{scope.inp.run_id}:{step_without_attempt(scope.inp.step_key)}:{call.name}:{who}:{n}"
 
 
 def _normalize(question: str) -> str:
@@ -195,7 +224,7 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
         out: GraphState = {}
         calls = list(state["queued_calls"])
         turn_calls = [c for c, _ in _calls_with_results(_turn(messages))]
-        for i, call in enumerate(calls):
+        for call in calls:
             deps.heartbeat()
             if out.get("status"):  # an earlier call ended the step; answer the rest so history stays valid
                 messages.append(_tool_msg(call, {"skipped": True}))
@@ -282,7 +311,7 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
                         )
                     )
                     continue
-                result = await _business_tool(call, i)
+                result = await _business_tool(call, messages)
                 if isinstance(result, PendingAction):
                     out |= {"status": "pending_action", "pending": result, "summary": f"Waiting for approval: {name}"}
                     continue  # its tool_result is appended when the decision comes back
@@ -362,7 +391,7 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
         await deps.spans.end(span, result)
         return result
 
-    async def _business_tool(call: ToolCall, index: int):
+    async def _business_tool(call: ToolCall, messages: list[ChatMessage]):
         spec = deps.registry.get(call.name).spec
         key = f"{inp.run_id}:{inp.step_key}:{call.id}"
         try:
@@ -398,7 +427,7 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
             agent_id=scope.agent_id,
             session=deps.session,
             connectors=deps.connectors,
-            idempotency_key=key,
+            idempotency_key=_send_key(scope, call, messages) if call.name in SENDS else key,
         )
         try:
             async with deps.session.begin_nested():  # a failed tool must not poison the step's transaction

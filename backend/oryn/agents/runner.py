@@ -9,7 +9,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from oryn.agents.graph import MAX_AGENT_ITERATIONS, build_agent_graph, initial_state
+from oryn.agents.graph import MAX_AGENT_ITERATIONS, build_agent_graph, initial_state, step_without_attempt
 from oryn.agents.prompts import system_prompt, task_message
 from oryn.agents.state import (
     ActionOutcome,
@@ -96,6 +96,18 @@ def _with_overrides(agent: Agent, overrides: dict[str, Any]) -> Agent:
 async def _teammates(s: AsyncSession, agent: Agent) -> list[Agent]:
     q = select(Agent).where(Agent.enabled.is_(True), Agent.id != agent.id).order_by(Agent.name)
     return list((await s.execute(q)).scalars())
+
+
+async def _earlier_attempts(s: AsyncSession, inp: AgentStepInput) -> list[list[ChatMessage]]:
+    if "#" not in inp.step_key:
+        return []
+    threads = (await s.execute(select(AgentThread).where(AgentThread.run_id == inp.run_id))).scalars()
+    step = step_without_attempt(inp.step_key)
+    return [
+        [ChatMessage.model_validate(m) for m in t.messages]
+        for t in threads
+        if t.step_key != inp.step_key and step_without_attempt(t.step_key) == step
+    ]
 
 
 def _models(primary: str, fallbacks: list[str]) -> list[str]:
@@ -186,6 +198,7 @@ async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
         base_tokens=(thread.input_tokens + thread.output_tokens) if inp.inbound_message else 0,
         base_cost=Decimal(thread.cost_usd) if inp.inbound_message else Decimal(0),
         budget_multiplier=1 + max(0, inp.budget_extensions),
+        earlier_attempts=await _earlier_attempts(s, inp),
     )
     graph = build_agent_graph(deps, agent, scope)
     prior_usage = Usage(input_tokens=thread.input_tokens, output_tokens=thread.output_tokens)

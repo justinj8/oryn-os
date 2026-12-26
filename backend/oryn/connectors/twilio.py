@@ -8,7 +8,7 @@ import asyncio
 import uuid
 
 from oryn.connectors.base import MessageDTO
-from oryn.connectors.delivery import already_delivered, mark_delivered
+from oryn.connectors.delivery import delivered, mark_delivered
 from oryn.connectors.errors import ConnectorError
 from oryn.connectors.sandbox.messaging import SandboxMessaging
 
@@ -31,10 +31,11 @@ class TwilioMessaging:
         from twilio.base.exceptions import TwilioRestException
 
         tenant_id = self.outbox.tenant_id
-        if not await already_delivered(tenant_id, idempotency_key):
+        if (sent := await delivered(tenant_id, idempotency_key)) is None:
             try:
                 await asyncio.to_thread(self.client.messages.create, to=to, from_=self.from_number, body=body)
             except TwilioRestException as e:
                 raise ConnectorError(str(e.msg), provider="twilio", status_code=e.status) from e
-            await mark_delivered(tenant_id, idempotency_key, "twilio")
-        return await self.outbox.send_sms(to, body, idempotency_key, conversation_id)
+            sent = {"body": body}
+            await mark_delivered(tenant_id, idempotency_key, "twilio", sent)
+        return await self.outbox.send_sms(to, sent.get("body", body), idempotency_key, conversation_id)
