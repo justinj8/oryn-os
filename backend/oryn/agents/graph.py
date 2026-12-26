@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 from langgraph.graph import END, START, StateGraph
 
 from oryn.agents import model_call
-from oryn.agents.practice import simulated_result, would_ask
+from oryn.agents.practice import declined_result, simulated_result, would_ask
 from oryn.agents.state import (
     BudgetUsage,
     ExecutedAction,
@@ -430,7 +430,7 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
         )
 
     async def _practice_tool(call: ToolCall, spec, key: str) -> dict[str, Any]:
-        """Practice: record who would have been asked, and answer as if the action had worked."""
+        """Practice: record who would have been asked, and answer as if they had decided and the action had worked."""
         req = evaluate_approval(ProposedAction.from_spec(spec, call.arguments), agent.autonomy, inp.policies)
         if req.required:
             assert req.min_role is not None
@@ -438,7 +438,11 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
             span = await deps.spans.start(
                 SpanKind.decision, note[:200], call.arguments, scope.agent_span, scope.agent_id
             )
-            await deps.spans.end(span, {"min_role": req.min_role.value, "reasons": list(req.reasons)})
+            decision = "declined" if inp.if_asked == "decline" else "approved"
+            asked = {"min_role": req.min_role.value, "reasons": list(req.reasons), "tool": call.name}
+            await deps.spans.end(span, {**asked, "decision": decision})
+            if inp.if_asked == "decline":
+                return declined_result()
         span = await deps.spans.start(SpanKind.tool_call, call.name, call.arguments, scope.agent_span, scope.agent_id)
         result = simulated_result(call.name, call.arguments, key)
         await deps.spans.end(span, result)

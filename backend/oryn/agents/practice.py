@@ -39,6 +39,17 @@ def simulated_result(tool: str, args: dict[str, Any], idempotency_key: str) -> d
     return out
 
 
+def would_send(step_id: str, channel: str, to: list[str], subject: str, body: str) -> dict[str, Any]:
+    """What a message step writes down instead of sending."""
+    message = {"channel": channel, "to": to, "subject": subject, "body": body}
+    return {"practice": True, "performed": False, "step": step_id, **message}
+
+
+def declined_result() -> dict[str, Any]:
+    """What an agent hears when the person asked says no, as it would in a real run."""
+    return {"practice": True, "performed": False, "approved": False, "declined": True, "comment": "declined (practice)"}
+
+
 def would_ask(min_role: str, tool: str, reasons: list[str]) -> str:
     who = {"operator": "an operator", "admin": "an admin", "owner": "the owner"}.get(min_role, min_role)
     why = f" ({'; '.join(reasons)})" if reasons else ""

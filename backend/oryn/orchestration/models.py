@@ -2,7 +2,7 @@
 
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -23,6 +23,8 @@ class RunInput(_TenantRun):
     definition: WorkflowDefinition
     # A practice run: side effects are simulated, nobody is asked, nothing counts as an outcome.
     practice: bool = False
+    # Practice only: what people say when a step would have asked them, chosen before it starts.
+    if_asked: Literal["approve", "decline"] = "approve"
     # Practice only: settings not saved yet, by agent key, tried in place of the saved ones.
     agent_overrides: dict[str, dict[str, Any]] = {}
     trigger: dict[str, Any] = {}
@@ -116,6 +118,7 @@ class NotifyInput(_TenantRun):
     step: NotifyStep
     trigger: dict[str, Any] = {}
     blackboard: dict[str, Any] = {}
+    practice: bool = False  # write down what would be sent, and to whom; send nothing
 
 
 class OutcomeInput(_TenantRun):

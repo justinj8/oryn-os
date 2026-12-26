@@ -23,10 +23,11 @@ from temporalio.exceptions import CancelledError as TemporalCancelledError
 
 with workflow.unsafe.imports_passed_through():
     from oryn.agents.state import ActionOutcome, AgentStepInput, AgentStepOutput, ExecutedAction
+    from oryn.builder.explain import duration
     from oryn.core.tenancy import Role
     from oryn.models import MemoryScope, OutcomeType, RequestKind, RunStatus
     from oryn.orchestration.activities import OrynActivities
-    from oryn.orchestration.approval_loop import ApprovalLoopCtx, run_approval_loop
+    from oryn.orchestration.approval_loop import ApprovalLoopCtx, ApprovalResult, run_approval_loop
     from oryn.orchestration.failures import action_error, activity_message
     from oryn.orchestration.models import (
         ApprovalDecisionSignal,
@@ -50,7 +51,7 @@ with workflow.unsafe.imports_passed_through():
         QUICK_RETRY,
         QUICK_START_TO_CLOSE,
     )
-    from oryn.workflows.conditions import evaluate
+    from oryn.workflows.conditions import evaluate, parse, resolve_path
     from oryn.workflows.dsl import (
         END,
         AgentStep,
@@ -61,6 +62,7 @@ with workflow.unsafe.imports_passed_through():
         ParallelStep,
         WaitStep,
     )
+    from oryn.workflows.recipients import ROLE_WORDS
 
 MAX_HANDOFF_DEPTH = 3
 FAILURE_OPTIONS = ["retry", "skip", "stop"]
@@ -186,6 +188,53 @@ class OrynRunWorkflow:
             cancelled=lambda: self.cancel_requested,
         )
 
+    async def _ask(
+        self,
+        *,
+        step_id: str,
+        description: str,
+        reasons: list[str],
+        min_role: Role,
+        kind: RequestKind = RequestKind.action,
+        options: list[str] | None = None,
+        **request: Any,
+    ) -> ApprovalResult:
+        """The only way this workflow asks a person anything. In practice nobody is asked: the trace says who would
+        have been and what the request would say, and the answer is the one chosen before the run started."""
+        assert self.inp
+        if not self.inp.practice:
+            return await run_approval_loop(
+                self._approval_ctx(),
+                step_id=step_id,
+                description=description,
+                reasons=reasons,
+                min_role=min_role,
+                kind=kind,
+                options=options,
+                **request,
+            )
+        yes = self.inp.if_asked == "approve"
+        # Saying yes to a failed step means going on without it, so the rest can be seen. Yes never raises a limit.
+        choice = "skip" if yes else "stop"
+        decision = {RequestKind.failure: choice, RequestKind.budget: "stop"}.get(
+            kind, "approved" if yes else "declined"
+        )
+        await self._span(
+            "decision",
+            f"practice: would ask {ROLE_WORDS[min_role]}: {description}",
+            {
+                "practice": True,
+                "step": step_id,
+                "kind": kind.value,
+                "min_role": min_role.value,
+                "description": description,
+                "reasons": reasons,
+                "options": options or [],
+                "decision": decision,
+            },
+        )
+        return ApprovalResult(yes and kind != RequestKind.budget, False, None, workflow.uuid4(), {"choice": choice})
+
     def _subjects(self) -> list[tuple[MemoryScope, str]]:
         """Whose memories the agents see. Only the event says who the run is about: the blackboard is written by
         a model, and must not be able to pull up somebody else's."""
@@ -226,8 +275,7 @@ class OrynRunWorkflow:
             n, allowed = self.run_budget_grants, self.run_budget_allowed
             raised = self.cost + step
             # Parallel branches that hit the limit together share this one request (same key).
-            r = await run_approval_loop(
-                self._approval_ctx(),
+            r = await self._ask(
                 step_id=step_key,
                 tool=None,
                 args={"spent_usd": round(float(self.cost), 6), "limit_usd": round(float(allowed), 6)},
@@ -298,6 +346,7 @@ class OrynRunWorkflow:
                     notes=notes or [],
                     model=model,
                     practice=self.inp.practice,
+                    if_asked=self.inp.if_asked,
                     agent_overrides=self.inp.agent_overrides.get(role) if self.inp.practice else None,
                 )
             )
@@ -308,8 +357,7 @@ class OrynRunWorkflow:
                 p = out.pending_action
                 assert p is not None
                 if p.kind == "question":
-                    q = await run_approval_loop(
-                        self._approval_ctx(),
+                    q = await self._ask(
                         step_id=step_key,
                         tool=p.tool,
                         args=p.args,
@@ -332,8 +380,7 @@ class OrynRunWorkflow:
                         tool_call_id=p.tool_call_id,
                     )
                     continue
-                decision = await run_approval_loop(
-                    self._approval_ctx(),
+                decision = await self._ask(
                     step_id=step_key,
                     tool=p.tool,
                     args=p.args,
@@ -393,8 +440,7 @@ class OrynRunWorkflow:
                 detail = b.describe() if b else "its limit"
                 if self.inp.practice:  # nobody is asked in practice: the run just ends here
                     raise _Stop(RunStatus.escalated, f"Practice ended: the {role} agent reached its limit ({detail}).")
-                r = await run_approval_loop(
-                    self._approval_ctx(),
+                r = await self._ask(
                     step_id=step_key,
                     tool=None,
                     args=b.model_dump(mode="json") if b else {},
@@ -489,8 +535,7 @@ class OrynRunWorkflow:
             if policy.then == "goto":
                 self.summaries.append(f"'{step_id}' failed ({failure.summary}); continued at '{policy.goto}'.")
                 return policy.goto
-            r = await run_approval_loop(
-                self._approval_ctx(),
+            r = await self._ask(
                 step_id=step_id,
                 tool=None,
                 args={"attempt": n, "summary": failure.summary},
@@ -508,9 +553,12 @@ class OrynRunWorkflow:
                 n, notes = n + 1, prior + ([f"Note from the team: {r.comment}"] if r.comment else [])
                 continue
             if choice == "skip":
-                self.summaries.append(f"Skipped '{step_id}' after it failed (decided by a person): {failure.summary}")
+                by = "as chosen for this rehearsal" if self.inp.practice else "decided by a person"
+                self.summaries.append(f"Skipped '{step_id}' after it failed ({by}): {failure.summary}")
                 return None
             ending = " No one decided in time, so the run stopped." if r.timed_out else " A person chose to stop."
+            if self.inp.practice:
+                ending = " It stopped there, as chosen for this rehearsal."
             raise _Stop(failure.status, failure.summary + ending, failure.error)
 
     def _agent_attempt(self, step: AgentStep) -> Callable[[str, list[str]], Awaitable[None]]:
@@ -524,7 +572,13 @@ class OrynRunWorkflow:
             assert self.inp
             await self._quick(
                 OrynActivities.send_notification,
-                NotifyInput(**self._base, step=step, trigger=self.inp.trigger, blackboard=self.blackboard),
+                NotifyInput(
+                    **self._base,
+                    step=step,
+                    trigger=self.inp.trigger,
+                    blackboard=self.blackboard,
+                    practice=self.inp.practice,
+                ),
             )
 
         return attempt
@@ -595,15 +649,19 @@ class OrynRunWorkflow:
                         self._agent_attempt(step),
                     )
                 elif isinstance(step, ConditionStep):
-                    taken = evaluate(step.if_, {"trigger": inp.trigger, "blackboard": self.blackboard})
+                    known = {"trigger": inp.trigger, "blackboard": self.blackboard}
+                    taken = evaluate(step.if_, known)
                     nxt = step.then if taken else step.else_
-                    await self._span("decision", f"{step.id}: {step.if_} → {nxt}", {"result": taken})
+                    seen: dict[str, Any] = {"result": taken}
+                    if inp.practice:  # and why it went that way
+                        paths = [c.path for group in parse(step.if_).any_of for c in group]
+                        seen |= {"step": step.id, "went": nxt, "facts": {p: resolve_path(known, p) for p in paths}}
+                    await self._span("decision", f"{step.id}: {step.if_} → {nxt}", seen)
                     self.steps_done.append(step.id)
                     current = nxt
                     continue
                 elif isinstance(step, ApprovalStep):
-                    r = await run_approval_loop(
-                        self._approval_ctx(),
+                    r = await self._ask(
                         step_id=step.id,
                         tool=None,
                         args={},
@@ -621,6 +679,9 @@ class OrynRunWorkflow:
                             f"{' (' + r.comment + ')' if r.comment else ''}."
                         )
                         break
+                elif isinstance(step, WaitStep) and inp.practice:  # says how long, and goes straight on
+                    skipped = {"practice": True, "step": step.id, "seconds": step.seconds}
+                    await self._span("wait", f"practice: would wait {duration(step.seconds)}", skipped)
                 elif isinstance(step, WaitStep):
                     sleep = timedelta(seconds=max(1.0, step.seconds / inp.time_scale))
                     await self._span("wait", f"wait {step.seconds}s", {"seconds": step.seconds})
@@ -659,7 +720,7 @@ class OrynRunWorkflow:
             status = RunStatus.failed
             error = activity_message(e)
             self.summaries.append(f"Failed at step '{self.current_step}': {error}")
-        if status in (RunStatus.failed, RunStatus.cancelled) and self.executed:
+        if status in (RunStatus.failed, RunStatus.cancelled) and self.executed and not inp.practice:
             await self._quick(OrynActivities.compensate, CompensateInput(**self._base, actions=self.executed))
         self.status = status
         summary = " ".join(self.summaries) or "Completed."
