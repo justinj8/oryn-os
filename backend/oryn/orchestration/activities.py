@@ -444,11 +444,14 @@ class OrynActivities:
             connectors = await build_connector_set(
                 s, inp.tenant_id, self.settings, now=OffsetClock(inp.time_offset_seconds).now, run_id=inp.run_id
             )
-            for address, k in to:
-                if step.channel == "email":
-                    await connectors.messaging.send_email(address, subject, body, k)
-                else:
-                    await connectors.messaging.send_sms(address, body, k)
+            try:
+                for address, k in to:
+                    if step.channel == "email":
+                        await connectors.messaging.send_email(address, subject, body, k)
+                    else:
+                        await connectors.messaging.send_sms(address, body, k)
+            except Exception as e:
+                raise _to_application_error(e) from e
         await sink.event(
             SpanKind.notify,
             f"{step.channel} → {', '.join(a for a, _ in to)}"[:200],
@@ -482,12 +485,15 @@ class OrynActivities:
                 connectors = await build_connector_set(
                     s, inp.tenant_id, self.settings, now=clock.now, run_id=inp.run_id
                 )
-                if inp.channel == "sms":
-                    sent = await connectors.messaging.send_sms(inp.address, inp.body, key, inp.conversation_id)
-                else:
-                    sent = await connectors.messaging.send_email(
-                        inp.address, "Following up", inp.body, key, inp.conversation_id
-                    )
+                try:
+                    if inp.channel == "sms":
+                        sent = await connectors.messaging.send_sms(inp.address, inp.body, key, inp.conversation_id)
+                    else:
+                        sent = await connectors.messaging.send_email(
+                            inp.address, "Following up", inp.body, key, inp.conversation_id
+                        )
+                except Exception as e:  # an address refused for good isn't tried ten times
+                    raise _to_application_error(e) from e
                 message_id = sent.id
             else:
                 message_id = uuid.uuid4()

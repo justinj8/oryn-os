@@ -466,3 +466,102 @@ async def test_handed_back_offline(temporal_env, tenant, acts, priya) -> None:
         await hears("Thanks for waiting. I'm back with you now. What else can I help with?")
         await say(temporal_env, tenant, "What is your refund policy?")
         assert "within 30 days" in (await transcript())[-1]
+
+
+# ------------------------------------------------------------------ replies that can't be delivered
+EMAIL = {"channel": "email", "ext": "ann@example.com", "address": "ann@example.com"}
+NOT_TAKEN = "The mail server wouldn't take email for ann@example.com."
+
+
+def _real_mail(acts, mail, llm):
+    acts = with_llm(acts, llm)
+    acts.settings = acts.settings.model_copy(update={"smtp_url": mail.url()})
+    return acts
+
+
+async def _customer_requests() -> list[Approval]:
+    async with owner_session() as s:
+        q = select(Approval).where(Approval.kind == RequestKind.customer).order_by(Approval.requested_at)
+        return list((await s.execute(q)).scalars())
+
+
+async def _asks_to_tell_them(text: str, already: int = 0) -> Approval:
+    """A person is asked to tell the customer what couldn't be delivered, and the chat is still there for it."""
+
+    async def asked():
+        return next((a for a in (await _customer_requests())[already:] if a.status == "pending"), None)
+
+    a = await until(asked)
+    assert f"was about to be told: “{text}”" in a.risk_reasons[0] and NOT_TAKEN in a.risk_reasons[0]
+    assert "another way" in a.risk_reasons[0]
+    assert (await one(Run)).status == "escalated" and (await one(Run)).ended_at is None
+    return a
+
+
+async def test_a_decision_that_cannot_be_delivered_goes_to_a_person(
+    temporal_env, tenant, acts, invoice, mail, priya
+) -> None:
+    """The refund was made and nobody ever told the customer, or anyone else, that they hadn't heard."""
+
+    def support(ctx, m):
+        if m[-1].role == "tool":
+            return "control.finish", {"summary": "done", "reply": "Your refund is on its way."}
+        return "billing.issue_refund", {"invoice_id": str(invoice), "amount_usd": 250}
+
+    c = temporal_env.client
+    async with worker(c, _real_mail(acts, mail, PairedLLM(Roles({"support": support})))):
+        held = await say(temporal_env, tenant, "refund me", **EMAIL)
+        mail.refuses.add("ann@example.com")
+        await decide(c, priya, held.approval_id, True, None)
+        a = await _asks_to_tell_them("Your refund is on its way.")
+        assert not any("on its way" in line for line in await transcript())  # it doesn't look as if it was sent
+        assert (await say(temporal_env, tenant, "any news?", **EMAIL)).status == "with_person"
+        await decide(c, priya, a.id, True, "Called them", choice="done")
+        h = await handle(temporal_env)
+        assert await h.result() == "ended"
+    assert float((await one(SbInvoice)).refunded_usd) == 250
+
+
+async def test_an_answer_after_a_hand_back_that_cannot_be_delivered_goes_to_a_person_again(
+    temporal_env, tenant, acts, llm, mail, priya
+) -> None:
+    """It used to end the whole chat as failed."""
+    c = temporal_env.client
+    async with worker(c, _real_mail(acts, mail, llm)):
+        await say(temporal_env, tenant, "I want a person", **EMAIL)
+        await reply_to_customer(c, priya, (await request()).id, "Priya here", "m1")
+        await say(temporal_env, tenant, "when is it?", **EMAIL)
+        mail.refuses.add("ann@example.com")
+        await decide(c, priya, (await request()).id, True, None, choice="hand_back")
+        again = await _asks_to_tell_them("Agent: when is it?", already=1)
+        asked = len(llm.seen)
+        await decide(c, priya, again.id, True, None, choice="hand_back")  # nothing new to answer
+
+        async def with_the_agent() -> bool:
+            return (await one(Run)).status == "running"
+
+        await until(with_the_agent)
+        mail.refuses.clear()
+        assert (await say(temporal_env, tenant, "hello again", **EMAIL)).status == "ok"
+    assert len(llm.seen) == asked + 1 and len(await _customer_requests()) == 2
+
+
+async def test_an_emailed_answer_that_cannot_be_delivered_goes_to_a_person(
+    temporal_env, tenant, acts, llm, mail
+) -> None:
+    mail.refuses.add("ann@example.com")
+    async with worker(temporal_env.client, _real_mail(acts, mail, llm)):
+        await say(temporal_env, tenant, "when is it?", **EMAIL)
+        await _asks_to_tell_them("Agent: when is it?")
+        await say(temporal_env, tenant, "hello?", **EMAIL)  # what they write still reaches the person
+    assert [x for x in await transcript() if x.startswith("in")] == ["in: when is it?", "in: hello?"]
+
+
+async def test_a_person_is_still_told_why_the_chat_is_theirs_when_the_customer_was_not(
+    temporal_env, tenant, acts, llm, mail
+) -> None:
+    mail.refuses.add("ann@example.com")
+    async with worker(temporal_env.client, _real_mail(acts, mail, llm)):
+        await say(temporal_env, tenant, "a person please", **EMAIL)
+        a = await _asks_to_tell_them(CONNECTING)
+    assert a.risk_reasons[0].startswith("They asked: a person please. The customer was about")

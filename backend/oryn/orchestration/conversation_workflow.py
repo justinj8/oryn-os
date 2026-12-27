@@ -17,6 +17,7 @@ from typing import Any, Literal
 from pydantic import BaseModel
 from temporalio import workflow
 from temporalio.exceptions import ActivityError
+from temporalio.exceptions import CancelledError as TemporalCancelledError
 
 with workflow.unsafe.imports_passed_through():
     from oryn.agents.pairing import quoted
@@ -402,6 +403,22 @@ class ConversationWorkflow:
             )
             self.changes += 1
 
+    async def _deliver(self, reply: AgentReply, mid: str) -> bool:
+        """Send a reply on the customer's own channel. If it can't be delivered, a person is asked to tell them
+        another way; nothing here tries that channel again until they hand the chat back."""
+        try:
+            await self._log("out", reply.text, mid, deliver=True)
+            return True
+        except ActivityError as e:
+            if isinstance(e.cause, TemporalCancelledError) or not workflow.patched("undelivered-goes-to-a-person"):
+                raise
+            unsent = f"The customer was about to be told: “{reply.text}” It couldn't be delivered, so contact them"
+            why = f"{unsent} another way. {activity_message(e)}"
+            if reply.status == "escalated" and self.escalated:  # it's theirs for another reason too
+                why = f"{self.escalated.rstrip('.')}. {why}"
+            await self._hand_to_person(why)
+            return False
+
     async def _pass_on(self, msg: UserMessage) -> AgentReply:
         """A message for the person who has the chat: kept for them, and answered by them."""
         assert self.inp and self.person
@@ -409,7 +426,11 @@ class ConversationWorkflow:
         call = self.inp.channel == "voice"  # silence on the phone sounds like a dropped call
         text = PASSED_ON if call else "" if self.person.told else PERSON_WILL_REPLY
         if text:
-            await self._log("out", text, msg.message_id, deliver=self.inp.channel == "email")
+            try:
+                await self._log("out", text, msg.message_id, deliver=self.inp.channel == "email")
+            except ActivityError:  # the person has the message all the same
+                if not workflow.patched("undelivered-goes-to-a-person"):
+                    raise
         person = self.person
         self.person = person.model_copy(
             update={
@@ -476,8 +497,8 @@ class ConversationWorkflow:
             except ActivityError as e:
                 await self._hand_to_person(f"The agent couldn't pick this up again: {activity_message(e)}", text)
                 reply = AgentReply(text=SOMETHING_WRONG, status="escalated")
-            await self._log("out", reply.text, f"back:{person.request_id}", deliver=True)
-            self._remember(text or "", reply.text)
+            sent = await self._deliver(reply, f"back:{person.request_id}")
+            self._remember(text or "", reply.text if sent else "")
 
     def _add_pending(self, approval_id: Any, requested: dict[str, Any]) -> None:
         self.pending_approvals.append(approval_id)
@@ -571,8 +592,8 @@ class ConversationWorkflow:
                     f"The agent couldn't pass on a decision: {activity_message(e)}", agent_id=p.agent_id
                 )
                 follow = AgentReply(text=_told_plainly(outcome), status="escalated")
-            await self._log("out", follow.text, f"followup-{result.approval_id}", deliver=True)
-            self._remember("", follow.text)
+            if await self._deliver(follow, f"followup-{result.approval_id}"):
+                self._remember("", follow.text)
 
     # ------------------------------------------------------------------ main
     @workflow.run
@@ -687,7 +708,10 @@ class ConversationWorkflow:
         await self._log("in", msg.text, msg.message_id)
         # Email replies are actually sent; SMS/voice/chat replies go back in the HTTP response.
         assert self.inp
-        await self._log("out", reply.text, msg.message_id, deliver=self.inp.channel == "email")
+        if self.inp.channel == "email":
+            await self._deliver(reply, msg.message_id)
+        else:
+            await self._log("out", reply.text, msg.message_id)
 
     async def _turn(self, msg: UserMessage) -> AgentReply:
         who = self._speaker()
