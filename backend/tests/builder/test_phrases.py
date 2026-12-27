@@ -748,6 +748,10 @@ def test_nothing_is_added_after_a_stop() -> None:
     assert x.text == "email the owner a summary" and "after 'stop'" in x.reason
 
 
+def test_a_word_that_may_be_the_agents_own_work_is_not_a_stop() -> None:
+    assert steps(LEAD + "have the sales agent call them and finish.") == ["sales: Call them and finish"]
+
+
 def test_a_stop_outside_an_if_is_only_said_when_more_follows() -> None:
     assert left_out(QUALIFY + "Then stop.") == []
     [x] = draft(QUALIFY + "Then stop. Text them a follow up.").left_out

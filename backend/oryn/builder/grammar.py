@@ -159,8 +159,8 @@ R_USING = re.compile(r",?\s+(?:using|with|on)\s+(?P<model>(?:open/)?[a-z][\w.:-]
 R_RETRY = re.compile(r"^(?:try again|retry(?: it)?)(?:\s+(?P<count>once|twice|(?P<n>\d)\s+times))?$", re.I)
 R_ASK = re.compile(r"^ask\s+(?:a|an|the)\s+(?P<who>manager|admin|owner)(?:\s+what to do)?$", re.I)
 R_SKIP = re.compile(r"^(?:skip it|skip the step|skip that step|move on|carry on|continue)$", re.I)
-_HERE = r"(?:\s+(?:it))?(?:\s+(?:there|here|now|the (?:run|workflow)))?"
-R_STOP = re.compile(rf"^(?:(?:stop|end|finish){_HERE}|give up)$", re.I)
+_HERE = r"(?:\s+it)?\s+(?:there|here|the (?:run|workflow))"
+R_STOP = re.compile(rf"^(?:stop(?:{_HERE})?|(?:end|finish){_HERE}|give up)$", re.I)
 R_NOTHING = re.compile(r"^(?:do nothing|don'?t do anything|do not do anything)(?:\s+(?:else|more))?$", re.I)
 R_AMOUNT = re.compile(
     r"\b(?:over|above|under|below|more than|less than|at least|of|up to)\s+\$?\d[\d.]*\s*[k%]?.*$", re.I
