@@ -12,9 +12,9 @@ switch on with environment variables.
 
 **Try it live: [oryn-os-silk.vercel.app](https://oryn-os-silk.vercel.app)**. The website and the full
 dashboard run in your browser, with no sign-up. Click *Open the app*, then *Sign in* (any password
-works). The hosted copy replays a recording of the real system: two weeks of runs, a discount waiting
-for your approval, and simulated runs you can start yourself. It needs no backend, so nothing you do
-there touches real data.
+works). The hosted copy starts from a recording of the real system: two months of runs, and requests waiting
+for your decision. From there it follows what you do: send a lead, approve or decline, answer a customer, pause
+an agent, build and rehearse a workflow. It needs no backend, so nothing you do there touches real data.
 
 ![The Oryn OS website, with the real dashboard embedded and running](docs/screenshots/website.jpg)
 
@@ -216,7 +216,7 @@ another proxy stands in front, tell nginx to trust it (`set_real_ip_from`), or e
 
 ## Engineering
 
-- **Tests:** 421 backend tests (pytest against real Postgres and Redis; Temporal workflows on the SDK's time-skipping test server), 60 frontend tests (Vitest), and a Playwright end-to-end test of the golden path against the running stack.
+- **Tests:** 1,423 backend tests (pytest against real Postgres and Redis; Temporal workflows on the SDK's time-skipping test server), 955 frontend tests (Vitest), and a Playwright end-to-end test of the golden path against the running stack.
 - **Static checks:** ruff, mypy (clean), TypeScript strict, ESLint. CI runs all of it plus image builds ([.github/workflows/ci.yml](.github/workflows/ci.yml)).
 - **Chaos:** [scripts/chaos.sh](scripts/chaos.sh) kills the worker mid-step against the Docker stack and asserts the run completes with exactly one booking.
 - **Bugs found by running it for real**, each fixed with a regression test first (write-ups in [docs/interview-guide.md](docs/interview-guide.md#bugs-found-by-running-the-system)):
@@ -262,15 +262,26 @@ make lint
 ### The hosted demo
 
 [oryn-os-silk.vercel.app](https://oryn-os-silk.vercel.app) is the same frontend built with
-`VITE_DEMO=1`. In that build the API client answers from a recording of a real stack
-(`frontend/src/demo/snapshot.json`) rather than the network. Timestamps shift to the present, a
-simulated run replays a recorded run's trace and pauses for approval, and an in-browser event bus
-stands in for the live stream. To refresh the recording and build it:
+`VITE_DEMO=1`. In that build `frontend/src/demo` answers the API client instead of the network: a small copy of
+the system that runs in the browser, keeps what you do there, and forgets it with *Settings → Reset demo*. It starts
+from a recording of a real stack (`snapshot.json`), tidied so that test customers and test times read like a
+business's, with its dates shifted to the present. Its agents follow scripts, like the offline Replay model.
+
+Its workflow builder and agent drafting are TypeScript copies of the Python ones, held to the same answers on over
+500 recorded descriptions. After changing either in Python, record them again and make the copy agree:
+
+```bash
+cd backend && uv run python ../frontend/scripts/record-drafts.py
+cd frontend && pnpm vitest run src/demo
+```
+
+To refresh the recording and build it:
 
 ```bash
 cd frontend
-pnpm record:demo    # reads from a running API on :8800
-pnpm build:demo     # static site in dist/, deployed by Vercel (see frontend/vercel.json)
+pnpm record:demo                  # reads from a running API on :8800
+node scripts/clean-demo.mjs       # tidies the recording
+pnpm build:demo                   # static site in dist/, deployed by Vercel (see frontend/vercel.json)
 ```
 
 ## Limitations

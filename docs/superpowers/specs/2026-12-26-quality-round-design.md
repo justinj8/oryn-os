@@ -110,4 +110,7 @@ right and weren't:
 - **The screens kept too much and said too little.** The next person to sign in on a browser could see what the last one
   had open, and several failures showed nothing.
 
+- **The glass was only frosted while developing.** The production build dropped the blur for Chrome and Firefox, so the
+  published site had clear panes with the scenery showing through the text. A test now reads the built stylesheet.
+
 What each fix does is in its commit and its test.
