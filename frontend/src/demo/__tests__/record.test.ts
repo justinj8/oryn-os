@@ -76,3 +76,8 @@ test("the recorded runs reach up to today, and past decisions say what was asked
   expect(decided.length).toBeGreaterThan(20);
   expect(decided.every((a) => a.kind === "action" && a.run_title && a.expires_at! > a.requested_at)).toBe(true);
 });
+
+test("a discount in the recording is written as it is now", () => {
+  expect(recorded).toMatch(/Apply a 15% discount/);
+  expect(recorded).not.toMatch(/\d\.0% discount/);
+});
