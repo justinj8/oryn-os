@@ -10,6 +10,7 @@
  * __tests__/coverage.test.ts fails for as long as a screen asks for something that has no line.
  */
 import { agentRoutes } from "./agents";
+import { alertRoutes } from "./alerts";
 import { auditRoutes } from "./audit";
 import { channelRoutes } from "./channels";
 import { open } from "./engine";
@@ -27,7 +28,7 @@ import { DemoError, forget, isStranger, need, settle, type Json } from "./world"
 
 export { DemoError, onDemoEvent, type DemoEvent } from "./world";
 
-const routes: Route[] = [...peopleRoutes, ...auditRoutes, ...workspaceRoutes, ...runRoutes(settle), ...metricRoutes, ...practiceRoutes, ...agentRoutes, ...lessonRoutes, ...workflowRoutes, ...scheduleRoutes, ...channelRoutes];
+const routes: Route[] = [...peopleRoutes, ...alertRoutes, ...auditRoutes, ...workspaceRoutes, ...runRoutes(settle), ...metricRoutes, ...practiceRoutes, ...agentRoutes, ...lessonRoutes, ...workflowRoutes, ...scheduleRoutes, ...channelRoutes];
 
 /** The route that answers this request, for the test that looks for screens the demo can't fill. */
 export const answeredBy = (method: string, path: string) => match(routes, method, path)?.route[1] ?? null;

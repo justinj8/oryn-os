@@ -8,7 +8,7 @@
 import type { S } from "@/api/client";
 import { STATE_KEY, db, emit, nowMs, now, openWorld, settle, skip, tell, uuid, type Job, type Json, type Run, type Span } from "./world";
 
-export type Ask = Pick<S["ApprovalOut"], "step_id" | "kind" | "action_tool" | "action_args" | "options" | "description" | "risk_reasons" | "min_role"> & { timeout_s?: number };
+export type Ask = Pick<S["ApprovalOut"], "step_id" | "kind" | "action_tool" | "action_args" | "options" | "description" | "risk_reasons" | "min_role">;
 export type Decision = { approved: boolean; comment: string | null; response: Json | null; timed_out?: boolean };
 export type Step = { ms?: number; do: () => unknown } | { ask: Ask } | { until: number };
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- each step hands back whatever it produced
@@ -26,7 +26,8 @@ export function* act<T>(fn: () => T, ms = 0): Program<T> {
 /** What approvals.ts does when a program asks a person something, and when nobody answers in time. */
 export const people = {
   request: (_job: Job, _ask: Ask): string => "",
-  dueAt: (_approvalId: string): number => 0,
+  /** Null when it waits until someone answers. */
+  dueAt: (_approvalId: string): number | null => null,
   /** Passes the request on to someone more senior, or gives up and returns the decision that stands. */
   overdue: (_job: Job, _approvalId: string): Decision | null => null,
   withdraw: (_approvalId: string, _why: string): void => {},
@@ -76,7 +77,9 @@ function follow(job: Job, next: Next) {
       db.jobs.put(job);
     }
     const id = job.approval_id;
-    return arm(job, people.dueAt(id), () => {
+    const due = people.dueAt(id);
+    if (due === null) return;
+    return arm(job, due, () => {
       const answer = people.overdue(job, id);
       if (answer) finish(job, answer);
       else follow(job, next);

@@ -10,7 +10,9 @@ import { DemoError, audit, db, me, omit, uuid, type Json, type Run, type Workflo
 
 const words = (status: string) => status.replace(/_/g, " ");
 const cursor = ({ detail: d }: Run) => `${d.started_at}~${d.id}`;
-export const newest = () => db.runs.all().sort((a, b) => cursor(b).localeCompare(cursor(a)));
+/** Real runs. Practice and rehearsals are only on the pages that started them. */
+const real = () => db.runs.all().filter((r) => r.detail.kind !== "practice");
+export const newest = () => real().sort((a, b) => cursor(b).localeCompare(cursor(a)));
 export const matches = (title: unknown, q: unknown) => String(title ?? "").toLowerCase().includes(String(q ?? "").trim().toLowerCase());
 
 const digits = (v: unknown) => String(v ?? "").replace(/\D/g, "");
@@ -48,7 +50,7 @@ function list(q: Query): S["RunPage"] {
 
 const STATUSES = ["running", "waiting_approval", "completed", "failed", "escalated", "cancelled"];
 function counts(q: Query) {
-  const all = db.runs.all().filter(about(q.q));
+  const all = real().filter(about(q.q));
   return { all: all.length, ...Object.fromEntries(STATUSES.map((s) => [s, all.filter((r) => r.detail.status === s).length])) };
 }
 

@@ -81,8 +81,13 @@ test("Run now really runs a scheduled task", async () => {
 
 test("a task runs by itself when its time comes", async () => {
   const s = (await get<S["ScheduleOut"][]>("/api/schedules")).find((x) => x.name === "Morning invoice sweep")!;
-  await wait(Date.parse(s.next_runs[0]) - Date.now() + 10_000);
-  expect((await get<S["ScheduleOut"]>(`/api/schedules/${s.id}`)).run_count).toBe(s.run_count + 1);
+  const due = Date.parse(s.next_runs[0]) - Date.now() + 10_000;
+  await wait(due); // its last run still waits for someone to decide, and it doesn't run twice at once
+  expect(await get(`/api/schedules/${s.id}`)).toMatchObject({ run_count: s.run_count, last_outcome: "skipped_overlap" });
+  freshDemo();
+  await decide((await get<S["ApprovalOut"][]>("/api/approvals", { status: "pending" })).find((x) => x.kind === "failure")!, { choice: "stop" });
+  await wait(due);
+  expect(await get(`/api/schedules/${s.id}`)).toMatchObject({ run_count: s.run_count + 1, last_outcome: "started" });
 });
 
 test("changing one of the seeded requests' tasks keeps the request answerable", async () => {

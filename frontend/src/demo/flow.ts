@@ -299,8 +299,7 @@ class Flow {
 
   note = (kind: string, name: string, data: Json, status = "ok") => act(() => span(this.runId, { kind, name, input: data, output: data, status }), 80);
   *ask(a: Partial<Ask> & Pick<Ask, "step_id" | "kind" | "description" | "risk_reasons">): Program<Decision> {
-    const timeout_s = this.d.policies?.escalation?.timeout_seconds;
-    return (yield { ask: { action_tool: null, action_args: {}, options: [], min_role: "operator", timeout_s, ...a } }) as Decision;
+    return (yield { ask: { action_tool: null, action_args: {}, options: [], min_role: "operator", ...a } }) as Decision;
   }
 
   /** Before each agent works: past the run's spending limit, a person must allow more. */

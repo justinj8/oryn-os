@@ -5,7 +5,7 @@
  */
 import type { S } from "@/api/client";
 import { decided, isLive, people, span, type Decision } from "./engine";
-import { DemoError, TOOLS, audit, db, emit, me, now, nowMs, quietly, rank, uuid, type Approval, type Json, type Role } from "./world";
+import { DemoError, TOOLS, audit, db, emit, me, now, nowMs, quietly, rank, uuid, type Approval, type Job, type Json, type Role } from "./world";
 
 export type Policy = { discount_pct_over: number; refund_usd_over: number; admin_refund_usd_over: number; owner_amount_usd_over: number; discount_role?: Role | null; refund_role?: Role | null };
 export const POLICY: Policy = { discount_pct_over: 10, refund_usd_over: 200, admin_refund_usd_over: 500, owner_amount_usd_over: 5000 };
@@ -56,13 +56,23 @@ export const editableFields = (args: Json) => Object.entries(args).filter(([k, v
 const LADDER: Role[] = ["operator", "admin", "owner"];
 /** Who a request goes to when nobody decides it in time; nobody means it counts as a no. */
 export const nextUp = (a: Approval) => LADDER.find((r) => rank(r) > rank(a.min_role)) ?? null;
-const TIMEOUT_S = 3600;
+const LAPSES = ["action", "gate", "failure", "budget"]; // "no" is a safe answer to these; the rest wait for a person
+const escalation = (job: Job) => ({ timeout_seconds: 3600, final_wait_seconds: 86_400, ...(job.input.definition as { policies?: { escalation?: Partial<Escalation> } } | undefined)?.policies?.escalation });
+type Escalation = { timeout_seconds: number; final_wait_seconds: number };
+
+/** When the people at a role have had their time: at least a day for the last ones, or never when only a person can answer. */
+function expiry(job: Job, a: Pick<Approval, "kind" | "min_role">, level: number, from: number): string | null {
+  const { timeout_seconds, final_wait_seconds } = escalation(job);
+  const seconds = timeout_seconds * 2 ** Math.max(0, level - 1);
+  const last = !LADDER.some((r) => rank(r) > rank(a.min_role));
+  if (last && !LAPSES.includes(a.kind)) return null;
+  return new Date(from + (last ? Math.max(seconds, final_wait_seconds) : seconds) * 1000).toISOString();
+}
 
 people.request = (job, ask) => {
-  const { timeout_s, ...rest } = ask;
   const id = uuid();
   const a: Approval = {
-    ...rest,
+    ...ask,
     id,
     run_id: job.run_id,
     run_title: db.runs.get(job.run_id)?.detail.title ?? null,
@@ -70,7 +80,7 @@ people.request = (job, ask) => {
     response: null,
     status: "pending",
     requested_at: now(),
-    expires_at: new Date(nowMs() + (timeout_s ?? TIMEOUT_S) * 1000).toISOString(),
+    expires_at: expiry(job, ask, 0, nowMs()),
     decided_by: null,
     decided_at: null,
     comment: null,
@@ -84,7 +94,7 @@ people.request = (job, ask) => {
   return id;
 };
 
-people.dueAt = (id) => Date.parse(db.approvals.get(id)?.expires_at ?? "") || nowMs();
+people.dueAt = (id) => Date.parse(db.approvals.get(id)?.expires_at ?? "") || null;
 
 people.overdue = (job, id) => {
   const a = db.approvals.get(id);
@@ -94,8 +104,8 @@ people.overdue = (job, id) => {
     const next = nextUp(a);
     if (next) {
       const reason = `no decision from ${a.min_role} within the time limit; escalated to ${next}`;
-      const wait = TIMEOUT_S * 2 ** a.escalation_level * 1000;
-      Object.assign(a, { min_role: next, escalation_level: a.escalation_level + 1, expires_at: new Date(Date.parse(a.expires_at!) + wait).toISOString() });
+      const level = a.escalation_level + 1;
+      Object.assign(a, { min_role: next, escalation_level: level, expires_at: expiry(job, { ...a, min_role: next }, level, Date.parse(a.expires_at!)) });
       db.approvals.put(a);
       span(job.run_id, { kind: "decision", name: `approval escalated to ${next}`, input: { reason }, output: { reason } });
     } else {
