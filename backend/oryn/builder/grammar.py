@@ -39,10 +39,14 @@ from oryn.builder.approvals import (
     Asked,
     MoneyRule,
     about_money,
+    advice,
+    advice_only,
+    already_does,
     asked,
     cannot_read,
     money_rules,
     once_approved,
+    one_action,
     one_person,
 )
 from oryn.builder.phrases import (
@@ -155,6 +159,9 @@ R_RETRY = re.compile(r"^(?:try again|retry(?: it)?)(?:\s+(?P<count>once|twice|(?
 R_ASK = re.compile(r"^ask\s+(?:a|an|the)\s+(?P<who>manager|admin|owner)(?:\s+what to do)?$", re.I)
 R_SKIP = re.compile(r"^(?:skip it|skip the step|skip that step|move on|carry on|continue)$", re.I)
 R_STOP = re.compile(r"^(?:stop|stop the run|end the run|give up)$", re.I)
+R_AMOUNT = re.compile(
+    r"\b(?:over|above|under|below|more than|less than|at least|of|up to)\s+\$?\d[\d.]*\s*[k%]?.*$", re.I
+)
 R_LIMIT = re.compile(
     r"^(?:spend at most|spend no more than|don'?t spend more than|do not spend more than|"
     r"keep (?:each|every|the) run under|cap (?:each|every) run at)\s+"
@@ -262,6 +269,7 @@ class _Read:
     text: str
     step: dict[str, Any] | None = None
     base: str = "step"  # the step's id, made unique when it's added
+    ask: Asked | None = None  # an approval step, and what it is about
     policies: list[MoneyRule] = field(default_factory=list)  # who approves which refunds and discounts
     limit: float | None = None
     problem: str | None = None  # understood, but can't be done as asked
@@ -297,6 +305,8 @@ class _State:
     typed: list[str] = field(default_factory=list)  # the same, as it was typed: 'saying "Thanks!"'
     unguarded: list[int] = field(default_factory=list)  # left-out waits and approvals the next step ignores
     refunds: list[tuple[str, float]] = field(default_factory=list)
+    leads: bool = True  # whether the clause being read starts its sentence
+    more: bool = False  # whether the sentence goes on after it
     reads: dict[tuple[str, bool], "_Read | None"] = field(default_factory=dict)
     cuts: dict[tuple[str, bool], re.Match[str] | None] = field(default_factory=dict)
 
@@ -411,10 +421,22 @@ def _read_approval(t: str) -> _Read | None:
     if about_money(ask.what):  # a rule every agent is held to, never a step
         rules = money_rules(ask)
         return _Read("policy", t, policies=rules or [], problem=None if rules else cannot_read(ask))
+    return _approval(t, ask)
+
+
+def _approval(t: str, ask: Asked) -> _Read:
     desc = f"{ask.title} approval"
     if ask.what and ask.what.lower() not in ("it", "this", "that"):
         desc += f" {ask.link} {ask.what}"
-    return _Read("approval", t, {"type": "approval", "description": desc, "min_role": ask.role}, base="approval")
+    step = {"type": "approval", "description": desc, "min_role": ask.role}
+    read = _Read("approval", t, step, base="approval", ask=ask)
+    if m := R_AMOUNT.search(ask.what):
+        reason = (
+            "An approval step asks every time: it can't look at an amount. To ask only for some, put it in an 'if', "
+            "like 'if the budget is over $5,000, get the owner's approval'."
+        )
+        read.notes.append((m[0].strip(), reason))
+    return read
 
 
 def _read_wait(t: str, time: str) -> _Read:
@@ -554,6 +576,13 @@ def _add(st: _State, read: _Read, into: list, *, inside: bool) -> None:
         st.clauses.append(ClauseMatch(text=said, rule=read.rule))
         return
     assert read.step is not None
+    before: dict[str, Any] | None = None
+    if read.ask:
+        before, sure = _work_asked_about(st, read.ask, into)
+        if before is not None and not (sure and into and into[-1] is before and _is_one_action(before)):
+            st.clauses.append(ClauseMatch(text=said, rule=None))
+            st.skip(read.text, _too_late(st, before))
+            return
     step = {"id": st.uid(read.base), **read.step}
     if step["type"] == "parallel":
         step["branches"] = [{"id": st.uid(b["role"]), **b} for b in step["branches"]]
@@ -561,9 +590,43 @@ def _add(st: _State, read: _Read, into: list, *, inside: bool) -> None:
     for i in st.unguarded:
         st.left_out[i].reason += f" Without it, '{said}' happens straight away."
     st.unguarded.clear()
-    into.append(step)
+    into.insert(len(into) - 1 if before else len(into), step)
     for words, reason in read.notes:
         st.left_out.append(LeftOut(text=words, reason=reason))
+
+
+def _goal(step: dict[str, Any]) -> str:
+    if step["type"] == "notify":
+        return "email them" if step["channel"] == "email" else "text them"
+    return step.get("goal", "")
+
+
+def _is_one_action(step: dict[str, Any]) -> bool:
+    return step["type"] == "notify" or (step["type"] == "agent" and one_action(step["goal"]))
+
+
+def _work_asked_about(st: _State, ask: Asked, into: list) -> tuple[dict[str, Any] | None, bool]:
+    """The earlier step that already does what this yes is about, if there is one, and whether that's certain."""
+    if ask.link == "first":  # "Get a manager's approval first, then …" is about what comes next
+        return into[-1] if into and not isinstance(into[-1], _Branch) and not (st.leads and st.more) else None, True
+    if not ask.what:
+        return None, True
+    for step in reversed(_all_steps(st, into)):
+        goals = [b["goal"] for b in step["branches"]] if step["type"] == "parallel" else [_goal(step)]
+        found = [already_does(g, ask) for g in goals]
+        if found != [False] * len(found):
+            return step, True in found
+    return None, True
+
+
+def _too_late(st: _State, step: dict[str, Any]) -> str:
+    if step["type"] == "notify":
+        return "This yes would come too late: the message has gone out by then. Ask for it before the message."
+    names = [b["role"] for b in step["branches"]] if step["type"] == "parallel" else [step["role"]]
+    return (
+        f"This yes would come too late: by then the {' and '.join(names)} agent has been asked to do it. Split that "
+        "step: have the agent prepare the work, then ask for the yes, then have it do the rest."
+    )
 
 
 def _policy(st: _State, kind: str, role: str, over: float) -> bool:
@@ -606,11 +669,12 @@ def _clause(st: _State, text: str, into: list) -> None:
         if rest:
             _steps(st, rest, into)
         return
-    if (ask := once_approved(t)) and (head := _read(st, ask.what)) and head.rule == "agent":
-        assert head.step is not None
-        rules = money_rules(Asked(ask.who, "to", head.step["goal"]))
-        if rules:  # "issue refunds over $50 only if the owner approves"
-            _add(st, _Read("policy", t, policies=rules), into, inside=inside)
+    if (ask := once_approved(t)) and (head := _read(st, ask.what)) and head.step and not head.problem:
+        rules = money_rules(Asked(ask.who, "to", _goal(head.step)))
+        if rules or _is_one_action(head.step):  # "send a quote once the owner approves"
+            work = _goal(head.step)
+            yes = _approval(t, Asked(ask.who, "to", work[:1].lower() + work[1:]))
+            _add(st, _Read("policy", t, policies=rules) if rules else yes, into, inside=inside)
             _add(st, head, into, inside=inside)
             return
     if (
@@ -647,13 +711,15 @@ def _clause(st: _State, text: str, into: list) -> None:
 
 def _steps(st: _State, text: str, into: list) -> None:
     """Every clause of a sentence, in order."""
-    rest = text
+    rest, rest_is_all = text, into is st.entries
     while rest := R_LINK.sub("", _clean(rest)):
         if re.match(r"if\b", rest, re.I):
             _if(st, rest, into)
             return
         rest = _asked_first(st, rest) or rest
         cut = _next_cut(st, rest)
+        st.leads, st.more = rest_is_all, cut is not None
+        rest_is_all = False
         _clause(st, rest[: cut.start()] if cut else rest, into)
         rest = rest[cut.end() :] if cut else ""
 
@@ -678,11 +744,22 @@ def _failure_action(action: str) -> dict[str, Any] | None:
     return policy
 
 
-def _agent_steps(st: _State) -> list[dict]:
+def _all_steps(st: _State, into: list | None = None) -> list[dict]:
+    """Every step so far; with ``into``, only the ones that can have run before a step added there."""
     out: list[dict] = []
     for e in st.entries:
+        if isinstance(e, _Branch) and into is not None and into is e.otherwise:
+            continue
         out += [e] if isinstance(e, dict) else [*e.then, *(e.otherwise or [])]
-    return [b for s in out for b in (s["branches"] if s["type"] == "parallel" else [s]) if b["type"] == "agent"]
+    if into is not None and into is not st.entries:  # a branch still being read
+        out += [s for s in into if not any(s is o for o in out)]
+    return out
+
+
+def _agent_steps(st: _State) -> list[dict]:
+    return [
+        b for s in _all_steps(st) for b in (s["branches"] if s["type"] == "parallel" else [s]) if b["type"] == "agent"
+    ]
 
 
 def _failure(st: _State, text: str) -> bool:
@@ -986,6 +1063,9 @@ def compile_offline(text: str, agents: list[tuple[str, str]] | None = None, me: 
         else:
             _steps(st, body, st.entries)
 
+    for step in _agent_steps(st):
+        if said := advice(step["goal"]):
+            st.left_out.append(LeftOut(text=said, reason=advice_only(step["goal"])))
     warnings = [*st.warnings, *(x.reason for x in st.left_out)]
     if st.trigger is None:
         return DraftResult(definition=None, clauses=st.clauses, warnings=warnings, errors=[error or NO_TRIGGER])

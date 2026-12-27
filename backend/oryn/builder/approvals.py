@@ -37,6 +37,7 @@ _ASKED = tuple(
         rf"{_A}{_WHO}\s+{_MUST}\s+{_APPROVE}(?:\s+(?P<what>.+))?",
         rf"(?:get|require|request)\s+(?:an?\s+)?{_APPROVAL}{_ABOUT}",
         rf"(?:ask|check with)\s+{_A}{_WHO}\s+(?:first\s+)?(?P<link>before)\s+(?P<what>.+)",
+        rf"(?:ask|check with)\s+{_A}{_WHO}\s+first",
         rf"(?:never|don'?t|do not|no)\s+(?P<what>.+?)\s+without\s+(?:first\s+)?(?:asking|checking with)\s+{_A}{_WHO}",
         rf"(?:never|don'?t|do not|no)\s+(?P<what>.+?)\s+without\s+{_THEIRS}",
         rf"(?:never|don'?t|do not|no)\s+(?P<what>.+?)\s+without\s+{_FROM}",
@@ -85,7 +86,7 @@ class Asked:
     """Someone has to say yes. ``what`` is what to, in the person's words; empty when they didn't say."""
 
     who: str
-    link: str = "for"  # "before sending it", "for the quote"
+    link: str = "for"  # "before sending it", "for the quote", or "first"
     what: str = ""
 
     @property
@@ -113,6 +114,8 @@ def asked(text: str) -> Asked | None:
             if pattern in _ASKED_ON_MONEY and not _MONEY_WORD.search(what):
                 continue
             link = (got.get("link") or ("to" if "without" in pattern.pattern else "for")).lower()
+            if not what and re.search(r"\bfirst$", text, re.I):
+                link = "first"
             return Asked((got.get("who") or "manager").lower(), link, what)
     return None
 
@@ -159,3 +162,110 @@ def cannot_read(ask: Asked) -> str:
     how, without = USUAL[kind]
     who = "a manager" if ask.role == "operator" else "an admin" if ask.role == "admin" else "the owner"
     return f"I couldn't read this as a rule for {kind}s. Say it like {how.format(who=who)}. {without}"
+
+
+# ------------------------------------------------------------------ whether the work is already done by then
+_SEND = {"send", "email", "mail", "text", "sm", "messag", "shar", "deliver", "forward"}
+_PREPARE = {  # work someone can still say no to
+    "draft", "writ", "prepar", "creat", "mak", "compos", "work", "calculat", "estimat", "build", "design", "look",
+    "check", "review", "research", "find", "qualify", "assess", "scor", "summariz", "gather", "collect", "read", "plan",
+    "suggest", "recommend", "decid", "figur", "put", "generat",
+}  # fmt: skip
+_DO = _SEND | {
+    "book", "schedul", "reschedul", "issu", "pay", "charg", "publish", "post", "order", "cancel", "delet", "sign",
+    "clos", "cal", "reply", "answer", "respond", "bil", "refund",
+}  # fmt: skip
+_IRREGULAR = {"sent": "send", "made": "mak", "wrote": "writ", "written": "writ", "paid": "pay", "sms": "sm"}
+_SMALL = {  # words that say nothing about which work it is
+    "a", "an", "the", "to", "of", "for", "in", "on", "at", "by", "with", "from", "and", "or", "any", "all", "them",
+    "they", "their", "it", "its", "this", "that", "these", "those", "him", "her", "we", "us", "our", "you", "your",
+    "is", "are", "be", "been", "gets", "get", "out", "up", "about", "over", "under", "more", "less", "than", "first",
+    "before", "after", "each", "every", "customer", "client", "lead", "contact", "person", "ticket", "agent",
+}  # fmt: skip
+_PARTS = re.compile(r"\s*[,;.]\s*|\s+(?:and|then|but|or)\s+", re.I)
+_NOT = re.compile(r"^(?:don'?t|do not|never|not|without|no|only if|unless|if)\b", re.I)
+
+
+def _stem(word: str) -> str:
+    w = word.lower().removesuffix("'s")
+    if w in _IRREGULAR:
+        return _IRREGULAR[w]
+    for end in ("ing", "ies", "ied", "ed", "es", "s", "e"):
+        cut = w.removesuffix(end)
+        if cut != w and len(cut) > 1 and re.search(r"[aeiouy]", cut):
+            w = cut + "y" if end in ("ies", "ied") else cut
+            break
+    return w[:-1] if len(w) > 2 and w[-1] == w[-2] and w[-1] not in "aeiou" else w
+
+
+def _stems(text: str) -> list[str]:
+    text = re.sub(r"\b(?:go|goes|going)\s+out\b", "sent", text, flags=re.I)
+    return [_stem(w) for w in re.findall(r"[a-z][\w'-]*", text, re.I) if w.lower() not in _SMALL]
+
+
+def one_action(goal: str) -> bool:
+    """Whether a goal asks for a single thing: 'send a quote', not 'qualify the lead and send a quote'."""
+    return len([p for p in _PARTS.split(goal) if p.strip() and not _NOT.match(p)]) == 1
+
+
+def already_does(goal: str, ask: Asked) -> bool | None:
+    """Whether 'send a quote' is the work a yes 'before sending it' is about. None when it can't be told."""
+    what = _stems(ask.what)
+    found: bool | None = False
+    for part in _PARTS.split(goal):
+        words = _stems(part)
+        if not words or _NOT.match(part):
+            continue
+        verb, things = words[0], set(words[1:])
+        verbs = {verb} if verb in _PREPARE else {verb, *(_stem(w) for w in re.findall(r"\bto\s+(\w+)", part, re.I))}
+        same = [w for w in what if w in verbs or (w in _SEND and verbs & _SEND)]
+        named = {w for w in what if w not in same}
+        if same and (not named or not things or named & things):
+            return True
+        if ask.link == "for" and named & things and verb not in _PREPARE:
+            found = True if verb in _DO or found else None
+            if found:
+                return True
+    return found
+
+
+# ------------------------------------------------------------------ an approval that is only advice to an agent
+_SOMEONE = r"(?:manager|admin|owner|operator|boss|supervisor|someone|person|human|me)"
+_AGREES = r"(?:approv\w+|agrees?|permission|sign[- ]?off|go[- ]ahead|signs off|says? (?:yes|ok|okay))"
+_ADVICE = re.compile(
+    rf"\b{_SOMEONE}(?:'s?|s'?)?\s+(?:has\s+|have\s+)?(?:{_AGREES}|(?:is|are|am)\s+(?:ok|okay|happy|fine)\s+with)\b"
+    rf"|\b(?:{_AGREES})\s+(?:from|by|of)\s+(?:{_A}|my\s+)?{_SOMEONE}\b"
+    rf"|\b(?:once|after|until|unless|before|when|if|wait for|get|with|without)\s+(?:it'?s\s+|it is\s+|being\s+)?"
+    r"(?:approved|approval|sign[- ]?off|permission)\b",
+    re.I,
+)
+_ASK_THEM = re.compile(
+    rf"\b(?:ask(?:ing)?|(?:check|checking|confirm) with|run (?:it|this) (?:by|past))\s+(?:{_A}|my\s+)?{_SOMEONE}\b",
+    re.I,
+)
+_GUARDED = re.compile(r"\b(?:before|until|unless|once|first|without|only|over|above|more than)\b", re.I)
+
+
+def advice(goal: str) -> str | None:
+    """The part of a goal that asks for someone's yes: 'only send it once a manager says yes'."""
+    goal = re.sub(r" \(me: [^)]*\)$", "", goal)  # added by the grammar, so the agent knows who "me" is
+    m = _ADVICE.search(goal) or (_ASK_THEM.search(goal) if _GUARDED.search(goal) else None)
+    if m is None:
+        return None
+    start = max((j.end() for j in _PARTS.finditer(goal, 0, m.start())), default=0)
+    stop = next((j.start() for j in _PARTS.finditer(goal, m.end())), len(goal))
+    return re.sub(r"^(?:and|but|then)\s+", "", goal[start:stop].strip(), flags=re.I)
+
+
+def advice_only(goal: str) -> str:
+    """Why an approval mentioned in a goal isn't one, and how to make it one."""
+    if kind := about_money(goal):
+        how, _ = USUAL[kind]
+        return (
+            f"This is only advice to the agent, and it doesn't stop for the person you name. A {kind} always waits for "
+            f"a manager's yes. To change who, or from what amount, add a rule: {how.format(who='the owner')}."
+        )
+    return (
+        "This is only advice to the agent: the run doesn't stop for anyone's yes. To make it stop, split the step: "
+        "have the agent prepare the work, then 'get a manager's approval', then have it do the rest."
+    )

@@ -430,6 +430,85 @@ def test_an_approval_by_one_person_is_left_out_loudly(who: str) -> None:
     assert "go to a role" in r.left_out[0].reason and "happens straight away" in r.left_out[0].reason
 
 
+def test_an_approval_comes_before_the_work_it_is_about() -> None:
+    quote = LEAD + "have the sales agent send a quote"
+    before = ["owner: Owner approval before sending it", "sales: Send a quote"]
+    assert steps(f"{quote}. Get the owner's approval before sending it.") == before
+    assert steps(f"{quote}, but get the owner's approval first.") == ["owner: Owner approval", "sales: Send a quote"]
+    assert steps(f"{quote} after a manager approves.") == ["operator: Manager approval to send a quote", before[1]]
+    assert steps(f"{quote} only with the owner's approval.") == ["owner: Owner approval to send a quote", before[1]]
+    assert steps(LEAD + 'text them "Hi". Ask a manager before texting them. Email the owner a summary.') == [
+        "operator: Manager approval before texting them",
+        "sms customer: Hi",
+        "email role:owner: team_update",
+    ]
+    assert steps(
+        LEAD + "if the budget is over $5,000, have the sales agent send a quote, but ask the owner first."
+    ) == [
+        "if trigger.budget_usd > 5000 → approval | end",
+        "owner: Owner approval",
+        "sales: Send a quote",
+    ]
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "have the sales agent qualify the lead and send a quote. Get a manager's approval before sending the quote",
+        "have the sales agent look up the price and email it. Ask a manager before emailing them",
+        "have the sales agent qualify the lead and send a quote. The owner must approve the quote",
+        "have the sales agent propose a quote. Get a manager's approval for the quote",
+        "have the sales agent send a quote. Wait 1 day. Get a manager's approval before sending the quote",
+        "if the budget is over $5,000, have the sales agent send a quote. Ask the owner before sending quotes",
+        "have the sales agent and the support agent call them at the same time. Ask a manager before calling them",
+    ],
+)
+def test_an_approval_that_would_come_too_late_is_left_out_with_what_to_do(words: str) -> None:
+    r = draft(f"{LEAD}{words}. Email the owner a summary.")
+    assert r.definition is not None and "approval" not in [s.type for s in r.definition.steps]
+    assert [x.text for x in r.left_out] == [words.split(". ")[-1]]
+    assert "too late" in r.left_out[0].reason and "Split that step" in r.left_out[0].reason
+
+
+def test_an_approval_after_the_work_is_only_prepared_stays_where_it_is() -> None:
+    for goal, ask in (
+        ("write a quote", "get the owner's approval for the quote"),
+        ("draft an email", "ask the owner before sending it"),
+        ("qualify the lead", "get the owner's approval for the lead"),
+        ("draft a reply, don't send it", "get the owner's approval before sending it"),
+        ("answer their questions", "get the owner's approval before booking a visit"),
+    ):
+        r = draft(f"{LEAD}have the sales agent {goal}. {ask}. Have the scheduling agent call them.")
+        assert r.definition is not None and r.left_out == [], (goal, r.left_out)
+        assert [s.type for s in r.definition.steps] == ["agent", "approval", "agent"], goal
+
+
+def test_an_approval_step_that_names_an_amount_says_it_asks_every_time() -> None:
+    r = draft(LEAD + "have the sales agent send a quote. The owner must approve quotes over $5,000.")
+    assert r.definition is not None and [s.type for s in r.definition.steps] == ["approval", "agent"]
+    assert [x.text for x in r.left_out] == ["over $5000"] and "every time" in r.left_out[0].reason
+
+
+@pytest.mark.parametrize(
+    ("goal", "advice"),
+    [
+        ("draft a reply and only send it once a manager says yes", "only send it once a manager says yes"),
+        ("qualify the lead and send a quote after the owner approves", "send a quote after the owner approves"),
+        ("send them a quote if my boss is ok with it and call them", "Send them a quote if my boss is ok with it"),
+        ("call them, and ask me before promising a date", "ask me before promising a date"),
+        ("give refunds up to $50 and ask a manager for anything over that", "ask a manager for anything over that"),
+        ("send a quote once approved", "Send a quote once approved"),
+        ("tell them the owner will call back", None),
+        ("ask the owner what to do", None),
+    ],
+)
+def test_an_approval_only_mentioned_in_a_goal_is_said(goal: str, advice: str | None) -> None:
+    r = draft(f"{LEAD}have the sales agent {goal}.")
+    assert r.definition is not None and len(r.definition.steps) == 1
+    assert [x.text for x in r.left_out] == ([advice] if advice else [])
+    assert all("doesn't stop" in x.reason for x in r.left_out)
+
+
 # ---------------------------------------------------------------- sentences with several parts
 
 
