@@ -486,9 +486,11 @@ export default function Schedules() {
         </div>
         <div className="min-w-0 space-y-4">
           {(isNew || scheduleId) && (
-            <Link to="/schedules" className="inline-flex items-center gap-1 text-[13px] text-accent lg:hidden">
-              <ChevronLeft size={15} aria-hidden /> All schedules
-            </Link>
+            <div className="on-scene lg:hidden">
+              <Link to="/schedules" className="inline-flex items-center gap-1 text-[13px] text-accent">
+                <ChevronLeft size={15} aria-hidden /> All schedules
+              </Link>
+            </div>
           )}
           {isNew ? (
             tz.isLoading ? (
