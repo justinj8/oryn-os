@@ -329,7 +329,7 @@ function Builder({ workflowId, draftKey }: { workflowId?: string; draftKey: (id:
                     <LeftOut items={leftOut} onHandled={(t) => update({ handled: [...draft.handled, t] })} />
                     <Findings findings={edited ? checked?.findings : result?.findings} />
                     <Notice role="status" className="mb-0">
-                      <span className="flex-1">{status}</span>
+                      <span className="flex-1 basis-48">{status}</span>
                       {edited && (
                         <Button
                           size="sm"

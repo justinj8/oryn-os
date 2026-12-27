@@ -64,6 +64,7 @@ const KIND_ICON = {
   deadline: Clock,
 } as const;
 const HOUR = 44; // px per hour in the week view
+const OPENS = 7 * HOUR; // where the week view starts
 const STORE = "oryn.calendar";
 const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
@@ -569,7 +570,7 @@ function WeekView({
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (scroller.current) scroller.current.scrollTop = 7 * HOUR - 10;
+    if (scroller.current) scroller.current.scrollTop = OPENS - 10;
   }, []);
   // On a phone the week is wider than the screen: start at today, and move the day names along with the days.
   const head = useRef<HTMLDivElement>(null);
@@ -694,6 +695,8 @@ function WeekView({
                             left: `calc(${(lane / of) * 100}% + 2px)`,
                             width: `calc(${100 / of}% - 4px)`,
                             alignItems: "flex-start",
+                            // Time taken since early morning is named where the day opens, not out of sight above it.
+                            paddingTop: top < OPENS && top + height > OPENS + HOUR ? OPENS - top : undefined,
                           }}
                         />
                       );
