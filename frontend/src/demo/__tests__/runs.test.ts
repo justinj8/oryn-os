@@ -64,7 +64,7 @@ test("the run is about the person who was typed in", async () => {
   const id = await fire("lead.created", { ...LEAD, requested_discount_pct: undefined, budget_usd: 6100 });
   const r = await finished(id);
   expect(r.title).toBe("New lead workflow for Robin Vega");
-  expect(r.outcome_summary).toMatch(/^Handed off to scheduler: .* Booked Robin Vega for \w{3} \w{3} \d\d, \d\d:\d\d UTC\./);
+  expect(r.outcome_summary).toMatch(/^Handed off to scheduler: .* Booked Robin Vega for \w{3} \w{3} \d{1,2}, \d{1,2}:\d\d [AP]M\./);
   const spans = JSON.stringify(await get(`/api/runs/${id}/spans`));
   expect(spans).toContain("robin.vega@example.com");
   expect(spans).not.toMatch(/Dana|Maya/);

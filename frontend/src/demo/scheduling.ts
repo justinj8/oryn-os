@@ -6,12 +6,11 @@ import { isLive } from "./engine";
 import { startFlow, type Definition, type FailurePolicy, type FlowStep } from "./flow";
 import { isWaiting } from "./pausing";
 import type { Req, Route } from "./router";
+import { BUSINESS_TZ, said } from "./times";
 import { DemoError, audit, db, emit, me, now, nowMs, omit, uuid, type Block, type Json, type Schedule, type Workflow } from "./world";
 
 const DAY = 86_400_000;
 const FAR = 5 * 366 * DAY;
-/** The workspace's time zone. */
-export const BUSINESS_TZ = "America/New_York";
 
 // ---- the tasks ------------------------------------------------------------------------------------------
 
@@ -159,8 +158,6 @@ export function followWorkflow(w: Workflow, previous: Workflow | null) {
 
 // ---- running them ---------------------------------------------------------------------------------------------
 
-const said = (iso: string) => new Date(iso).toLocaleString("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).replace(",", "");
-
 /** Starts one run of a task: now, because someone asked, or for the time it was due. */
 export function startScheduled(s: Schedule, due: string | null, by: string | null, more: { down?: string } = {}): string {
   const wf = s.target === "workflow" ? db.workflows.get(s.workflow_id) : undefined;
@@ -168,8 +165,8 @@ export function startScheduled(s: Schedule, due: string | null, by: string | nul
   const task: FlowStep = { id: "task", type: "agent", role: s.agent_role!, goal: s.goal || s.name, model: s.model, on_failure: s.on_failure as FailurePolicy | null };
   const definition = structuredClone((wf?.definition as Definition | undefined) ?? { name: s.name, trigger: { event: "schedule.task" }, steps: [task] });
   const at = due ?? now();
-  if (s.require_approval) definition.steps.unshift({ id: "scheduled_run_ok", type: "approval", description: `Go ahead with the scheduled '${s.name}' (${said(at)} UTC)?`, min_role: s.approval_role });
-  const run = startFlow(definition, `${s.name} · ${due ? `${said(due).replace(",", "")} UTC` : "run now"}`, { ...s.payload, scheduled_for: at, schedule: s.name }, { kind: wf ? "workflow" : "task", workflow_id: wf?.id ?? null, run: { started_by: by, schedule_id: s.id }, ...more });
+  if (s.require_approval) definition.steps.unshift({ id: "scheduled_run_ok", type: "approval", description: `Go ahead with the scheduled '${s.name}' (${said(at, s.timezone)})?`, min_role: s.approval_role });
+  const run = startFlow(definition, `${s.name} · ${due ? said(due, s.timezone) : "run now"}`, { ...s.payload, scheduled_for: at, schedule: s.name }, { kind: wf ? "workflow" : "task", workflow_id: wf?.id ?? null, run: { started_by: by, schedule_id: s.id }, ...more });
   db.schedules.put({ ...s, last_run_id: run.id, ...(due && { run_count: s.run_count + 1, last_fired_at: due, last_outcome: "started" }) });
   emit("schedule.fired", run.id);
   return run.id;

@@ -20,17 +20,17 @@ if (snap.tidied) {
 const MINUTE = 60_000;
 const HALF_HOUR = 30 * MINUTE;
 const DAY = 86_400_000;
-const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const STAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/;
 
 const ms = (iso) => Date.parse(iso);
 const iso = (t) => new Date(t).toISOString();
 const slotIso = (t) => iso(t).replace(".000Z", "Z");
 const pad = (n) => String(n).padStart(2, "0");
+const CLOCK = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+/** "Tue Dec 29, 9:00 AM", the way the agents write a time to a customer. */
 const spoken = (t) => {
-  const d = new Date(t);
-  return `${DAYS[d.getUTCDay()]} ${MONTHS[d.getUTCMonth()]} ${pad(d.getUTCDate())}, ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`;
+  const p = Object.fromEntries(CLOCK.formatToParts(t).map((x) => [x.type, x.value]));
+  return `${p.weekday} ${p.month} ${p.day}, ${p.hour}:${p.minute} ${p.dayPeriod}`;
 };
 const weekday = (t) => new Date(t).getUTCDay() % 6 !== 0;
 const titled = (s) => s.replace(/\w\S*/g, (w) => w[0].toUpperCase() + w.slice(1));

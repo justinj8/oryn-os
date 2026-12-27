@@ -13,7 +13,7 @@ import { wants, type Answer, type Definition, type FailurePolicy, type FlowInput
 import { CUSTOMER, recipientRole } from "./messages";
 import type { Req, Route } from "./router";
 import { titleFor, whoFrom } from "./runs";
-import { BUSINESS_TZ } from "./scheduling";
+import { said } from "./times";
 import { DemoError, audit, db, me, rank, type Json, type Role, type Run, type Span } from "./world";
 import { agentNames, eventRuns, find, valid } from "./workflows";
 
@@ -144,20 +144,13 @@ const orAbove = (role: Role) => (role === "owner" ? "" : " or above");
 const stepOf = (key: string) => key.split(/[.#]/)[0];
 const branchOf = (key: string) => key.split(".").slice(1).join(".");
 
-const CLOCK = new Intl.DateTimeFormat("en-US", { timeZone: BUSINESS_TZ, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-function when(iso: unknown): string {
-  if (Number.isNaN(Date.parse(String(iso)))) return String(iso);
-  const p = Object.fromEntries(CLOCK.formatToParts(Date.parse(String(iso))).map((x) => [x.type, x.value]));
-  return `${p.weekday} ${p.month} ${p.day}, ${p.hour}:${p.minute} ${p.dayPeriod}`;
-}
-
 /** What a tool that changes something would do, to follow "would". */
 const WOULD: Record<string, (a: Json) => string> = {
   "crm.upsert_contact": (a) => `add or update ${a.name || a.email || a.phone || "someone"} in your contacts`,
   "crm.add_note": (a) => `add a note to the contact: ${quoted(a.text)}`,
   "crm.create_deal": (a) => `create the deal ${quoted(a.title)} for ${usd(a.amount_usd)}`,
   "crm.apply_discount": (a) => `take ${a.discount_pct}% off the deal`,
-  "calendar.book": (a) => `book ${quoted(a.title)} for ${when(a.starts_at)}`,
+  "calendar.book": (a) => `book ${quoted(a.title)} for ${said(String(a.starts_at))}`,
   "calendar.cancel": () => "cancel a booking",
   "messaging.send_email": (a) => `email ${a.to ?? ""}`,
   "messaging.send_sms": (a) => `text ${a.to ?? ""}`,

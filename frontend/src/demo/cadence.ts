@@ -18,7 +18,7 @@ export function wall(ms: number, timeZone: string): number {
   return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute);
 }
 /** The moment at which the clock on the wall says this. */
-function moment(local: number, timeZone: string): number {
+export function moment(local: number, timeZone: string): number {
   const guess = local - (wall(local, timeZone) - local);
   return guess + (local - wall(guess, timeZone));
 }

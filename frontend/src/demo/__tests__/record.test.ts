@@ -7,7 +7,7 @@ type Row = { id: string; created_at: string };
 type Booking = Row & { title: string; contact_id: string; starts_at: string; ends_at: string };
 type Message = Row & { to_addr: string | null; body: string };
 const table = async <T,>(name: string) => (await get<{ items: T[] }>(`/api/sandbox/${name}`, { limit: 500 })).items;
-const SPOKEN = /booked for (\w{3} \w{3} \d{2}, \d{2}:\d{2} UTC)/;
+const SPOKEN = /booked for (\w{3} \w{3} \d{1,2}, \d{1,2}:\d{2} [AP]M)/;
 
 beforeEach(async () => {
   freshDemo();
@@ -33,12 +33,12 @@ test("bookings are on weekdays, one at a time, in business hours, and some are s
 
 test("the time written to a customer is the time in the calendar", async () => {
   const [bookings, messages, contacts] = [await table<Booking>("calendar"), await table<Message>("messages"), await table<Row & { email: string }>("contacts")];
-  const { spoken } = await import("@/demo/shift");
+  const { said } = await import("@/demo/times");
   const told = messages.filter((m) => SPOKEN.test(m.body));
   expect(told.length).toBeGreaterThan(40);
   for (const m of told) {
     const person = contacts.find((c) => c.email === m.to_addr);
-    const theirs = bookings.filter((b) => b.contact_id === person?.id).map((b) => spoken(b.starts_at));
+    const theirs = bookings.filter((b) => b.contact_id === person?.id).map((b) => said(b.starts_at));
     expect(theirs).toContain(m.body.match(SPOKEN)![1]);
   }
 });

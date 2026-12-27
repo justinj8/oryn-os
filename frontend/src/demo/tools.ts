@@ -2,6 +2,7 @@
 import type { S } from "@/api/client";
 import { db, emit, now, nowMs, omit, uuid, type Booking, type Invoice, type Json, type Message } from "./world";
 import { money } from "./approvals";
+import { BUSINESS_TZ, localDate, said } from "./times";
 
 const lower = (v: unknown) => (v ? String(v).toLowerCase() : null);
 const fail = (error: string): Json => ({ error, class: "non_retryable" });
@@ -18,22 +19,28 @@ export const overdue = (): Invoice[] => {
 
 // ---- the calendar -----------------------------------------------------------------------------------
 
-const NEW_YORK = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short", hour: "numeric", minute: "numeric", hourCycle: "h23" });
+const CLOCK = new Intl.DateTimeFormat("en-US", { timeZone: BUSINESS_TZ, weekday: "short", hour: "numeric", minute: "numeric", hourCycle: "h23" });
 const HALF_HOUR = 30 * 60_000;
+const DAY = 86_400_000;
+const DAYS_AHEAD = 365;
 const busy = (from: number, to: number) => [...db.calendar.all().filter((b) => b.status === "confirmed"), ...db.blocks.all()].some((b) => Date.parse(b.starts_at) < to && Date.parse(b.ends_at) > from);
 const clock = (ms: number) => {
-  const p = Object.fromEntries(NEW_YORK.formatToParts(ms).map((x) => [x.type, x.value]));
+  const p = Object.fromEntries(CLOCK.formatToParts(ms).map((x) => [x.type, x.value]));
   return { weekday: p.weekday, hour: Number(p.hour) + Number(p.minute) / 60 };
 };
 
-export function findSlots({ duration_min = 30, within_days = 5, prefer = "any" }: Json): { starts_at: string; ends_at: string }[] {
+/** The next open slots within so many business days, or those on one `day`. */
+export function findSlots({ duration_min = 30, within_days = 5, prefer = "any", day = null }: Json): { starts_at: string; ends_at: string }[] {
   const length = Number(duration_min) * 60_000;
+  const only = day ? String(day) : null;
+  if (only && (only < localDate(nowMs()) || only > localDate(nowMs() + DAYS_AHEAD * DAY))) return [];
+  const last = only ? Date.parse(only) + 2 * DAY : Infinity;
   const out: { start: number; hour: number }[] = [];
   const days = new Set<number>();
-  for (let t = Math.floor(nowMs() / HALF_HOUR + 1) * HALF_HOUR; days.size <= Number(within_days); t += HALF_HOUR) {
+  for (let t = Math.max(Math.floor(nowMs() / HALF_HOUR + 1) * HALF_HOUR, only ? Date.parse(only) : 0); days.size <= Number(within_days) && t < last; t += HALF_HOUR) {
     const { weekday, hour } = clock(t);
-    if (weekday === "Sat" || weekday === "Sun" || hour < 9 || hour + length / 3_600_000 > 17) continue;
-    days.add(Math.floor(t / 86_400_000));
+    if (weekday === "Sat" || weekday === "Sun" || hour < 9 || hour + length / 3_600_000 > 17 || (only && localDate(t) !== only)) continue;
+    days.add(Math.floor(t / DAY));
     if (days.size <= Number(within_days) && !busy(t, t + length)) out.push({ start: t, hour });
   }
   const wrong = (hour: number) => (prefer === "morning" ? hour >= 12 : prefer === "afternoon" ? hour < 12 : false);
@@ -102,11 +109,11 @@ export const TOOL: Record<string, (args: Json) => Json> = {
     if (!d) return fail(`deal ${a.deal_id} not found`);
     return { deal: bare(db.deals.put({ ...d, discount_pct: Number(a.discount_pct).toFixed(2) })) };
   },
-  "calendar.find_slots": (a) => ({ slots: findSlots(a) }),
+  "calendar.find_slots": (a) => ({ slots: findSlots(a).map((s) => ({ ...s, when: said(s.starts_at) })) }),
   "calendar.book": (a) => {
     if (busy(Date.parse(String(a.starts_at)), Date.parse(String(a.ends_at)))) return fail("slot no longer available");
     const b: Booking = { id: uuid(), created_at: now(), title: String(a.title), contact_id: (a.contact_id as string) ?? null, starts_at: String(a.starts_at), ends_at: String(a.ends_at), status: "confirmed" };
-    return bare(db.calendar.put(b));
+    return { ...bare(db.calendar.put(b)), when: said(b.starts_at) };
   },
   "billing.list_overdue": () => ({ invoices: overdue().map(bare) }),
   "billing.issue_refund": (a) => {

@@ -13,6 +13,7 @@ import { DEMO_MODELS } from "./models";
 import { CUSTOMER, OWN_WORDS, TEAM, isKnown, recipientRole, render, scopeOf, teamUpdate } from "./messages";
 import { paused, untilResumed } from "./pausing";
 import { nextMove, type Move, type State } from "./scripts";
+import { localDate } from "./times";
 import { TOOL, findContact, latency, message, outage, pretendTool } from "./tools";
 import { TOOLS, db, emit, newestFirst, now, nowMs, uuid, type Agent, type Json, type Run, type Thread } from "./world";
 
@@ -125,7 +126,7 @@ function* attemptStep(c: Ctx, t: Thread, agent: Agent, key: string, goal: string
       return yield* close({ status: "over_budget", summary: `Paused: per-step budget reached (${detail}).`, detail, usage, cost: 0 });
     }
 
-    const next = nextMove(agent.role, { stepKey: key, goal, trigger: c.trigger, blackboard: c.blackboard, thread: t, tools } satisfies State);
+    const next = nextMove(agent.role, { stepKey: key, goal, trigger: c.trigger, blackboard: c.blackboard, thread: t, tools, today: localDate(nowMs()) } satisfies State);
     const id = `replay_${t.calls.length * 2 + 1}`;
     const llm = think(model, t, goal, c, next, id);
     yield* act(() => span(c.runId, { ...llm, parent_span_id: inside, agent_id: agent.id, started_at: new Date(nowMs() - THINK_MS * 0.9).toISOString() }), THINK_MS);
@@ -263,7 +264,7 @@ export function knew(agent: Agent, model: string, about: Pick<Ctx, "trigger"> | 
 export function settleCall(t: Thread, d: Decision, p: Pending, done: Json | null, applied: Json) {
   const call = t.calls[t.calls.length - 1];
   if (p.kind === "question") call.result = d.approved && d.response?.answer ? { answered: true, answer: d.response.answer } : { answered: false, note: `No one answered${d.comment ? ` (${d.comment})` : ""}. Continue with your best judgment.` };
-  else if (!d.approved) call.result = { approved: false, declined: true, comment: d.comment };
+  else if (!d.approved) call.result = { approved: false, declined: true, ...(d.comment && { comment: d.comment }) };
   else call.result = { approved: true, ...done, ...(applied !== p.args && { edited_by_human: true, requested_args: p.args, applied_args: applied }), ...(d.comment && { comment: d.comment }) };
 }
 

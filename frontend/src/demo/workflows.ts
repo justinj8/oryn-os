@@ -7,7 +7,8 @@ import { wants, type Definition, type FlowStep } from "./flow";
 import { EXAMPLES, draft } from "./grammar";
 import { CUSTOMER, TEAM, readyMessages, recipientRole } from "./messages";
 import type { Req, Route } from "./router";
-import { BUSINESS_TZ, followWorkflow } from "./scheduling";
+import { followWorkflow } from "./scheduling";
+import { BUSINESS_TZ } from "./times";
 import { DemoError, audit, db, me, now, omit, rank, uuid, type Json, type Workflow } from "./world";
 
 const runsOf = (id: string) => db.runs.all().filter((r) => r.detail.workflow_id === id).length;

@@ -5,11 +5,11 @@
  */
 import type { S } from "@/api/client";
 import { money } from "./approvals";
-import { spoken } from "./shift";
 import type { Call, Json, Thread } from "./world";
 
 export type Move = { name: string; args: Json };
-export type State = { stepKey: string; goal: string; trigger: Json; blackboard: Json; thread: Thread; tools: string[] };
+/** `today` is the business's own date. */
+export type State = { stepKey: string; goal: string; trigger: Json; blackboard: Json; thread: Thread; tools: string[]; today: string };
 
 const move = (name: string, args: Json = {}): Move => ({ name, args });
 const finish = (summary: string, more: Json = {}) => move("control.finish", { summary, ...more });
@@ -29,7 +29,6 @@ const title = (s: string) => s.replace(/\w\S*/g, (w) => w[0].toUpperCase() + w.s
 
 type Intent = "book" | "pick" | "refund" | "ask" | "person" | "greeting" | "goodbye" | "unknown";
 const INTENTS: [Intent, RegExp][] = [
-  ["person", /\b(real person|a person|human|someone real|(speak|talk) (to|with) (a |an |the |your )?(someone|manager|person|agent|representative|owner))\b/],
   // A question about a rule is for the knowledge base; it isn't a request to act.
   ["ask", /\bpolic(y|ies)\b|(^|[.!?]\s+|\bwhether )(can|could|are|is|do|does|what|when|how)?\b[^$.!?]*\brefund(s|ed|able|ing)?\b[^$]*\?(?!.*(\$|inv-))|\bwhether\b[^$]*\brefund/],
   ["refund", /refund|money back|chargeback|overcharged/],
@@ -40,7 +39,35 @@ const INTENTS: [Intent, RegExp][] = [
   ["goodbye", /thanks|thank you|\bbye\b|that's all/],
   ["greeting", /\b(hello|hi|hey|good (morning|afternoon|evening))\b/],
 ];
-export const intentOf = (text: string): Intent => INTENTS.find(([, re]) => re.test(text.toLowerCase()))?.[0] ?? "unknown";
+const PERSON = new RegExp(
+  [
+    /\b(?:need|want|get|give me|like|speak|talk|chat)\b[^.?!]{0,30}\b(?:person|human|representative|manager)\b/,
+    /\b(?:speak|talk|chat) (?:to|with) (?:someone|somebody|an agent)\b/,
+    /\b(?:someone|somebody|anyone|you) (?:please )?(?:call|phone|ring) me\b/,
+    /^(?:an? )?(?:real |live )?(?:person|human|representative)(?:,? please)?$/,
+  ]
+    .map((re) => re.source)
+    .join("|"),
+);
+export function intentOf(text: string): Intent {
+  const t = text.toLowerCase();
+  if (PERSON.test(t.replace(/^[\s.!?]+|[\s.!?]+$/g, ""))) return "person";
+  return INTENTS.find(([, re]) => re.test(t))?.[0] ?? "unknown";
+}
+
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const NAMED = new RegExp(`\\b(next )?(${WEEKDAYS.join("|")})\\b`, "i");
+const weekday = (day: string) => new Date(day).getUTCDay();
+/** The day a customer names: "tomorrow", "Tuesday", "next Friday". */
+function dayAsked(text: string, today: string): string | null {
+  const ahead = (days: number) => new Date(Date.parse(today) + days * 86_400_000).toISOString().slice(0, 10);
+  if (/tomorrow/i.test(text)) return ahead(1);
+  if (/\btoday\b/i.test(text)) return today;
+  const m = NAMED.exec(text);
+  if (!m) return null;
+  const days = (WEEKDAYS.findIndex((d) => d.toLowerCase() === m[2].toLowerCase()) - weekday(today) + 7) % 7;
+  return ahead(days || (m[1] ? 7 : 0));
+}
 
 function choice(text: string): number | null {
   const t = text.toLowerCase();
@@ -105,7 +132,7 @@ function outreach(st: State): Move {
 
 // ---- scheduling -------------------------------------------------------------------------------------
 
-type Slot = { starts_at: string; ends_at: string };
+type Slot = { starts_at: string; ends_at: string; when?: string };
 const who = ({ blackboard: b, trigger: t }: State) => ({ id: b.contact_id ?? t.contact_id ?? null, email: b.contact_email ?? t.email ?? null, phone: b.contact_phone ?? t.phone ?? null, name: String(b.contact_name ?? t.name ?? "there") });
 
 function prefers(st: State): string {
@@ -115,8 +142,10 @@ function prefers(st: State): string {
   return String(st.blackboard.prefer ?? st.trigger.preferred_time ?? "any");
 }
 
-const lookForSlots = (st: State) => move("calendar.find_slots", { prefer: prefers(st), within_days: 5, duration_min: 30 });
+const lookForSlots = (st: State, day?: string | null) => move("calendar.find_slots", { prefer: prefers(st), within_days: 5, duration_min: 30, ...(day && { day }) });
 const slotsFound = (c: Call | undefined) => (result(c).slots as Slot[]) ?? [];
+/** The time as the calendar said it, which is local. */
+const whenIs = (st: State, startsAt: unknown) => st.thread.calls.filter((c) => c.name === "calendar.find_slots").flatMap(slotsFound).reverse().find((s) => s.starts_at === startsAt)?.when ?? String(startsAt);
 const taken = (booked: Call | undefined) => !!result(booked).error;
 
 function scheduler(st: State): Move {
@@ -132,7 +161,7 @@ function scheduler(st: State): Move {
     if (!s || tries.length > 2) return escalate("No availability in the next 5 business days.");
     return move("calendar.book", { title: `Consultation: ${customer}`, starts_at: s.starts_at, ends_at: s.ends_at, contact_id: c.id });
   }
-  const when = spoken(String(result(booked).starts_at));
+  const when = whenIs(st, booked.args.starts_at);
   const body = `Hi ${first(c.name)}, you're booked for ${when}. Reply to this ${c.email ? "email" : "text"} to reschedule.`;
   if (c.email && !last(st, "messaging.send_email")) return move("messaging.send_email", { to: c.email, body, subject: "Your appointment is confirmed" });
   if (!c.email && c.phone && !last(st, "messaging.send_sms")) return move("messaging.send_sms", { to: c.phone, body });
@@ -143,32 +172,47 @@ function schedulerTalking(st: State): Move {
   const c = who(st);
   const text = said(st);
   const intent = intentOf(text);
+  if (intent === "person") return escalate("The customer asked for a person.");
   const offered = slotsFound(last(st, "calendar.find_slots"));
   const picked = offered.length ? choice(text) : null;
   if (picked !== null && offered[picked] && ["pick", "book", "unknown", "goodbye"].includes(intent)) {
     const booked = now(st, "calendar.book");
     if (!booked) return move("calendar.book", { title: `Appointment: ${c.name === "there" ? "website visitor" : c.name}`, starts_at: offered[picked].starts_at, ends_at: offered[picked].ends_at, contact_id: c.id });
     if (taken(booked)) return offer(st, "Sorry, that time was just taken. ");
-    const when = spoken(String(result(booked).starts_at));
+    const when = whenIs(st, booked.args.starts_at);
     return finish(`Booked appointment for ${when}.`, { reply: `Done! You're booked for ${when}. See you then.`, outcome: "meeting_booked", outcome_value_usd: Number(st.blackboard.deal_amount_usd ?? 0) });
   }
   // The customer has moved on to something else: back to the agent that answers questions.
-  if (["ask", "refund", "goodbye", "greeting", "person"].includes(intent)) return move("control.handoff", { goal: "Help the customer with their question.", role: "support", context: {} });
+  if (["ask", "refund", "goodbye", "greeting"].includes(intent)) return move("control.handoff", { goal: "Help the customer with their question.", role: "support", context: {} });
   return offer(st);
 }
 
 function offer(st: State, opening = ""): Move {
-  const looked = now(st, "calendar.find_slots");
-  if (!looked) return lookForSlots(st);
-  const slots = slotsFound(looked);
+  const looked = turn(st).filter((c) => c.name === "calendar.find_slots");
+  const day = dayAsked(said(st), st.today);
+  if (!looked.length) return lookForSlots(st, day);
+  const slots = slotsFound(looked[looked.length - 1]);
+  if (day && !slots.length && looked.length === 1) return lookForSlots(st);
+  if (day && looked.length > 1) opening ||= `There's nothing open on ${WEEKDAYS[weekday(day)]}. `;
   if (!slots.length) return escalate("No availability found.");
-  const options = slots.slice(0, 3).map((s, i) => `(${i + 1}) ${spoken(s.starts_at)}`).join("; ");
+  const options = slots.slice(0, 3).map((s, i) => `(${i + 1}) ${whenIs(st, s.starts_at)}`).join("; ");
   return finish("Offered appointment slots.", { reply: `${opening}I have these openings: ${options}. Which works best?` });
 }
 
 // ---- support ----------------------------------------------------------------------------------------
 
 function support(st: State): Move {
+  const next = supportDecides(st);
+  const to = st.trigger.email;
+  if (talking(st) || next.name !== "control.finish" || !to || !st.tools.includes("messaging.send_email")) return next;
+  // On a ticket nobody is there to read a reply: it has to be sent.
+  const written = now(st, "messaging.send_email");
+  if (!written) return move("messaging.send_email", { to, body: `Hi ${first(st.trigger.name)},\n\n${next.args.reply}`, subject: st.trigger.subject ? `Re: ${st.trigger.subject}` : "About your request" });
+  if (result(written).approved === false) next.args.summary += " The customer hasn't been told.";
+  return next;
+}
+
+function supportDecides(st: State): Move {
   const text = talking(st) ? said(st) : String(st.trigger.body || st.trigger.text || st.goal);
   const intent = intentOf(text);
   if (intent === "person") return escalate("The customer asked for a person.");

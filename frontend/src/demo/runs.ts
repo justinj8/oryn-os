@@ -6,6 +6,7 @@ import { shown } from "./context";
 import { isLive, isOpen, waitingFor } from "./engine";
 import { startFlow, stopFlow, wants, type Definition } from "./flow";
 import type { Query, Route } from "./router";
+import { startScheduled } from "./scheduling";
 import { DemoError, audit, db, me, omit, uuid, type Json, type Run } from "./world";
 
 const words = (status: string) => status.replace(/_/g, " ");
@@ -82,12 +83,14 @@ function rerun(id: string): S["IngestOut"] {
   const run = find(id);
   if (isLive(run)) throw new DemoError(409, `run is still ${words(run.detail.status)}`);
   const w = db.workflows.get(run.detail.workflow_id);
-  if (!run.trigger || !w) throw new DemoError(422, "this run has no triggering event to replay");
+  if (run.detail.kind !== "workflow" || !run.trigger || !w) throw new DemoError(422, "this run has no triggering event to replay");
   const d = w.definition as Definition;
-  if (!w.enabled || !wants(d, run.trigger)) throw new DemoError(409, "the workflow is turned off or no longer matches this event");
-  const again = startFlow(d, titleFor(w.name, run.trigger), run.trigger, { run: { started_by: me().id }, workflow_id: w.id });
-  audit("run.rerun", "run", id, null, { new_run_ids: [again.id] });
-  return { event_id: uuid(), created: true, run_ids: [again.id], listening: 1 };
+  if (run.schedule_id && !db.schedules.get(run.schedule_id)) throw new DemoError(409, "the schedule that started this run has been deleted");
+  if (!w.enabled || w.archived_at || (!run.schedule_id && !wants(d, run.trigger))) throw new DemoError(409, "the workflow is turned off or no longer matches this event");
+  // A scheduled run goes back through its schedule, so if that asks a person before each run, it asks again.
+  const again = run.schedule_id ? startScheduled(db.schedules.get(run.schedule_id)!, null, me().id) : startFlow(d, titleFor(w.name, run.trigger), run.trigger, { run: { started_by: me().id }, workflow_id: w.id }).id;
+  audit("run.rerun", "run", id, null, { new_run_ids: [again] });
+  return { event_id: uuid(), created: true, run_ids: [again], listening: 1 };
 }
 
 // ---- live traffic: when switched on, new work keeps arriving as it would from real customers --------

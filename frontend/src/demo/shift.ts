@@ -2,30 +2,29 @@
  * Moves the recording to today. It moves by whole weeks, so a Tuesday stays a Tuesday, a booking stays inside business
  * hours, and dates written inside messages can be rewritten to match.
  */
+import { moment } from "./cadence";
+import { BUSINESS_TZ, said } from "./times";
+
 const DAY_MS = 86_400_000;
 const WEEK_MS = 7 * DAY_MS;
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const SPOKEN = new RegExp(`\\b(${DAYS.join("|")}) (${MONTHS.join("|")}) (\\d{1,2})\\b`, "g");
+const SPOKEN = new RegExp(`\\b(${DAYS.join("|")}) (${MONTHS.join("|")}) (\\d{1,2})\\b(?:, (\\d{1,2}):(\\d\\d) ([AP])M\\b)?`, "g");
 
 /** How far to move a recording made at `recorded`, in milliseconds: the whole weeks since then. */
 export const weeksBetween = (recorded: number, now: number) => Math.floor((now - recorded) / WEEK_MS) * WEEK_MS;
 
-/** "Wed Nov 25, 15:30 UTC", the way the agents write a time to a customer. */
-export function spoken(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(+d)) return iso;
-  return `${DAYS[d.getUTCDay()]} ${MONTHS[d.getUTCMonth()]} ${pad(d.getUTCDate())}, ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`;
-}
 const pad = (n: number) => String(n).padStart(2, "0");
 
 function text(value: string, ms: number, year: number): string {
-  return value.replace(SPOKEN, (all, weekday: string, month: string, day: string) => {
+  return value.replace(SPOKEN, (all, weekday: string, month: string, day: string, hour?: string, minute?: string, half?: string) => {
     // The year isn't written down: it's the one near the recording in which that date is that weekday.
     const y = [year, year + 1, year - 1].find((x) => DAYS[new Date(Date.UTC(x, MONTHS.indexOf(month), Number(day))).getUTCDay()] === weekday);
     if (y === undefined) return all;
+    // A time of day is the business's own: the same moment can be an hour later there in summer.
+    if (hour) return said(new Date(moment(Date.UTC(y, MONTHS.indexOf(month), Number(day), (Number(hour) % 12) + (half === "P" ? 12 : 0), Number(minute)), BUSINESS_TZ) + ms).toISOString());
     const d = new Date(Date.UTC(y, MONTHS.indexOf(month), Number(day)) + ms);
     return `${DAYS[d.getUTCDay()]} ${MONTHS[d.getUTCMonth()]} ${day.length === 2 ? pad(d.getUTCDate()) : d.getUTCDate()}`;
   });

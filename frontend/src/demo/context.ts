@@ -4,6 +4,7 @@
  */
 import type { S } from "@/api/client";
 import { blocked, nextUp } from "./approvals";
+import { said } from "./times";
 import { db, omit, type Approval, type Contact, type Json, type Message, type Run } from "./world";
 
 type Customer = S["CustomerOut"];
@@ -74,17 +75,13 @@ function records(a: Approval, run: Run) {
   return { invoice, deal, booking, owner };
 }
 
-const when = (iso: string) => {
-  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(iso)).map((x) => [x.type, x.value]));
-  return `${p.weekday} ${p.month} ${p.day}, ${p.hour}:${p.minute}`;
-};
 
 function about({ invoice, deal, booking, owner }: ReturnType<typeof records>, customer: Customer | null): string | null {
   const theirs = owner && customer && (samePerson(owner, customer) || FIELDS.every((k) => (customer[k] ?? null) === (owner[k] ?? null)));
   const whose = owner && !theirs ? ` for ${owner.name}` : "";
   if (invoice) return `Invoice ${invoice.number}${whose}, ${usd(invoice.amount_usd)} ${invoice.status}${Number(invoice.refunded_usd) ? `, ${usd(invoice.refunded_usd)} already refunded` : ""}`;
   if (deal) return `Deal “${deal.title}”${whose}, ${usd(deal.amount_usd)}${Number(deal.discount_pct) ? `, already ${Number(deal.discount_pct)}% off` : ""}`;
-  if (booking) return `Appointment “${booking.title}”${whose}, ${when(booking.starts_at)}`;
+  if (booking) return `Appointment “${booking.title}”${whose}, ${said(booking.starts_at)}`;
   return whose ? `Customer record${whose}` : null;
 }
 
