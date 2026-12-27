@@ -159,7 +159,7 @@ test("an agent's page shows its scorecard, history and users, and a practice run
     if (url.pathname === "/api/runs/r1/spans")
       return [
         { id: "s1", kind: "tool_call", name: "crm.find_contact", status: "ok", output: { contact: {} } },
-        { id: "s2", kind: "decision", name: "practice: would ask an operator to approve crm.apply_discount (discount 15% exceeds 10% policy)", status: "ok", output: {} },
+        { id: "s2", kind: "decision", name: "practice: would ask an operator to approve crm.apply_discount (a discount of 15% is over the 10% limit)", status: "ok", output: {} },
         { id: "s3", kind: "tool_call", name: "calendar.book", status: "ok", output: { practice: true, performed: false } },
       ];
     return common(url);

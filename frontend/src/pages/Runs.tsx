@@ -2,7 +2,7 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Copy, ExternalLink, PanelRightOpen, RotateCcw, Route, Search, X } from "lucide-react";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { api, type S } from "@/api/client";
+import { api, DEMO, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import { RunInspector, TEMPORAL_UI, useRerun } from "@/components/runs/RunInspector";
 import { Button, cx, Empty, ErrorNote, Kbd, PANE, Skeleton, StatusDot, Toolbar } from "@/components/ui";
@@ -173,7 +173,9 @@ export default function Runs() {
             toast("Link copied");
           },
         },
-        { label: "Open in Temporal", icon: ExternalLink, onSelect: () => window.open(`${TEMPORAL_UI}/namespaces/default/workflows/${encodeURIComponent(r.temporal_workflow_id)}`, "_blank") },
+        ...(DEMO
+          ? []
+          : [{ label: "Open in Temporal", icon: ExternalLink, onSelect: () => window.open(`${TEMPORAL_UI}/namespaces/default/workflows/${encodeURIComponent(r.temporal_workflow_id)}`, "_blank") }]),
       ],
     });
   };

@@ -117,11 +117,23 @@ def day_asked(text: str, today: date) -> date | None:
     return None
 
 
+_NTH = (("first", "1st"), ("second", "2nd"), ("third", "3rd"))
+_NUMBER = {"1": 0, "one": 0, "2": 1, "two": 1, "3": 2, "three": 2}
+# "2", "option 2 please", "I'll take two", but not "Tuesday at 1", "2pm" or "one of us"
+_BY_NUMBER = re.compile(
+    r"(?:^\W*|\b(?:option|number|slot|choice|time|take|pick|choose|go with)\s+#?)(1|2|3|one|two|three)\b"
+    r"(?!\s*(?::|\.\d|am\b|pm\b|a\.m|p\.m|o'clock|of\b))"
+)
+
+
 def slot_choice(text: str) -> int | None:
+    """Which of the times just offered a customer picks: "the second one" is 1. None if they don't say."""
     t = text.lower()
-    for i, words in enumerate((("first", "1", "one"), ("second", "2", "two"), ("third", "3", "three"))):
+    for i, words in enumerate(_NTH):
         if any(re.search(rf"\b{w}\b", t) for w in words):
             return i
+    if m := _BY_NUMBER.search(t):
+        return _NUMBER[m[1]]
     if any(w in t for w in ("that works", "works for me", "yes", "sounds good", "perfect")):
         return 0
     return None

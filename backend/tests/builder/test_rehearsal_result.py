@@ -57,8 +57,8 @@ def full() -> Trace:
     asked = {"min_role": "operator", "tool": "crm.apply_discount", "decision": "approved"}
     t.add(
         "decision",
-        "practice: would ask an operator to approve crm.apply_discount (discount 15% exceeds 10% policy)",
-        {**asked, "reasons": ["discount 15% exceeds 10% policy"]},
+        "practice: would ask an operator to approve crm.apply_discount (a discount of 15% is over the 10% limit)",
+        {**asked, "reasons": ["a discount of 15% is over the 10% limit"]},
         parent=maya,
         input={"deal_id": "x", "discount_pct": 15},
     )
@@ -92,7 +92,7 @@ def test_every_kind_of_step_in_plain_words():
     assert qualify.title == "Maya: Qualify the lead"
     assert lines(qualify) == [
         "Looked for the customer in your contacts: not there yet.",
-        "Would first ask a manager whether to take 15% off the deal, because 15% is over the 10% limit. "
+        "Would first ask a manager whether to take 15% off the deal, because a discount of 15% is over the 10% limit. "
         "In this rehearsal they say yes.",
         "Would take 15% off the deal.",
         "Took over from Maya: Book a visit.",

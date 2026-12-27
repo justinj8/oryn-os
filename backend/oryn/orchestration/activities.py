@@ -21,7 +21,7 @@ from oryn.agents.practice import simulated_result, would_send
 from oryn.agents.runner import AgentDeps, run_agent
 from oryn.agents.state import AgentStepInput, AgentStepOutput
 from oryn.connectors.errors import ErrorClass, classify_error
-from oryn.connectors.registry import build_connector_set
+from oryn.connectors.registry import ConnectorSet, build_connector_set
 from oryn.core.config import Settings, get_settings
 from oryn.core.db import tenant_session
 from oryn.core.logging import log
@@ -87,6 +87,10 @@ DEFAULT_MINUTES_SAVED = {
 }
 
 
+def _attempt() -> int:
+    return activity.info().attempt if activity.in_activity() else 1
+
+
 def _attempt_key(what: str) -> str:
     """The same for every attempt at one activity, so a retry finds what an earlier attempt left."""
     if not activity.in_activity():
@@ -133,8 +137,19 @@ class OrynActivities:
         ]
 
     def _sink(self, tenant_id: uuid.UUID, run_id: uuid.UUID, offset: float) -> DbSpanSink:
-        attempt = activity.info().attempt if activity.in_activity() else 1
-        return DbSpanSink(tenant_id, run_id, self.bus, OffsetClock(offset), attempt=attempt)
+        return DbSpanSink(tenant_id, run_id, self.bus, OffsetClock(offset), attempt=_attempt())
+
+    async def _connectors(
+        self,
+        s: AsyncSession,
+        inp: AgentStepInput | ExecuteActionInput | NotifyInput | ChannelMessageInput | CompensateInput,
+        clock: OffsetClock,
+        rng: random.Random | None = None,
+    ) -> ConnectorSet:
+        """The providers for a run, told which attempt this is: a simulated outage lasts a number of attempts."""
+        return await build_connector_set(
+            s, inp.tenant_id, self.settings, now=clock.now, rng=rng, attempt=_attempt(), run_id=inp.run_id
+        )
 
     async def _publish(self, type_: str, tenant_id: uuid.UUID, run_id: uuid.UUID | None, data: dict) -> None:
         await self.bus.publish(LiveEvent(type=type_, tenant_id=tenant_id, run_id=run_id, data=data))
@@ -192,9 +207,7 @@ class OrynActivities:
             async with tenant_session(inp.tenant_id) as s:
                 if not inp.practice and await _is_practice(s, inp.run_id):
                     inp = inp.model_copy(update={"practice": True})
-                connectors = await build_connector_set(
-                    s, inp.tenant_id, self.settings, now=clock.now, rng=rng, attempt=sink.attempt, run_id=inp.run_id
-                )
+                connectors = await self._connectors(s, inp, clock, rng)
                 deps = AgentDeps(
                     llm=self.llm,
                     registry=self.registry,
@@ -374,9 +387,7 @@ class OrynActivities:
                 if await _is_practice(s, inp.run_id):
                     result = simulated_result(inp.tool, inp.args, inp.idempotency_key)
                 else:
-                    connectors = await build_connector_set(
-                        s, inp.tenant_id, self.settings, now=clock.now, run_id=inp.run_id
-                    )
+                    connectors = await self._connectors(s, inp, clock)
                     ctx = ToolContext(
                         tenant_id=inp.tenant_id,
                         run_id=inp.run_id,
@@ -442,9 +453,7 @@ class OrynActivities:
                     would_send(step.id, step.channel, sent_to, subject, body),
                 )
                 return
-            connectors = await build_connector_set(
-                s, inp.tenant_id, self.settings, now=OffsetClock(inp.time_offset_seconds).now, run_id=inp.run_id
-            )
+            connectors = await self._connectors(s, inp, OffsetClock(inp.time_offset_seconds))
             try:
                 for address, k in to:
                     if step.channel == "email":
@@ -465,7 +474,7 @@ class OrynActivities:
         noted = inp.blackboard.get(f"contact_{field}")
         if not isinstance(noted, str) or not noted:
             return None
-        crm = (await build_connector_set(s, inp.tenant_id, self.settings)).crm
+        crm = (await self._connectors(s, inp, OffsetClock(inp.time_offset_seconds))).crm
         known = await (crm.find_contact(email=noted) if field == "email" else crm.find_contact(phone=noted))
         if known is None and practice:  # a contact the agent would have added by now, if this weren't practice
             added = select(Span.id).where(
@@ -483,9 +492,7 @@ class OrynActivities:
             if (await s.execute(select(SbActionLog.id).where(SbActionLog.idempotency_key == key))).first():
                 return
             if inp.deliver and inp.channel in ("sms", "email") and inp.address:
-                connectors = await build_connector_set(
-                    s, inp.tenant_id, self.settings, now=clock.now, run_id=inp.run_id
-                )
+                connectors = await self._connectors(s, inp, clock)
                 try:
                     if inp.channel == "sms":
                         sent = await connectors.messaging.send_sms(inp.address, inp.body, key, inp.conversation_id)
@@ -602,7 +609,7 @@ class OrynActivities:
         async with tenant_session(inp.tenant_id) as s:
             if await _is_practice(s, inp.run_id):
                 return
-            connectors = await build_connector_set(s, inp.tenant_id, self.settings)
+            connectors = await self._connectors(s, inp, OffsetClock(inp.time_offset_seconds))
             for a in reversed(inp.actions):
                 if a.tool == "calendar.book" and a.result.get("id"):
                     try:

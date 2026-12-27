@@ -1,5 +1,6 @@
 import asyncio
 import dataclasses
+import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -17,17 +18,21 @@ from oryn.models import (
     AgentThread,
     Approval,
     ApprovalStatus,
+    Connector,
+    ConnectorKind,
     Event,
     Outcome,
     OutcomeType,
     Run,
     RunStatus,
     SbCalendarEvent,
+    SbContact,
     SbMessage,
     Span,
     SpanKind,
 )
 from oryn.orchestration.models import (
+    ChannelMessageInput,
     CompensateInput,
     ExecuteActionInput,
     FinalizeInput,
@@ -463,3 +468,42 @@ async def test_record_outcome_is_idempotent(acts, tenant, run_row) -> None:
     await ENV.run(acts.record_outcome, inp)
     async with owner_session() as s:
         assert (await s.execute(select(func.count()).select_from(Outcome))).scalar_one() == 1
+
+
+@pytest.mark.parametrize("what", ["approved action", "message", "follow-up"])
+async def test_an_outage_that_lasts_one_attempt_is_over_on_the_second(acts, tenant, run_row, what: str) -> None:
+    async with owner_session() as s:
+        there = {c.kind: c for c in (await s.execute(select(Connector))).scalars()}
+        for kind in (ConnectorKind.calendar, ConnectorKind.crm, ConnectorKind.email):
+            c = there.get(kind) or Connector(tenant_id=tenant.id, kind=kind, name=kind.value)
+            c.settings = {"fail_attempts": 1}
+            s.add(c)
+        s.add(SbContact(tenant_id=tenant.id, name="Ann Lee", email="ann.lee@example.com"))
+
+    async def attempt(n: int) -> None:
+        env = ActivityEnvironment()
+        env.info = dataclasses.replace(env.info, attempt=n)
+        if what == "approved action":
+            await env.run(acts.execute_action, _exec(tenant, run_row))
+        elif what == "message":  # its address is looked up first, in a connector that is down too
+            step = NotifyStep(id="hi", type="notify", channel="email", template="thank_you")
+            noted = {"contact_email": "ann.lee@example.com"}
+            inp = NotifyInput(tenant_id=tenant.id, run_id=run_row, step=step, trigger={}, blackboard=noted)
+            await env.run(acts.send_notification, inp)
+        else:
+            inp = ChannelMessageInput(
+                tenant_id=tenant.id,
+                run_id=run_row,
+                conversation_id=uuid.uuid4(),
+                channel="sms",
+                direction="out",
+                address="+15550100",
+                body="Hi",
+                message_id="m1",
+                deliver=True,
+            )
+            await env.run(acts.channel_message, inp)
+
+    with pytest.raises(Exception, match="simulated outage"):
+        await attempt(1)
+    await attempt(2)

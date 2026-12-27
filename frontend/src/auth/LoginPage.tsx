@@ -150,7 +150,7 @@ export function LoginPage() {
             </ul>
             <p className="mt-6 text-sm leading-relaxed text-ink-3">
               See both sides: sign in as the operator and send a lead from Simulators, then sign out and approve its discount as the admin.
-              People can't approve runs they started themselves.
+              You can't approve a run you started while someone else can.
             </p>
           </aside>
         </div>

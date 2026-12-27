@@ -477,6 +477,28 @@ def test_an_approval_comes_before_the_work_it_is_about() -> None:
     ]
 
 
+def test_a_yes_can_go_in_front_of_a_wait_or_another_yes() -> None:
+    qualify = "sales: Qualify the lead"
+    wait = "wait 172800"
+    assert steps(LEAD + "wait 2 days, but ask the owner first.") == ["owner: Owner approval", wait]
+    asked = steps(LEAD + "have the sales agent qualify the lead, wait 2 days, but ask the owner first.")
+    assert asked == [qualify, "owner: Owner approval", wait]
+    twice = steps(LEAD + "get a manager's approval, but ask the owner first.")
+    assert twice == ["owner: Owner approval", "operator: Manager approval"]
+    inside = steps(LEAD + "if the budget is over $5,000, wait 2 days, but ask the owner first.")
+    assert inside[1:] == ["owner: Owner approval", wait]
+
+
+def test_an_if_after_the_work_is_only_blamed_when_it_is_the_problem() -> None:
+    def why(words: str) -> str:
+        (x,) = draft(LEAD + "have the sales agent qualify the lead. " + words).left_out
+        return x.reason
+
+    assert "condition" not in why("Email us if the budget is over $5,000.")
+    assert "covers every run" in why("Spend at most $1 per run if the budget is over $5,000.")
+    assert "Didn't understand the condition 'the moon is full'" in why("Email the owner if the moon is full.")
+
+
 @pytest.mark.parametrize(
     "words",
     [

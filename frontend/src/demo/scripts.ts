@@ -69,11 +69,17 @@ function dayAsked(text: string, today: string): string | null {
   return ahead(days || (m[1] ? 7 : 0));
 }
 
-function choice(text: string): number | null {
+const NTH = [/\b(first|1st)\b/, /\b(second|2nd)\b/, /\b(third|3rd)\b/];
+const NUMBER: Record<string, number> = { 1: 0, one: 0, 2: 1, two: 1, 3: 2, three: 2 };
+/** "2", "option 2 please", "I'll take two", but not "Tuesday at 1", "2pm" or "one of us". */
+const BY_NUMBER = /(?:^\W*|\b(?:option|number|slot|choice|time|take|pick|choose|go with)\s+#?)(1|2|3|one|two|three)\b(?!\s*(?::|\.\d|am\b|pm\b|a\.m|p\.m|o'clock|of\b))/;
+/** Which of the times just offered a customer picks, as the real system's offline model reads it. */
+export function choice(text: string): number | null {
   const t = text.toLowerCase();
-  if (/\b(second|2|two)\b/.test(t)) return 1;
-  if (/\b(third|3|three)\b/.test(t)) return 2;
-  if (/\b(first|1|one)\b/.test(t)) return 0; // last: "the second one" also says "one"
+  const nth = NTH.findIndex((re) => re.test(t));
+  if (nth >= 0) return nth;
+  const m = BY_NUMBER.exec(t);
+  if (m) return NUMBER[m[1]];
   return /that works|works for me|\byes\b|sounds good|perfect/.test(t) ? 0 : null;
 }
 

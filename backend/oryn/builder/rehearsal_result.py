@@ -161,19 +161,6 @@ def _looked(tool: str, out: dict[str, Any]) -> tuple[str, str]:
     }.get(tool, (f"Used {tool}", ""))
 
 
-def _because(reason: str) -> str:
-    """An approval rule's own words, as somebody would say them."""
-    if m := re.fullmatch(
-        r"(?:discount|refund|amount) (\S+) exceeds (\S+) (?:admin |owner )?(?:policy|threshold)", reason
-    ):
-        return f"{m[1]} is over the {m[2]} limit"
-    if reason == "agent autonomy is 'suggest'":
-        return "this agent only suggests"
-    if reason.startswith("agent autonomy requires approval"):
-        return "this agent asks before it acts"
-    return "it's a high-risk action" if reason.endswith("is a high-risk action") else reason
-
-
 def _clean(summary: str) -> str:
     text = re.sub(r"^(?:Escalated: |Failed at step '[^']*': )+", "", summary).strip().rstrip(".")
     return text or "it didn't say why"
@@ -367,7 +354,7 @@ class _Reader:
         elif said.startswith("would ask ") and sp.output.get("tool"):
             out, role = sp.output, Role(sp.output["min_role"])
             _, nobody = self.who_could(role)
-            why = " and ".join(_because(r) for r in out.get("reasons") or [])
+            why = " and ".join(out.get("reasons") or [])
             text = f"Would first ask {ROLE_WORDS[role]} whether to {_would(out['tool'], sp.input, self.tz)}"
             text += (f", because {why}" if why else "") + ". In this rehearsal they say "
             text += "no." if out.get("decision") == "declined" else "yes."

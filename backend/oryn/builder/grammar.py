@@ -257,6 +257,7 @@ AFTER_STOP = (
     "for the runs that go on."
 )
 IN_AN_IF = "An 'if' inside an 'if' can't be drafted from words. Add it in the step editor."
+COVERS_EVERY_RUN = "A rule like this covers every run, so it can't sit inside an 'if'. Give it its own sentence."
 ONLY_IN_AN_IF = (
     "The run goes on to the next step. To end some runs early, put it in an 'if', "
     "like 'if the lead isn't qualified, stop'."
@@ -601,10 +602,7 @@ def _add(st: _State, read: _Read, into: list, *, inside: bool) -> None:
     if read.policies or read.limit is not None:
         if inside:
             st.clauses.append(ClauseMatch(text=said, rule=None))
-            st.skip(
-                read.text,
-                "A rule like this covers every run, so it can't sit inside an 'if'. Give it its own sentence.",
-            )
+            st.skip(read.text, COVERS_EVERY_RUN)
             return
         if read.limit is not None:
             st.limits["max_cost_usd"] = read.limit
@@ -630,7 +628,7 @@ def _add(st: _State, read: _Read, into: list, *, inside: bool) -> None:
     before: dict[str, Any] | None = None
     if read.ask:
         before, sure = _work_asked_about(st, read.ask, into)
-        if before is not None and not (sure and into and into[-1] is before and _is_one_action(before)):
+        if before is not None and not (sure and into and into[-1] is before and _can_wait_for_a_yes(before)):
             st.clauses.append(ClauseMatch(text=said, rule=None))
             st.skip(read.text, _too_late(st, before))
             return
@@ -654,6 +652,11 @@ def _goal(step: dict[str, Any]) -> str:
 
 def _is_one_action(step: dict[str, Any]) -> bool:
     return step["type"] == "notify" or (step["type"] == "agent" and one_action(step["goal"]))
+
+
+def _can_wait_for_a_yes(step: dict[str, Any]) -> bool:
+    """Whether a yes said after a step can still go in front of it. Work an agent does in one go can't be split."""
+    return step["type"] not in ("agent", "parallel") or _is_one_action(step)
 
 
 def _work_asked_about(st: _State, ask: Asked, into: list) -> tuple[dict[str, Any] | None, bool]:
@@ -747,7 +750,9 @@ def _clause(st: _State, text: str, into: list) -> None:
             st.clauses.append(ClauseMatch(text=st.words(t), rule=None))
             said = st.words(_clean(m["cond"]))
             reason = f"Didn't understand the condition '{said}', so the whole thing was left out. Try {CONDITIONS}."
-            st.skip(t, IN_AN_IF if cond and inside else reason)
+            if cond:  # the 'if' is fine, so it's what comes before it
+                reason = IN_AN_IF if inside else head.problem or COVERS_EVERY_RUN
+            st.skip(t, reason)
             return
     if (m := R_IN_A_WHILE.match(t)) and (head := _read(st, m["head"])) and head.rule == "notify":
         _wait_then(st, t[len(m["head"]) :], m["time"] or m["later"], into)

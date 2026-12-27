@@ -120,6 +120,7 @@ const ENDS = { id: "end", type: "stop" } as unknown as FlowStep;
 const ends = (step?: FlowStep | Branch) => step === ENDS;
 const MAX_PARTS = 40; // "and"s and commas in one sentence, before it's asked to be split up
 const AFTER_STOP = "This comes after 'stop', and the run has ended by then. Put it before 'stop', or in a sentence of its own if it's for the runs that go on.";
+const COVERS_EVERY_RUN = "A rule like this covers every run, so it can't sit inside an 'if'. Give it its own sentence.";
 const IN_AN_IF = "An 'if' inside an 'if' can't be drafted from words. Add it in the step editor.";
 const ONLY_IN_AN_IF = "The run goes on to the next step. To end some runs early, put it in an 'if', like 'if the lead isn't qualified, stop'.";
 const NO_TRIGGER = "Missing trigger — start with 'When …' (e.g. 'When a new lead arrives') or 'Every …'.";
@@ -158,6 +159,8 @@ class Branch {
 }
 type Into = (FlowStep | Branch)[];
 const goalOf = (step: Partial<FlowStep>) => (step.type === "notify" ? (step.channel === "email" ? "email them" : "text them") : (step.goal ?? ""));
+/** Whether a yes said after a step can still go in front of it. Work an agent does in one go can't be split. */
+const canWaitForAYes = (step: Partial<FlowStep>) => (step.type !== "agent" && step.type !== "parallel") || isOneAction(step);
 const isOneAction = (step: Partial<FlowStep>) => step.type === "notify" || (step.type === "agent" && oneAction(step.goal!));
 
 const clean = (s: string) => s.trim().replace(/^[.!?;,:]+|[.!?;,:]+$/g, "").trim();
@@ -415,7 +418,7 @@ class Compiler {
     const said = this.words(read.text);
     if (read.problem) return this.lose(read.text, read.problem);
     if (read.policies || read.limit !== undefined) {
-      if (inside) return this.lose(read.text, "A rule like this covers every run, so it can't sit inside an 'if'. Give it its own sentence.");
+      if (inside) return this.lose(read.text, COVERS_EVERY_RUN);
       if (read.limit !== undefined) this.limits.max_cost_usd = read.limit;
       else if (read.policies!.map((r) => this.policy(r.kind, r.role, r.over)).includes(false)) {
         const kinds = [...new Set(read.policies!.map((r) => `${r.kind}s`))].join(" and ");
@@ -433,7 +436,7 @@ class Compiler {
       this.stopped = null;
     }
     const [before, sure] = read.ask ? this.workAskedAbout(read.ask, into) : [null, true];
-    if (before && !(sure && into[into.length - 1] === before && isOneAction(before))) return this.lose(read.text, tooLate(before));
+    if (before && !(sure && into[into.length - 1] === before && canWaitForAYes(before))) return this.lose(read.text, tooLate(before));
     const step = { id: this.uid(read.base!), ...read.step } as FlowStep;
     if (step.type === "parallel") step.branches = step.branches!.map((b) => ({ ...b, id: this.uid(b.role!) }));
     this.saw(said, read.rule, step.id);
@@ -514,7 +517,8 @@ class Compiler {
         return;
       }
       // An agent can weigh the words itself; a message can't.
-      if (head.rule !== "agent" && head.rule !== "parallel") return this.lose(t, cond && into !== this.entries ? IN_AN_IF : `Didn't understand the condition '${this.words(clean(only.cond))}', so the whole thing was left out. Try ${CONDITIONS}.`);
+      const why = cond && (into !== this.entries ? IN_AN_IF : (head.problem ?? COVERS_EVERY_RUN)); // the 'if' is fine, so it's what comes before it
+      if (head.rule !== "agent" && head.rule !== "parallel") return this.lose(t, why || `Didn't understand the condition '${this.words(clean(only.cond))}', so the whole thing was left out. Try ${CONDITIONS}.`);
     }
     const soon = IN_A_WHILE.exec(t)?.groups;
     const later = soon ? this.read(soon.head) : null;
@@ -813,7 +817,6 @@ function suggest(text: string): string {
 /** Why a yes that comes after the work it's about is left out. */
 function tooLate(step: FlowStep): string {
   if (step.type === "notify") return "This yes would come too late: the message has gone out by then. Ask for it before the message.";
-  if (step.type !== "agent" && step.type !== "parallel") return "I can't tell what this yes is about. Say it in full, like 'get the owner's approval before sending the quote'."; // the real one fails on this
   const names = (step.type === "parallel" ? step.branches! : [step]).map((b) => b.role).join(" and ");
   return `This yes would come too late: by then the ${names} agent has been asked to do it. Split that step: have the agent prepare the work, then ask for the yes, then have it do the rest.`;
 }

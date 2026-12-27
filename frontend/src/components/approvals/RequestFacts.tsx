@@ -54,7 +54,7 @@ export function RequestFacts({ a, icon: Icon }: { a: Request; icon: LucideIcon }
           {a.risk_reasons.map((r) => (
             <li key={r} className="flex items-start gap-2.5 px-4 py-2 text-[13px] text-ink-2">
               <Icon size={14} className="mt-0.5 shrink-0 text-hold" aria-hidden />
-              <span>{r}</span>
+              <span className="block first-letter:uppercase">{r}</span>
             </li>
           ))}
         </ul>

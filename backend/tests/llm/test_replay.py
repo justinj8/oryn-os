@@ -6,7 +6,7 @@ import pytest
 
 from oryn.agents.runner import resume_payload
 from oryn.agents.state import ActionOutcome
-from oryn.llm.replay.intents import Intent, classify, day_asked
+from oryn.llm.replay.intents import Intent, classify, day_asked, slot_choice
 from oryn.llm.replay.provider import ReplayProvider
 from oryn.llm.types import ChatMessage, ReplayContext, ToolCall
 from oryn.tools.registry import default_registry
@@ -353,3 +353,25 @@ async def test_a_full_day_is_said_to_be_full() -> None:
 def test_which_day_a_customer_means(said, day) -> None:
     sunday = date(2026, 12, 27)
     assert day_asked(said, sunday) == (sunday + timedelta(days=day - 27) if day else None)
+
+
+@pytest.mark.parametrize(
+    ("said", "picked"),
+    [
+        ("The first one works", 0),
+        ("the second one", 1),
+        ("The third one, please", 2),
+        ("yes, the 2nd", 1),
+        ("2", 1),
+        ("Option 3 please", 2),
+        ("I'll take two", 1),
+        ("One.", 0),
+        ("That works", 0),
+        ("Tuesday at 1 would be better", None),
+        ("2pm would be better", None),
+        ("the 10:30 one", None),
+        ("One of my colleagues will be there", None),
+    ],
+)
+def test_the_time_booked_is_the_one_the_customer_picked(said: str, picked: int | None) -> None:
+    assert slot_choice(said) == picked
