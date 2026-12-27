@@ -180,13 +180,11 @@ async def list_tests(agent_id: uuid.UUID, ctx: TenantContext = Depends(require_r
                     select(AgentTestResult)
                     .join(AgentTestSuite, AgentTestSuite.id == AgentTestResult.suite_id)
                     .where(AgentTestResult.test_id.in_(names), AgentTestSuite.draft.is_(False))
-                    .order_by(AgentTestResult.created_at.desc())
+                    .distinct(AgentTestResult.test_id)
+                    .order_by(AgentTestResult.test_id, AgentTestResult.created_at.desc())
                 )
             ).scalars()
-            seen: list[AgentTestResult] = []
-            for r in rows:
-                if r.test_id not in {x.test_id for x in seen}:
-                    seen.append(r)
+            seen = list(rows)
             await svc.refresh(s, seen)
             last = {r.test_id: _result(r, names) for r in seen}
         return TestsOut(tests=[_test_out(t, last.get(t.id)) for t in tests], latest=latest_out)

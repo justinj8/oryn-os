@@ -41,6 +41,30 @@ def _said(facts: Facts) -> str:
     return f", saying “{facts['comment']}”" if facts.get("comment") else ""
 
 
+def _decided(n: str, a: Facts, yes: bool) -> str:
+    """What a person did with a request: only a yes or no to an action or a step is "approving" it."""
+    answer, choice = (_dict(a.get("response")).get(k) for k in ("answer", "choice"))
+    if answer:
+        did = f"answered “{n}”: “{answer}”"
+    elif choice in _CHOSE:
+        did = f"{_CHOSE[choice]} after “{n}”"
+    elif a.get("kind") == "budget":
+        did = f"{'allowed more' if yes else _CHOSE['stop']} after “{n}”"
+    elif a.get("kind") == "question":
+        did = f"left it to the agent: “{n}”"
+    elif yes:
+        did = f"approved “{n}”" + (" with changes" if _dict(a.get("response")).get("edited_args") else "")
+    else:
+        did = f"turned down “{n}”"
+    return did + _said(a)
+
+
+def _dict(v: object) -> dict[str, Any]:
+    return v if isinstance(v, dict) else {}
+
+
+_CHOSE = {"retry": "chose to try again", "skip": "chose to skip the step", "stop": "chose to stop the run"}
+
 _WORDS: dict[str, Callable[[str, Facts, Facts], str]] = {
     "agent.created": lambda n, b, a: f"created the agent {n}",
     "agent.updated": lambda n, b, a: _changed(n, a),
@@ -58,8 +82,8 @@ _WORDS: dict[str, Callable[[str, Facts, Facts], str]] = {
     "agent_test.ran": lambda n, b, a: f"ran {n}'s tests ({a.get('tests')})",
     "api_key.created": lambda n, b, a: f"created the API key {n}",
     "api_key.revoked": lambda n, b, a: f"revoked the API key {n}",
-    "approval.approved": lambda n, b, a: f"approved “{n}”{_said(a)}",
-    "approval.rejected": lambda n, b, a: f"turned down “{n}”{_said(a)}",
+    "approval.approved": lambda n, b, a: _decided(n, a, True),
+    "approval.rejected": lambda n, b, a: _decided(n, a, False),
     "calendar.blocked": lambda n, b, a: f"blocked out time: {a.get('title')}",
     "calendar.unblocked": lambda n, b, a: f"freed up time: {b.get('title')}",
     "connector.updated": lambda n, b, a: f"changed the settings of {n}",

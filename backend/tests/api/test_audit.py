@@ -133,6 +133,12 @@ def test_an_action_nobody_has_words_for_is_still_readable() -> None:
     [
         ("approval.approved", {}, {"comment": "ok this once"}, "approved “Refund $480”, saying “ok this once”"),
         ("approval.rejected", {}, {"comment": None}, "turned down “Refund $480”"),
+        ("approval.approved", {}, {"response": {"edited_args": {}}}, "approved “Refund $480”"),
+        ("approval.approved", {}, {"response": {"edited_args": {"a": 1}}}, "approved “Refund $480” with changes"),
+        ("approval.approved", {}, {"response": {"answer": "INV-1003"}}, "answered “Refund $480”: “INV-1003”"),
+        ("approval.approved", {}, {"response": {"choice": "skip"}}, "chose to skip the step after “Refund $480”"),
+        ("approval.rejected", {}, {"kind": "budget"}, "chose to stop the run after “Refund $480”"),
+        ("approval.rejected", {}, {"kind": "question"}, "left it to the agent: “Refund $480”"),
         ("mcp.tool_used", {}, {"tool": "crm.find_contact"}, "used the tool crm.find_contact"),
         ("password.changed", {}, {}, "changed their password"),
         ("member.joined", {}, {"role": "owner"}, "joined as an owner"),
