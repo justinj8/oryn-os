@@ -10,7 +10,7 @@ import { STATE_KEY, db, emit, nowMs, now, openWorld, settle, skip, tell, uuid, t
 
 export type Ask = Pick<S["ApprovalOut"], "step_id" | "kind" | "action_tool" | "action_args" | "options" | "description" | "risk_reasons" | "min_role">;
 export type Decision = { approved: boolean; comment: string | null; response: Json | null; timed_out?: boolean };
-export type Step = { ms?: number; do: () => unknown } | { ask: Ask } | { until: number };
+export type Step = { ms?: number; do: () => unknown } | { ask: Ask } | { until: number } | { resumed: string };
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- each step hands back whatever it produced
 export type Program<T = void> = Generator<Step, T, any>;
 type Next = IteratorResult<Step, void>;
@@ -49,7 +49,7 @@ const PATIENCE_MS = 5000;
 const LONGEST_TIMER = 2_147_483_647;
 
 export function start(name: string, runId: string, input: Json): Job {
-  const job = db.jobs.put({ id: uuid(), run_id: runId, program: name, input, log: [], approval_id: null, wake_at: null, at: nowMs(), tab: TAB });
+  const job = db.jobs.put({ id: uuid(), run_id: runId, program: name, input, log: [], approval_id: null, wake_at: null, waits_for: null, at: nowMs(), tab: TAB });
   drive(job);
   return job;
 }
@@ -92,6 +92,12 @@ function follow(job: Job, next: Next) {
     }
     return arm(job, step.until, () => finish(job, null));
   }
+  if ("resumed" in step) {
+    if (isBack(step.resumed)) return finish(job, null);
+    job.waits_for = step.resumed;
+    db.jobs.put(job);
+    return;
+  }
   const run = () => finish(job, step.do());
   if (!step.ms || skip(step.ms)) return run();
   arm(job, job.at + step.ms, run);
@@ -100,7 +106,7 @@ function follow(job: Job, next: Next) {
 function finish(job: Job, result: unknown) {
   if (!live.has(job.id)) return; // the step itself ended the job (someone cancelled the run)
   job.log.push(structuredClone(result) ?? null);
-  Object.assign(job, { approval_id: null, wake_at: null, at: nowMs(), tab: TAB });
+  Object.assign(job, { approval_id: null, wake_at: null, waits_for: null, at: nowMs(), tab: TAB });
   db.jobs.put(job);
   follow(job, live.get(job.id)!.gen.next(result));
 }
@@ -137,6 +143,13 @@ export function decided(approvalId: string, d: Decision) {
   if (job) guard(job, () => finish(job, d));
 }
 
+/** Not paused, or not there any more. */
+const isBack = (agentId: string) => !db.agents.get(agentId)?.paused_at;
+/** Everything that waited for an agent who is back, or gone, carries on. */
+export function wakeRuns() {
+  for (const job of db.jobs.all()) if (job.waits_for && isBack(job.waits_for)) guard(job, () => finish(job, null));
+}
+
 /** Stops everything a run is doing: its timers, and the requests nobody needs to answer any more. */
 export function stopJobs(runId: string, why: string) {
   for (const job of jobsOf(runId)) forgetJob(job, why);
@@ -160,8 +173,9 @@ export function interrupt(runId: string, why: Error) {
 }
 
 /** What a run is waiting for right now. */
-export function waitingFor(runId: string): S["ApprovalOut"]["kind"] | "time" | null {
-  const job = jobsOf(runId).find((j) => j.approval_id || j.wake_at);
+export function waitingFor(runId: string): S["ApprovalOut"]["kind"] | "time" | "agent" | null {
+  const job = jobsOf(runId).find((j) => j.approval_id || j.wake_at || j.waits_for);
+  if (job?.waits_for) return "agent";
   return job ? (db.approvals.get(job.approval_id)?.kind ?? "time") : null;
 }
 

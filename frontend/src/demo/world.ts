@@ -115,8 +115,8 @@ export const db = {
   settings: table<{ id: string } & Json>(),
 };
 
-/** A piece of work that takes time or waits for someone (engine.ts). */
-export type Job = { id: string; run_id: string; program: string; input: Json; log: unknown[]; approval_id: string | null; wake_at: string | null; at: number; tab: string };
+/** A piece of work that takes time or waits for someone (engine.ts): a person, a time, or the paused agent it `waits_for`. */
+export type Job = { id: string; run_id: string; program: string; input: Json; log: unknown[]; approval_id: string | null; wake_at: string | null; waits_for: string | null; at: number; tab: string };
 export type Suite = { id: string; agent_id: string; draft: boolean; version: number | null; created_at: string; results: S["ResultOut"][] };
 export type Call = { id: string; name: string; args: Json; result: Json | null };
 export type Thread = { calls: Call[]; texts: string[]; turn: number; tokens: number; cost: number; extensions: number };
@@ -233,7 +233,7 @@ function record() {
 
 export const STATE_KEY = "oryn.demo";
 /** Raise this when the shape of a saved row changes: older saved states are then dropped, not misread. */
-const VERSION = 5;
+const VERSION = 6;
 const MAX_CHARS = 2_000_000; // browsers allow about 5 MB for the whole site; leave room for uploaded pictures
 
 type State = { v: number; tables: Partial<Record<keyof typeof db, Saved>> };

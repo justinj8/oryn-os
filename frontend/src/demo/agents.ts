@@ -1,9 +1,10 @@
 /** Making and changing agents: templates, a keyword drafter, history, what uses them, and a scorecard from their runs. */
 import type { S } from "@/api/client";
 import { keyFrom } from "@/components/agents/form";
-import { isLive } from "./engine";
+import { isLive, wakeRuns } from "./engine";
 import type { FlowStep } from "./flow";
 import { copyLessons, lessonsOf } from "./lessons";
+import { pause, resume, seen } from "./pausing";
 import type { Req, Route } from "./router";
 import { DemoError, audit, db, me, now, nowMs, uuid, type Agent, type Json, type Run } from "./world";
 
@@ -206,9 +207,10 @@ export function record(a: Agent, by: string | null, note: string): boolean {
   return true;
 }
 
-/** Recorded agents predate keys: give each its key, a line about what it's for, and a first version. */
+const WORKING = { paused_at: null, paused_by: null, paused_reason: "", waiting_runs: 0 };
+/** Recorded agents predate keys and pauses: give each its key, a line about what it's for, and a first version. */
 export function seedAgents() {
-  for (const a of db.agents.all()) record(db.agents.put({ ...a, key: a.key ?? a.role, fallback_models: a.fallback_models ?? [], description: a.description || DESCRIPTIONS[a.role] || "" }), null, "Set up with the workspace");
+  for (const a of db.agents.all()) record(db.agents.put({ ...WORKING, ...a, key: a.key ?? a.role, fallback_models: a.fallback_models ?? [], description: a.description || DESCRIPTIONS[a.role] || "" }), null, "Set up with the workspace");
 }
 
 // ---- where it's used and how it's doing -----------------------------------------------------------------
@@ -263,7 +265,7 @@ const taken = () => db.agents.all().map((a) => a.key);
 function create({ body: { note, copied_from, ...b } }: Req): Agent {
   const key = String(b.key || keyFrom(String(b.name), taken()));
   if (taken().includes(key)) throw new DemoError(409, `there's already an agent called '${key}'`);
-  const a = db.agents.put({ ...(b as unknown as Agent), id: uuid(), key, model: (b.model as string) || "claude-opus-5-5", channels: [], enabled: true, updated_at: now() });
+  const a = db.agents.put({ ...(b as unknown as Agent), id: uuid(), key, model: (b.model as string) || "claude-opus-5-5", channels: [], enabled: true, updated_at: now(), ...WORKING });
   record(a, me().name, String(note || "Created"));
   audit("agent.created", "agent", a.id, null, { name: a.name, key, role: a.role });
   if (copied_from) copyLessons(agent(String(copied_from)).key, key);
@@ -294,19 +296,36 @@ function remove({ id }: Req) {
   if (used.length) throw new DemoError(409, `${a.name} is still used by ${used.slice(0, 3).map((u) => u.name).join(", ")}${used.length > 3 ? " and more" : ""}. Change those first, or turn it off instead.`);
   for (const l of lessonsOf(a.key)) db.lessons.remove(l.id); // a new agent with the same key starts from nothing
   db.agents.remove(id);
+  wakeRuns();
   audit("agent.deleted", "agent", id, { name: a.name, key: a.key });
 }
 
+const byName = () => db.agents.all().sort((a, b) => a.name.localeCompare(b.name));
+const reasonIn = ({ body }: Req) => {
+  const reason = String(body.reason ?? "").trim();
+  if (reason.length > 300) throw new DemoError(422, "Give the reason in 300 characters or fewer.");
+  return reason;
+};
+/** Does something to agents, and returns them as they are now. */
+const each = (list: Agent[], fn: (a: Agent) => void) => {
+  list.forEach(fn);
+  return list.map((a) => seen(agent(a.id)));
+};
+
 export const agentRoutes: Route[] = [
-  ["GET", "/api/agents", null, () => db.agents.all().sort((a, b) => a.name.localeCompare(b.name))],
+  ["GET", "/api/agents", null, () => byName().map(seen)],
   ["POST", "/api/agents", "admin", create],
+  ["POST", "/api/agents/pause", "admin", (r) => each(byName().filter((a) => a.enabled), (a) => pause(a, reasonIn(r)))],
+  ["POST", "/api/agents/resume", "admin", () => each(byName().filter((a) => a.paused_at), resume)],
+  ["POST", "/api/agents/:id/pause", "operator", (r) => each([agent(r.id)], (a) => pause(a, reasonIn(r)))[0]],
+  ["POST", "/api/agents/:id/resume", "operator", (r) => each([agent(r.id)], resume)[0]],
   ["GET", "/api/agents/templates", null, () => TEMPLATES.map(({ keywords: _, ...rest }) => rest)],
   ["POST", "/api/agents/draft", "admin", (r) => draftAgent(String(r.body.text ?? ""), taken())],
-  ["GET", "/api/agents/:id", null, (r) => agent(r.id)],
-  ["PATCH", "/api/agents/:id", "admin", update],
+  ["GET", "/api/agents/:id", null, (r) => seen(agent(r.id))],
+  ["PATCH", "/api/agents/:id", "admin", (r) => seen(update(r))],
   ["DELETE", "/api/agents/:id", "admin", remove],
   ["GET", "/api/agents/:id/usage", null, (r) => usage(agent(r.id))],
   ["GET", "/api/agents/:id/stats", null, (r) => stats(agent(r.id), Number(r.query.days ?? 30))],
   ["GET", "/api/agents/:id/versions", null, (r) => db.agentVersions.get(agent(r.id).id)?.list ?? []],
-  ["POST", "/api/agents/:id/versions/:part/restore", "admin", restore],
+  ["POST", "/api/agents/:id/versions/:part/restore", "admin", (r) => seen(restore(r))],
 ];

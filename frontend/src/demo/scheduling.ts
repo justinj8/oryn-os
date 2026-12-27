@@ -4,6 +4,7 @@ import { describe, filledIn, occurrences, plan, wall, windowOf, type Cadence } f
 import { read, runsOn, same } from "./definitions";
 import { isLive } from "./engine";
 import { startFlow, type Definition, type FailurePolicy, type FlowStep } from "./flow";
+import { isWaiting } from "./pausing";
 import type { Req, Route } from "./router";
 import { DemoError, audit, db, emit, me, now, nowMs, omit, uuid, type Block, type Json, type Schedule, type Workflow } from "./world";
 
@@ -208,6 +209,8 @@ function fire(s: Schedule, due: string) {
   if (isOff(s)) return void db.schedules.put({ ...s, last_outcome: "workflow_off" }); // the timer keeps going, so turning it on picks up at the next time
   const last = db.runs.get(s.last_run_id);
   if (s.overlap === "skip" && last && isLive(last)) return void db.schedules.put({ ...s, last_outcome: "skipped_overlap" });
+  // One run waiting for a paused agent is enough, whatever the overlap.
+  if (db.runs.all().some((r) => r.schedule_id === s.id && isWaiting(r))) return void db.schedules.put({ ...s, last_outcome: "agent_paused" });
   startScheduled(s, due, null);
 }
 
@@ -239,7 +242,7 @@ function calendar({ query }: Req): S["CalendarOut"] {
   const put = (i: Pick<S["CalendarItem"], "id" | "kind" | "title" | "starts_at" | "status"> & Partial<S["CalendarItem"]>) =>
     items.push({ subtitle: "", ends_at: null, href: null, schedule_id: null, run_id: null, approval_id: null, skipped: false, ...i });
   const within = (iso: string | null | undefined): iso is string => !!iso && iso >= start && iso < end;
-  const runs = db.runs.all().filter((r) => within(r.detail.started_at));
+  const runs = db.runs.all().filter((r) => within(r.detail.started_at) && r.detail.kind !== "practice");
 
   if (layers.includes("scheduled"))
     for (const s of db.schedules.all().filter((x) => !isOff(x)))

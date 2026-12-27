@@ -10,6 +10,7 @@ import { act, closeSpan, end, interrupt, openRun, program, span, start, type Ask
 import { lessonsOf } from "./lessons";
 import { DEMO_MODELS } from "./models";
 import { CUSTOMER, OWN_WORDS, TEAM, isKnown, recipientRole, render, scopeOf, teamUpdate } from "./messages";
+import { paused, untilResumed } from "./pausing";
 import { nextMove, type Move, type State } from "./scripts";
 import { TOOL, findContact, latency, message, outage, pretendTool } from "./tools";
 import { TOOLS, db, emit, newestFirst, now, nowMs, uuid, type Agent, type Json, type Run, type Thread } from "./world";
@@ -60,6 +61,7 @@ export type Result =
   | { status: "handoff"; summary: string; role: string; goal: string; context: Json; cost: number }
   | { status: "pending"; summary: string; pending: Pending; cost: number }
   | { status: "escalated" | "failed"; summary: string; cost: number }
+  | { status: "paused"; summary: string; agent_id: string; cost: number }
   | { status: "over_budget"; summary: string; detail: string; usage: Json; cost: number };
 
 const ATTEMPTS = 4;
@@ -78,6 +80,8 @@ export function* agentStep(c: Ctx, key: string, role: string, goal: string, opts
   }, 60);
   if (!agent) return { status: "failed", summary: `no enabled ${role} agent is configured`, cost: 0 };
   const t = thread(c, key);
+  const why = yield* act(() => (c.practice ? null : paused(agent.id)));
+  if (why && !t.calls.length && t.texts.length < 2) return { status: "paused", summary: why, agent_id: agent.id, cost: 0 }; // it starts when it's back
   for (let attempt = 1; ; attempt++) {
     const before = structuredClone(t);
     const out = yield* attemptStep(c, t, agent, key, goal, opts, attempt);
@@ -101,7 +105,13 @@ function* attemptStep(c: Ctx, t: Thread, agent: Agent, key: string, goal: string
     return { ...out, cost: spent.cost };
   };
 
+  /** Someone paused this agent: nothing more is asked of it, and nothing more is done. */
+  const stopped = () => act(() => (c.practice ? null : paused(agent.id)));
+  const isPaused = (summary: string) => close({ status: "paused", summary, agent_id: agent.id, cost: 0 });
+
   while (true) {
+    const before = yield* stopped();
+    if (before) return yield* isPaused(before);
     const times = 1 + t.extensions;
     const [maxTokens, maxCost] = [agent.max_tokens_per_run * times, Number(agent.max_cost_usd_per_run) * times];
     if (t.tokens > maxTokens || t.cost > maxCost) {
@@ -119,6 +129,8 @@ function* attemptStep(c: Ctx, t: Thread, agent: Agent, key: string, goal: string
       s.tokens += llm.input_tokens + llm.output_tokens;
       s.cost += Number(llm.cost_usd);
     }
+    const meanwhile = yield* stopped(); // paused while it was thinking: it decides afresh once it's back
+    if (meanwhile) return yield* isPaused(meanwhile);
     const { name, args } = next;
     const call = { id, name, args, result: null as Json | null };
     t.calls.push(call);
@@ -345,6 +357,11 @@ class Flow {
           settleCall(t, d, p, done, applied);
         } else settleCall(t, d, p, null, p.args);
         resume = true;
+        continue;
+      }
+      if (out.status === "paused") {
+        yield* untilResumed(this.runId, key, out.agent_id);
+        resume = false; // the agent already has it
         continue;
       }
       if (out.status === "over_budget") {

@@ -66,7 +66,7 @@ export function fire(type: string, payload: Json, by: string | null): S["IngestO
   return { event_id: uuid(), created: true, run_ids, listening: listening.length };
 }
 
-const WAITING: Record<string, string> = { action: " for approval", gate: " for approval", question: " for an answer", budget: " for a budget decision", failure: " for a decision", time: "" };
+const WAITING: Record<string, string> = { action: " for approval", gate: " for approval", question: " for an answer", budget: " for a budget decision", failure: " for a decision", agent: " for a paused agent", time: "" };
 function cancel(id: string) {
   const run = find(id);
   if (!isOpen(run)) throw new DemoError(409, `run is already ${words(run.detail.status)}`);
