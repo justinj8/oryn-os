@@ -123,8 +123,9 @@ A mail server that is slow or down never holds up or fails the work.
   email when nobody in a role below theirs can decide it; `every` is each request they can decide, at each rung;
   `never`. The default keeps an owner with a team out of everyday approvals, and tells an owner on their own at once.
 - After an email, what comes in for the next five minutes goes out as one, unless something is about to run out.
-- The subject names the workspace and the kind of request, never the customer. In the text, links that an agent or
-  a customer wrote are taken out.
+- The subject names the workspace and the kind of request, never the customer. In the text, nothing an
+  agent or a customer wrote can be clicked, except an email address: links are taken out, and a bare `example.com`
+  gets a space after its dot, because mail programs would make a link of it.
 - Seeded history, practice runs and made-up traffic email nobody, and neither does anything without `SMTP_URL`.
 
 ### Building a workflow

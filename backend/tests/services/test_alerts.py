@@ -1,6 +1,7 @@
 """People hear that something is waiting for them, once, and only when they can do something about it."""
 
 import asyncio
+import time
 import uuid
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
@@ -11,7 +12,7 @@ from sqlalchemy import select, update
 from oryn.core.config import get_settings
 from oryn.core.db import owner_session
 from oryn.core.tenancy import Role
-from oryn.models import Approval, ApprovalStatus, Event, Membership, RequestKind, Run, SbActionLog, User
+from oryn.models import Approval, ApprovalStatus, Event, Membership, RequestKind, Run, SbActionLog, Tenant, User
 from oryn.orchestration.models import RequestApprovalInput, UpdateApprovalInput
 from oryn.services import alerts
 from tests.factories import make_member, make_tenant
@@ -143,6 +144,62 @@ async def test_what_the_customer_wrote_stays_out_of_the_subject_and_links_out_of
     assert m["Subject"] == "Acme: an agent has a question for you" and m["Bcc"] is None
     text = m.get_payload(decode=True).decode()
     assert "evil" not in text and "Dana says: confirm at [link] Bcc: all@acme.test and [link]" in text
+
+
+@pytest.mark.parametrize(
+    ("written", "sent"),
+    [
+        ("see https://evil.test/login now", "see [link] now"),
+        ("(HTTP://evil.test)", "([link]"),
+        ("_https://evil.test", "[link]"),
+        ("ftp://evil.test/a and mailto:pay@evil.test?subject=hi", "[link] and [link]"),
+        ("go to www.evil.test", "go to [link]"),
+        # Mail programs make links of these on their own.
+        ("pay at evil-billing.com/login", "pay at evil-billing. com/login"),
+        ("evil.com", "evil. com"),
+        ("EVIL.COM, Evil.Com or evil.com.", "EVIL. COM, Evil. Com or evil. com."),
+        ("shop.evil.co.uk:8080?x=1", "shop. evil. co. uk:8080?x=1"),
+        ("a.com-x.net evil.com_", "a. com-x. net evil. com_"),
+        ("evil.xn--p1ai and пример.рф", "evil. xn--p1ai and пример. рф"),
+        ("url=evil.com, dana@evil.com/login", "url=evil. com, dana@evil. com/login"),
+        ("invoice.pdf.evil.com", "invoice.pdf. evil. com"),
+    ],
+)
+def test_nothing_an_agent_or_a_customer_wrote_becomes_a_link(written, sent) -> None:
+    assert alerts._plain(written) == sent
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Refund $1,200.50 at 10:30, about 2.5 hours at $45.50/hour",
+        "e.g. a new filter, i.e. the 3.5mm one, at 9 a.m. in the U.S.",
+        "Ask Dr. Smith... or J. P. Morgan and/or both",
+        "Send quote.pdf and photo.JPG",
+        "messaging.send_email (to=dana.reyes+hvac@mail.example.co.uk, subject=Hi)",
+        "Dana (dana@example.com) wrote. She wants INV-1001 back.",
+    ],
+)
+def test_ordinary_words_and_who_an_email_goes_to_stay_as_written(words) -> None:
+    assert alerts._plain(words) == words
+
+
+def test_a_missing_space_after_a_full_stop_is_only_put_in() -> None:
+    assert alerts._plain("Dr.Smith said it broke.please help") == "Dr. Smith said it broke. please help"
+
+
+def test_very_long_words_are_no_trouble() -> None:
+    started = time.perf_counter()
+    for junk in ("a" * 50_000, "a." * 25_000, "a@" * 25_000, "a.b@" * 12_000, "-" * 50_000):
+        alerts._plain(junk)
+    assert time.perf_counter() - started < 2
+
+
+async def test_a_workspace_named_like_an_address_keeps_its_name(mail, tenant, run_row, acts, team) -> None:
+    async with owner_session() as s:
+        await s.execute(update(Tenant).values(name="Smile.io"))
+    await acts.request_approval(ask(tenant, run_row))
+    assert mail.mail[0]["Subject"] == "Smile.io: an approval is waiting for you"
 
 
 async def _nobody_is_asked(mail, tenant, acts) -> None:

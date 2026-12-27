@@ -238,11 +238,28 @@ STOPS = (RequestKind.failure, RequestKind.budget)
 GOES_TO = {Role.operator: "an operator", Role.admin: "an admin", Role.owner: "an owner"}
 
 
-def _plain(words: str, limit: int = 300) -> str:
-    """Words an agent or a customer may have written, as one line without links: an email from Oryn OS must not be a
-    way to send the team somewhere."""
-    line = re.sub(r"\b(?:https?://|www\.)\S+", "[link]", " ".join(words.split()), flags=re.IGNORECASE)
+_LINK = re.compile(r"[\w+.-]{0,20}://\S+|\b(?:www\.|mailto:)\S+", re.IGNORECASE)
+_EMAIL = r"[\w.+-]{1,64}@(?:[\w-]{1,63}\.){1,8}[^\W\d_]{2,}(?![\w/@-]|\.\w|:\d)"
+# A dot that could be inside a web address: letters follow it. Not a tool's name (send_email) or a file's ending.
+_DOT = (
+    r"(?<=\w)([.\uff0e\u3002\uff61])(?!(?:pdf|docx?|xlsx?|csv|txt|jpe?g|png)\b)"
+    r"(?=(?:xn--[\w-]+|[^\W\d_]{2,})(?!_*[^\W_]))"
+)
+_ADDRESS = re.compile(f"({_EMAIL})|{_DOT}", re.IGNORECASE)
+
+
+def _line(words: str, limit: int) -> str:
+    line = " ".join(words.split())
     return line[: limit - 1].rstrip() + "…" if len(line) > limit else line
+
+
+def _plain(words: str, limit: int = 300) -> str:
+    """Words an agent or a customer may have written, as one line with nothing to click: an email from Oryn OS must not
+    be a way to send the team somewhere. Mail programs make links of bare addresses too, so those get a space after
+    each dot, which does no harm where it was only a missing space. Email addresses stay: who a message goes to is
+    often what is being decided."""
+    words = _LINK.sub("[link]", words)
+    return _line(_ADDRESS.sub(lambda m: m[1] or f"{m[2]} ", words), limit)
 
 
 def _deadline(w: _Waiting, tz: str) -> str:
@@ -273,7 +290,7 @@ def _item(w: _Waiting, tz: str, base_url: str, workspace: str) -> str:
 
 def _write(due: Sequence[_Waiting], tenant: Tenant, base_url: str, now: datetime) -> tuple[str, str]:
     """Subject and text. The subject shows on a locked phone, so it never says who the customer is or what they said."""
-    base_url, name = base_url.rstrip("/"), _plain(tenant.name, 60)
+    base_url, name = base_url.rstrip("/"), _line(tenant.name, 60)
     items = [_item(w, tenant.timezone, base_url, tenant.slug) for w in due[:MAX_LISTED]]
     if len(due) == 1:
         a = due[0].approval
@@ -297,7 +314,7 @@ async def send_test(to: str, workspace: str, settings: Settings) -> str | None:
     """Sends one email to show that they arrive. Returns what went wrong, or None."""
     if not settings.smtp_url:
         return "Email isn't set up, so nothing was sent. Whoever runs Oryn OS should set SMTP_URL and SMTP_FROM."
-    name = _plain(workspace, 60)
+    name = _line(workspace, 60)
     body = "This is the test you asked for in Settings. It arrived, so emails from Oryn OS reach you.\n"
     try:
         server = SmtpServer(settings.smtp_url, settings.smtp_from)
