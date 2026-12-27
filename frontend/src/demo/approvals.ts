@@ -218,7 +218,7 @@ export function decide(id: string, b: Json): Approval {
   const { approved, response } = verdict(a, b);
   const comment = (b.comment as string | undefined)?.trim() || null;
   close(a, approved ? "approved" : "rejected", { decided_by: who.id, comment, response });
-  audit((a.kind === "customer" && AUDITED[String(response?.choice)]) || (approved ? "approval.approved" : "approval.rejected"), "approval", id, { status: "pending" }, { status: a.status, comment, response });
+  audit((a.kind === "customer" && AUDITED[String(response?.choice)]) || (approved ? "approval.approved" : "approval.rejected"), "approval", id, { status: "pending" }, { status: a.status, kind: a.kind, comment, response });
   decided(id, { approved, comment, response });
   return a;
 }

@@ -18,6 +18,24 @@ function changed(name: string, after: Json): string {
   return `changed ${name}'s ${listed}`;
 }
 
+const CHOSE: Record<string, string> = { retry: "chose to try again", skip: "chose to skip the step", stop: "chose to stop the run" };
+/** What a person did with a request: only a yes or no to an action or a step is "approving" it. */
+function decided(name: string, after: Json, yes: boolean): string {
+  const { answer, choice, edited_args } = (after.response ?? {}) as { answer?: string; choice?: string; edited_args?: Json };
+  const did = answer
+    ? `answered “${name}”: “${answer}”`
+    : choice && CHOSE[choice]
+      ? `${CHOSE[choice]} after “${name}”`
+      : after.kind === "budget"
+        ? `${yes ? "allowed more" : CHOSE.stop} after “${name}”`
+        : after.kind === "question"
+          ? `left it to the agent: “${name}”`
+          : yes
+            ? `approved “${name}”${edited_args ? " with changes" : ""}`
+            : `turned down “${name}”`;
+  return did + said(after);
+}
+
 const WORDS: Record<string, Words> = {
   "agent.created": (n) => `created the agent ${n}`,
   "agent.updated": (n, _, a) => changed(n, a),
@@ -35,8 +53,8 @@ const WORDS: Record<string, Words> = {
   "agent_test.ran": (n, _, a) => `ran ${n}'s tests (${a.tests})`,
   "api_key.created": (n) => `created the API key ${n}`,
   "api_key.revoked": (n) => `revoked the API key ${n}`,
-  "approval.approved": (n, _, a) => `approved “${n}”${said(a)}`,
-  "approval.rejected": (n, _, a) => `turned down “${n}”${said(a)}`,
+  "approval.approved": (n, _, a) => decided(n, a, true),
+  "approval.rejected": (n, _, a) => decided(n, a, false),
   "calendar.blocked": (_, __, a) => `blocked out time: ${a.title}`,
   "calendar.unblocked": (_, b) => `freed up time: ${b.title}`,
   "connector.updated": (n) => `changed the settings of ${n}`,
@@ -94,7 +112,7 @@ function describe({ action, target_type, target_id, before, after }: Entry): str
 
 const ABOUT: Record<S["AuditAbout"], string[]> = {
   people: ["member", "invite", "password"],
-  approvals: ["approval"],
+  approvals: ["approval", "customer"],
   agents: ["agent", "agent_test", "memory"],
   workflows: ["workflow", "schedule", "calendar"],
   runs: ["run"],

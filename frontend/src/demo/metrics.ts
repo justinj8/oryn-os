@@ -147,13 +147,23 @@ function decision(a: Approval): string | null {
   return [person, a.comment].filter(Boolean).join(": ") || null;
 }
 
+/** What was done with a request. Only an action or an approval step is approved or rejected. */
+function verb(a: Approval): string {
+  const [choice, yes] = [(a.response as { choice?: string } | null)?.choice ?? "", a.status === "approved"];
+  if (a.status === "cancelled") return "Closed";
+  if (a.kind === "customer") return choice === "hand_back" ? "Handed back" : "Closed";
+  if (a.kind === "question") return yes ? "Answered" : "Not answered";
+  if (a.kind === "failure" || a.kind === "budget") return { retry: "Tried again", skip: "Skipped", stop: "Stopped" }[choice] ?? (!yes ? "Stopped" : a.kind === "budget" ? "More allowed" : "Tried again");
+  return yes ? "Approved" : "Rejected";
+}
+
 function activity(q: Query): S["ActivityItem"][] {
   const items: S["ActivityItem"][] = [];
   for (const a of db.approvals.all()) {
     const title = a.run_title ?? "";
     items.push({ id: `approval_requested:${a.id}`, kind: "approval_requested", at: a.requested_at, title: a.description, detail: title, href: a.status === "pending" ? `/approvals/${a.id}` : `/runs/${a.run_id}`, tone: "hold", value_usd: null });
     if (a.decided_at)
-      items.push({ id: `approval_decided:${a.id}`, kind: "approval_decided", at: a.decided_at, title: `${sentence(a.status)}: ${a.description}`, detail: decision(a) ?? title, href: `/runs/${a.run_id}`, tone: a.status === "approved" ? "clear" : "neutral", value_usd: null });
+      items.push({ id: `approval_decided:${a.id}`, kind: "approval_decided", at: a.decided_at, title: `${verb(a)}: ${a.description}`, detail: decision(a) ?? title, href: `/runs/${a.run_id}`, tone: a.status === "approved" ? "clear" : "neutral", value_usd: null });
   }
   for (const run of db.runs.all()) {
     const r = run.detail;
