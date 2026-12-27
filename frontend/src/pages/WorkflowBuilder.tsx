@@ -7,7 +7,7 @@ import { useAuth } from "@/auth/AuthProvider";
 import { Button, cx, ErrorNote, Json, PageHeader, Section, Tag } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 import { Findings, HealthCheck, PathPreview, VersionHistory } from "@/components/workflow/BuilderTools";
-import { hasWork, useDraft } from "@/components/workflow/draft";
+import { hasWork, useDraft, wordsOf, type Draft } from "@/components/workflow/draft";
 import { Field } from "@/components/workflow/Field";
 import { LeftOut, ReadBack } from "@/components/workflow/ReadBack";
 import { Rehearsal } from "@/components/workflow/Rehearsal";
@@ -22,16 +22,16 @@ const TAB_LABEL: Record<Tab, string> = { graph: "Graph", json: "JSON", preview: 
 export default function WorkflowBuilder() {
   const { workflowId } = useParams();
   const { tenant, user } = useAuth();
-  const draftKey = `oryn.workflow-draft.${user?.id}.${tenant?.tenant_id}.${workflowId ?? "new"}`;
-  return <Builder key={draftKey} draftKey={draftKey} workflowId={workflowId} />;
+  const draftKey = (id: string) => `oryn.workflow-draft.${user?.id}.${tenant?.tenant_id}.${id}`;
+  return <Builder key={draftKey(workflowId ?? "new")} draftKey={draftKey} workflowId={workflowId} />;
 }
 
-function Builder({ workflowId, draftKey }: { workflowId?: string; draftKey: string }) {
+function Builder({ workflowId, draftKey }: { workflowId?: string; draftKey: (id: string) => string }) {
   const { can } = useAuth();
   const toast = useToast();
   const nav = useNavigate();
   const qc = useQueryClient();
-  const { draft, update, discard, restored } = useDraft(draftKey);
+  const { draft, update, discard, settle, restored } = useDraft(draftKey(workflowId ?? "new"));
   const { text, result, edited } = draft;
   const [tab, setTab] = useState<Tab>("graph");
   const [selected, setSelected] = useState<string | null>(null);
@@ -49,25 +49,26 @@ function Builder({ workflowId, draftKey }: { workflowId?: string; draftKey: stri
     qc.invalidateQueries({ queryKey: ["workflows"] });
     qc.invalidateQueries({ queryKey: ["workflow", id] });
   };
+  const [unread, setUnread] = useState<S["DraftOut"] | null>(null);
   const build = useMutation({
     mutationFn: (t: string) => api.post<S["DraftOut"]>("/api/workflows/draft", { text: t, workflow_id: workflowId ?? null }),
-    onSuccess: (r) => {
+    onSuccess: (r, t) => {
       // Nothing understood: say so, but keep what's already there.
-      update(r.definition ? { result: r, edited: null, handled: [] } : { result: r }, version);
+      if (!r.definition) return setUnread(r);
+      update({ result: r, built: t, edited: null, handled: [] }, version);
       setSelected(null);
     },
   });
   const save = useMutation({
-    mutationFn: (d: Definition) =>
-      workflowId
-        ? api.post<S["WorkflowDetail"]>(`/api/workflows/${workflowId}/versions`, { definition: d, source_text: text })
-        : api.post<S["WorkflowDetail"]>("/api/workflows", { definition: d, source_text: text }),
-    onSuccess: (w) => {
+    mutationFn: ({ definition, sent }: { definition: Definition; sent: Draft }) => {
+      const body = { definition, source_text: wordsOf(sent) };
+      return api.post<S["WorkflowDetail"]>(workflowId ? `/api/workflows/${workflowId}/versions` : "/api/workflows", body);
+    },
+    onSuccess: (w, { sent }) => {
       toast(workflowId ? `Saved version ${w.current_version}` : `Created “${w.name}”`);
-      setSelected(null);
-      discard();
+      if (!settle(sent, w.current_version, draftKey(w.id))) setSelected(null);
+      qc.setQueryData(["workflow", w.id], w);
       refresh(w.id);
-      nav(`/workflows/${w.id}`);
     },
     onError: (e) => toast((e as Error).message, "error"),
   });
@@ -100,17 +101,21 @@ function Builder({ workflowId, draftKey }: { workflowId?: string; draftKey: stri
   const canSave = canEdit && (edited ? !!checked && checked.errors.length === 0 : drafted && result.errors.length === 0);
   const canRehearse = canEdit && !!shown && (edited ? errors.length === 0 : !drafted || result.errors.length === 0);
   const leftOut = (result?.left_out ?? []).filter((x) => !draft.handled.includes(x.text));
-  const said = new Set((result?.left_out ?? []).map((x) => x.reason)); // these are warnings too: say them once
-  const warnings = (result?.warnings ?? []).filter((w) => !said.has(w));
+  const reading = unread ?? result; // what to say about the words in the box
+  const said = new Set((reading?.left_out ?? []).map((x) => x.reason)); // these are warnings too: say them once
+  const warnings = (reading?.warnings ?? []).filter((w) => !said.has(w));
   const status = !edited
     ? "This draft isn't saved yet"
-    : !checked
-      ? "Checking your changes…"
-      : errors.length
-        ? `${errors.length} problem${errors.length > 1 ? "s" : ""} to fix before saving`
-        : "Your changes aren't saved yet";
+    : check.error
+      ? "Your changes couldn't be checked, so they can't be saved yet"
+      : !checked
+        ? "Checking your changes…"
+        : errors.length
+          ? `${errors.length} problem${errors.length > 1 ? "s" : ""} to fix before saving`
+          : "Your changes aren't saved yet";
   const start = () => {
     setAsking(null);
+    setUnread(null);
     build.mutate(text);
   };
 
@@ -200,8 +205,10 @@ function Builder({ workflowId, draftKey }: { workflowId?: string; draftKey: stri
             {hasWork(draft) && (
               <Button
                 variant="ghost"
+                disabled={build.isPending}
                 onClick={() => {
                   discard();
+                  setUnread(null);
                   setSelected(null);
                   setAsking(null);
                 }}
@@ -223,9 +230,9 @@ function Builder({ workflowId, draftKey }: { workflowId?: string; draftKey: stri
           )}
           {!can("admin") && <p className="mt-2 text-sm text-ink-3">Only admins can change workflows.</p>}
           <ErrorNote error={build.error} />
-          {result && (
+          {reading && (
             <div className="mt-4 space-y-2 text-sm">
-              {result.errors.map((e) => (
+              {[...new Set([...reading.errors, ...(result?.errors ?? [])])].map((e) => (
                 <p key={e} className="text-fail">
                   {e}
                 </p>
@@ -235,11 +242,11 @@ function Builder({ workflowId, draftKey }: { workflowId?: string; draftKey: stri
                   {w}
                 </p>
               ))}
-              {result.clauses.length > 0 && (
+              {reading.clauses.length > 0 && (
                 <details>
                   <summary className="cursor-pointer text-[13px] text-ink-3">How each part was read</summary>
                   <ul className="mt-2 space-y-1">
-                    {result.clauses.map((c, i) => (
+                    {reading.clauses.map((c, i) => (
                       <li key={i} className="flex items-start gap-2">
                         <Tag tone={c.rule ? "clear" : "fail"}>{c.rule ?? "not understood"}</Tag>
                         <span className="min-w-0 break-words text-ink-2">{c.text}</span>
@@ -285,7 +292,8 @@ function Builder({ workflowId, draftKey }: { workflowId?: string; draftKey: stri
           {tab === "history" && existing.data ? (
             <VersionHistory workflow={existing.data} />
           ) : shown ? (
-            <>
+            // Building replaces what is here, so nothing can be changed until it has.
+            <fieldset disabled={build.isPending} className="min-w-0">
               <div className="mb-4 space-y-3">
                 {canEdit && (
                   <div className="flex flex-wrap items-end gap-3">
@@ -331,7 +339,18 @@ function Builder({ workflowId, draftKey }: { workflowId?: string; draftKey: stri
                           Discard changes
                         </Button>
                       )}
-                      <Button size="sm" variant="primary" onClick={() => save.mutate(shown)} disabled={!canSave || save.isPending}>
+                      {edited && check.error && (
+                        <Button size="sm" onClick={() => check.refetch()} disabled={check.isFetching}>
+                          Try again
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        // Only while this page is still open: a save that takes long doesn't pull anyone back.
+                        onClick={() => save.mutate({ definition: shown, sent: draft }, { onSuccess: (w) => nav(`/workflows/${w.id}`) })}
+                        disabled={!canSave || save.isPending}
+                      >
                         {leftOut.length ? "Save without these" : workflowId ? "Save as new version" : "Save workflow"}
                       </Button>
                     </Notice>
@@ -351,7 +370,7 @@ function Builder({ workflowId, draftKey }: { workflowId?: string; draftKey: stri
               ) : (
                 <PathPreview definition={shown} />
               )}
-            </>
+            </fieldset>
           ) : (
             <p className="text-sm text-ink-3">Build a workflow to see it here.</p>
           )}
