@@ -78,7 +78,7 @@ def _field(path: str) -> str:
     return f"the event's {words}" if where == "trigger" else f"what the agents recorded for '{words}'"
 
 
-def _comparison(c: Cmp) -> str:
+def comparison_words(c: Cmp) -> str:
     if c.path in FACTS and (c.op is None or isinstance(c.value, bool)):
         yes = c.op is None or (c.value is True) == (c.op == "==")
         return FACTS[c.path][0 if yes else 1]
@@ -104,7 +104,7 @@ def condition_words(expr: str) -> str:
         ast = parse(expr)
     except ConditionSyntaxError:
         return f"'{expr}' is true"
-    return _join([" and ".join(_comparison(c) for c in group) for group in ast.any_of], "or")
+    return _join([" and ".join(comparison_words(c) for c in group) for group in ast.any_of], "or")
 
 
 def duration(seconds: int) -> str:

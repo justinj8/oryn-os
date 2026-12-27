@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
+from oryn.agents.practice import simulated_result, would_send
 from oryn.agents.runner import AgentDeps, run_agent
 from oryn.agents.state import AgentStepInput, AgentStepOutput
 from oryn.connectors.errors import ErrorClass, classify_error
@@ -39,6 +40,7 @@ from oryn.models import (
     SbActionLog,
     SbMessage,
     Schedule,
+    Span,
     SpanKind,
     Tenant,
 )
@@ -93,6 +95,11 @@ def _attempt_key(what: str) -> str:
     return f"{what}:{info.workflow_run_id}:{info.activity_id}"
 
 
+async def _is_practice(s: AsyncSession, run_id: uuid.UUID) -> bool:
+    """Asked of the run itself, so nothing gets out even if a caller forgets to say it's practice."""
+    return (await s.execute(select(Run.kind).where(Run.id == run_id))).scalar_one_or_none() == "practice"
+
+
 def _to_application_error(e: BaseException) -> ApplicationError:
     cls = classify_error(e)
     if cls is ErrorClass.non_retryable:
@@ -140,7 +147,8 @@ class OrynActivities:
             terminal = (RunStatus.completed, RunStatus.failed, RunStatus.cancelled, RunStatus.escalated)
             if run and (inp.reopen or run.status not in terminal):
                 run.status = inp.status
-                run.wake_at = inp.wake_at  # every step start clears it; a wait step sets it
+                # Every step start clears it; a wait step sets it. Practice doesn't wait, so it's never on the calendar.
+                run.wake_at = None if run.kind == "practice" else inp.wake_at
                 if inp.reopen:
                     run.ended_at = run.error = None
                     if inp.status == RunStatus.running:  # how the last episode ended says nothing about this one
@@ -175,6 +183,8 @@ class OrynActivities:
         rng = random.Random(f"{inp.run_id}:{inp.step_key}:{sink.attempt}")
         try:
             async with tenant_session(inp.tenant_id) as s:
+                if not inp.practice and await _is_practice(s, inp.run_id):
+                    inp = inp.model_copy(update={"practice": True})
                 connectors = await build_connector_set(
                     s, inp.tenant_id, self.settings, now=clock.now, rng=rng, attempt=sink.attempt
                 )
@@ -242,6 +252,10 @@ class OrynActivities:
     async def request_approval(self, inp: RequestApprovalInput) -> uuid.UUID:
         clock = OffsetClock(inp.time_offset_seconds)
         async with tenant_session(inp.tenant_id) as s:
+            if await _is_practice(s, inp.run_id):
+                raise ApplicationError(
+                    "This is a practice run, so nobody is asked.", type="NonRetryable", non_retryable=True
+                )
             existing = (
                 await s.execute(select(Approval).where(Approval.idempotency_key == inp.idempotency_key))
             ).scalar_one_or_none()
@@ -340,16 +354,19 @@ class OrynActivities:
         clock = OffsetClock(inp.time_offset_seconds)
         try:
             async with tenant_session(inp.tenant_id) as s:
-                connectors = await build_connector_set(s, inp.tenant_id, self.settings, now=clock.now)
-                ctx = ToolContext(
-                    tenant_id=inp.tenant_id,
-                    run_id=inp.run_id,
-                    agent_id=inp.agent_id,
-                    session=s,
-                    connectors=connectors,
-                    idempotency_key=inp.idempotency_key,
-                )
-                result = await self.registry.invoke(inp.tool, ctx, inp.args)
+                if await _is_practice(s, inp.run_id):
+                    result = simulated_result(inp.tool, inp.args, inp.idempotency_key)
+                else:
+                    connectors = await build_connector_set(s, inp.tenant_id, self.settings, now=clock.now)
+                    ctx = ToolContext(
+                        tenant_id=inp.tenant_id,
+                        run_id=inp.run_id,
+                        agent_id=inp.agent_id,
+                        session=s,
+                        connectors=connectors,
+                        idempotency_key=inp.idempotency_key,
+                    )
+                    result = await self.registry.invoke(inp.tool, ctx, inp.args)
         except ToolArgsError as e:
             await sink.end(span, {"error": str(e)}, status="error")
             raise ApplicationError(str(e), type="NonRetryable", non_retryable=True) from e
@@ -366,12 +383,15 @@ class OrynActivities:
         kind, role = "email" if step.channel == "email" else "text", recipient_role(step.to)
 
         async def not_sent(why: str) -> None:
-            await sink.event(SpanKind.notify, f"{kind} not sent: {why}", {"to": step.to}, status="error")
+            await sink.event(
+                SpanKind.notify, f"{kind} not sent: {why}", {"to": step.to, "step": step.id}, status="error"
+            )
 
         if step.message is None and not is_known(step.template):
             return await not_sent(f"'{step.template}' isn't a ready-made message")
         key = f"{inp.run_id}:{step.id}:notify"
         async with tenant_session(inp.tenant_id) as s:
+            practice = inp.practice or await _is_practice(s, inp.run_id)
             if step.message is None and step.template in TEAM_TEMPLATES:
                 scope |= await team_scope(s, inp.run_id, inp.trigger)
             to: list[tuple[str, str]]  # (address, idempotency key)
@@ -387,13 +407,22 @@ class OrynActivities:
                 address = (
                     render(step.to, scope)[1]
                     if step.to and step.to != CUSTOMER
-                    else (inp.trigger.get(field) or await self._contact_address(s, inp, field))
+                    else (inp.trigger.get(field) or await self._contact_address(s, inp, field, practice))
                 )
                 if not address:
-                    await sink.event(SpanKind.notify, f"notify skipped: no {step.channel} address", status="error")
+                    skipped = f"notify skipped: no {step.channel} address"
+                    await sink.event(SpanKind.notify, skipped, {"step": step.id}, status="error")
                     return
                 to = [(address, key)]
             subject, body = render(step.template, scope, step.message)
+            if practice:  # before any provider is even looked up
+                sent_to = [a for a, _ in to]
+                await sink.event(
+                    SpanKind.notify,
+                    f"practice: would {kind} {', '.join(sent_to)}"[:200],
+                    would_send(step.id, step.channel, sent_to, subject, body),
+                )
+                return
             connectors = await build_connector_set(
                 s, inp.tenant_id, self.settings, now=OffsetClock(inp.time_offset_seconds).now
             )
@@ -408,7 +437,7 @@ class OrynActivities:
             {"subject": subject, "template": None if step.message else step.template, "body": body},
         )
 
-    async def _contact_address(self, s: AsyncSession, inp: NotifyInput, field: str) -> str | None:
+    async def _contact_address(self, s: AsyncSession, inp: NotifyInput, field: str, practice: bool) -> str | None:
         """The address an agent looked up, if the event had none. A model writes it down, and it reads what
         strangers write, so it only counts when it belongs to a contact the business already has."""
         noted = inp.blackboard.get(f"contact_{field}")
@@ -416,6 +445,11 @@ class OrynActivities:
             return None
         crm = (await build_connector_set(s, inp.tenant_id, self.settings)).crm
         known = await (crm.find_contact(email=noted) if field == "email" else crm.find_contact(phone=noted))
+        if known is None and practice:  # a contact the agent would have added by now, if this weren't practice
+            added = select(Span.id).where(
+                Span.run_id == inp.run_id, Span.name == "crm.upsert_contact", Span.input[field].astext == noted
+            )
+            return noted if (await s.execute(added.limit(1))).first() else None
         return noted if known else None
 
     @activity.defn(name="channel_message")
@@ -511,6 +545,8 @@ class OrynActivities:
     @activity.defn(name="record_outcome")
     async def record_outcome(self, inp: OutcomeInput) -> None:
         async with tenant_session(inp.tenant_id) as s:
+            if await _is_practice(s, inp.run_id):
+                return
             tenant = await s.get(Tenant, inp.tenant_id)
             minutes_map = {
                 **DEFAULT_MINUTES_SAVED,
@@ -535,6 +571,8 @@ class OrynActivities:
     async def compensate(self, inp: CompensateInput) -> None:
         sink = self._sink(inp.tenant_id, inp.run_id, inp.time_offset_seconds)
         async with tenant_session(inp.tenant_id) as s:
+            if await _is_practice(s, inp.run_id):
+                return
             connectors = await build_connector_set(s, inp.tenant_id, self.settings)
             for a in reversed(inp.actions):
                 if a.tool == "calendar.book" and a.result.get("id"):

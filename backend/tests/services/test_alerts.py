@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import select, update
+from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
 from oryn.core.config import get_settings
@@ -227,7 +228,20 @@ async def test_seeded_runs_email_nobody(mail, tenant, run_row, acts, team) -> No
 async def test_practice_emails_nobody(mail, tenant, run_row, acts, team) -> None:
     async with owner_session() as s:
         await s.execute(update(Run).values(kind="practice"))
-    await acts.request_approval(ask(tenant, run_row))
+    with pytest.raises(ApplicationError, match="nobody is asked"):
+        await acts.request_approval(ask(tenant, run_row))
+    async with owner_session() as s:  # and if there were a request all the same
+        s.add(
+            Approval(
+                tenant_id=tenant.id,
+                run_id=run_row,
+                step_id="x",
+                description="Send the quote",
+                idempotency_key="planted",
+                min_role=Role.operator,
+                requested_at=datetime.now(UTC),
+            )
+        )
     await _nobody_is_asked(mail, tenant, acts)
 
 

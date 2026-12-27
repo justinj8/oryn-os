@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Archive, ArchiveRestore, ChevronLeft } from "lucide-react";
+import { Archive, ArchiveRestore, ChevronLeft, FlaskConical } from "lucide-react";
 import { useDeferredValue, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, type S } from "@/api/client";
@@ -10,6 +10,7 @@ import { Findings, HealthCheck, PathPreview, VersionHistory } from "@/components
 import { hasWork, useDraft } from "@/components/workflow/draft";
 import { Field } from "@/components/workflow/Field";
 import { LeftOut, ReadBack } from "@/components/workflow/ReadBack";
+import { Rehearsal } from "@/components/workflow/Rehearsal";
 import { StepEditor } from "@/components/workflow/StepEditor";
 import { isScheduled, Timetable } from "@/components/workflow/Timetable";
 import { WorkflowGraph, type Definition } from "@/components/workflow/WorkflowGraph";
@@ -35,6 +36,7 @@ function Builder({ workflowId, draftKey }: { workflowId?: string; draftKey: stri
   const [tab, setTab] = useState<Tab>("graph");
   const [selected, setSelected] = useState<string | null>(null);
   const [asking, setAsking] = useState<"rebuild" | "archive" | null>(null);
+  const [rehearsing, setRehearsing] = useState(false);
   const existing = useQuery({
     queryKey: ["workflow", workflowId],
     queryFn: () => api.get<S["WorkflowDetail"]>(`/api/workflows/${workflowId}`),
@@ -94,11 +96,12 @@ function Builder({ workflowId, draftKey }: { workflowId?: string; draftKey: stri
     placeholderData: (previous) => previous, // keep the sentences on screen while the new ones load
   });
   const checked = edited && check.data && !check.isPlaceholderData && pending === edited ? check.data : null;
+  const errors = checked?.errors ?? [];
   const canSave = canEdit && (edited ? !!checked && checked.errors.length === 0 : drafted && result.errors.length === 0);
+  const canRehearse = canEdit && !!shown && (edited ? errors.length === 0 : !drafted || result.errors.length === 0);
   const leftOut = (result?.left_out ?? []).filter((x) => !draft.handled.includes(x.text));
   const said = new Set((result?.left_out ?? []).map((x) => x.reason)); // these are warnings too: say them once
   const warnings = (result?.warnings ?? []).filter((w) => !said.has(w));
-  const errors = checked?.errors ?? [];
   const status = !edited
     ? "This draft isn't saved yet"
     : !checked
@@ -126,12 +129,18 @@ function Builder({ workflowId, draftKey }: { workflowId?: string; draftKey: stri
             : "Describe what should happen in a sentence or two."
         }
         actions={
-          existing.data &&
-          canEdit && (
-            <Button size="sm" variant="ghost" onClick={() => setAsking("archive")}>
-              <Archive size={14} aria-hidden /> Archive
-            </Button>
-          )
+          <>
+            {canRehearse && !rehearsing && (
+              <Button size="sm" onClick={() => setRehearsing(true)}>
+                <FlaskConical size={14} className="max-sm:hidden" aria-hidden /> Rehearse
+              </Button>
+            )}
+            {existing.data && canEdit && (
+              <Button size="sm" variant="ghost" onClick={() => setAsking("archive")}>
+                <Archive size={14} aria-hidden /> <span className="max-sm:sr-only">Archive</span>
+              </Button>
+            )}
+          </>
         }
       />
       {asking === "archive" && (
@@ -154,6 +163,9 @@ function Builder({ workflowId, draftKey }: { workflowId?: string; draftKey: stri
             </Button>
           )}
         </Notice>
+      )}
+      {rehearsing && canEdit && shown && (
+        <Rehearsal definition={shown} workflowId={workflowId} unsaved={!!edited || drafted} onClose={() => setRehearsing(false)} />
       )}
       <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
         <Section title={workflowId ? "Describe a new version" : "Describe it"}>

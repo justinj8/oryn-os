@@ -315,7 +315,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Runs */
+        /**
+         * List Runs
+         * @description Real runs, newest first. Practice runs and rehearsals are only on the pages that started them.
+         */
         get: operations["list_runs_api_runs_get"];
         put?: never;
         post?: never;
@@ -828,6 +831,67 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workflows/rehearse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rehearse
+         * @description Run a workflow that isn't saved yet on an example. It reads real data and decides for real, but sends, books,
+         *     changes, remembers and counts nothing, and asks nobody.
+         */
+        post: operations["rehearse_api_workflows_rehearse_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workflows/rehearse/example": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rehearsal Example
+         * @description Something to rehearse this workflow on: an invented example, and recent real events to pick instead.
+         */
+        post: operations["rehearsal_example_api_workflows_rehearse_example_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workflows/rehearsals/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Rehearsal
+         * @description What each step did or would have done, so far if it's still running.
+         */
+        get: operations["rehearsal_api_workflows_rehearsals__run_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workflows/{workflow_id}": {
         parameters: {
             query?: never;
@@ -848,6 +912,26 @@ export interface paths {
          *     so nothing starts until someone says so.
          */
         patch: operations["update_workflow_api_workflows__workflow_id__patch"];
+        trace?: never;
+    };
+    "/api/workflows/{workflow_id}/rehearse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rehearse Saved
+         * @description The same for a saved workflow, on its current version. It doesn't have to be turned on.
+         */
+        post: operations["rehearse_saved_api_workflows__workflow_id__rehearse_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/workflows/{workflow_id}/versions": {
@@ -2689,6 +2773,31 @@ export interface components {
              */
             final_wait_seconds: number;
         };
+        /** ExampleField */
+        ExampleField: {
+            /** Path */
+            path: string;
+            /** Label */
+            label: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "text" | "long_text" | "number" | "yes_no";
+            /** Hint */
+            hint?: string | null;
+        };
+        /** ExampleOut */
+        ExampleOut: {
+            /** Example */
+            example: {
+                [key: string]: unknown;
+            };
+            /** Fields */
+            fields: components["schemas"]["ExampleField"][];
+            /** Past Events */
+            past_events: components["schemas"]["PastEvent"][];
+        };
         /** Expectation */
         Expectation: {
             /**
@@ -3191,6 +3300,25 @@ export interface components {
             /** Access Token */
             access_token: string;
         };
+        /** PastEvent */
+        PastEvent: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Label */
+            label: string;
+            /**
+             * Received At
+             * Format: date-time
+             */
+            received_at: string;
+            /** Payload */
+            payload: {
+                [key: string]: unknown;
+            };
+        };
         /** PathGroup */
         PathGroup: {
             /** Steps */
@@ -3314,6 +3442,151 @@ export interface components {
             body: string;
             /** For Team */
             for_team: boolean;
+        };
+        /** RehearsalLine */
+        RehearsalLine: {
+            /** Text */
+            text: string;
+            /** Who */
+            who?: string | null;
+            /**
+             * Would
+             * @default false
+             */
+            would: boolean;
+            /**
+             * Problem
+             * @default false
+             */
+            problem: boolean;
+            message?: components["schemas"]["RehearsalMessage"] | null;
+        };
+        /** RehearsalMessage */
+        RehearsalMessage: {
+            /** Channel */
+            channel: string;
+            /** To */
+            to: string[];
+            /** Subject */
+            subject?: string | null;
+            /** Body */
+            body: string;
+        };
+        /** RehearsalOut */
+        RehearsalOut: {
+            /** Ending */
+            ending: string;
+            /** Problems */
+            problems: components["schemas"]["RehearsalProblem"][];
+            /** Steps */
+            steps: components["schemas"]["RehearsalStep"][];
+            /** Cannot Tell */
+            cannot_tell: string[];
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /** Workflow Id */
+            workflow_id: string | null;
+            /** Name */
+            name: string;
+            status: components["schemas"]["RunStatus"];
+            /** Example */
+            example: {
+                [key: string]: unknown;
+            };
+            /**
+             * If Asked
+             * @enum {string}
+             */
+            if_asked: "approve" | "decline";
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /** Ended At */
+            ended_at: string | null;
+            /** Cost Usd */
+            cost_usd: string;
+            /** Simulated Cost */
+            simulated_cost: boolean;
+            /** Limit Usd */
+            limit_usd: number | null;
+        };
+        /** RehearsalProblem */
+        RehearsalProblem: {
+            /** Step Id */
+            step_id: string | null;
+            /** Text */
+            text: string;
+        };
+        /** RehearsalStarted */
+        RehearsalStarted: {
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+        };
+        /** RehearsalStep */
+        RehearsalStep: {
+            /** Id */
+            id: string;
+            /** Type */
+            type: string;
+            /** Title */
+            title: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "waiting" | "running" | "done" | "problem" | "not_reached";
+            /**
+             * Lines
+             * @default []
+             */
+            lines: components["schemas"]["RehearsalLine"][];
+        };
+        /** RehearseExampleIn */
+        RehearseExampleIn: {
+            /** Definition */
+            definition: {
+                [key: string]: unknown;
+            };
+        };
+        /** RehearseIn */
+        RehearseIn: {
+            /** Example */
+            example: {
+                [key: string]: unknown;
+            };
+            /**
+             * If Asked
+             * @default approve
+             * @enum {string}
+             */
+            if_asked: "approve" | "decline";
+            /** Definition */
+            definition: {
+                [key: string]: unknown;
+            };
+            /** Workflow Id */
+            workflow_id?: string | null;
+        };
+        /** RehearseSavedIn */
+        RehearseSavedIn: {
+            /** Example */
+            example: {
+                [key: string]: unknown;
+            };
+            /**
+             * If Asked
+             * @default approve
+             * @enum {string}
+             */
+            if_asked: "approve" | "decline";
         };
         /** ReplyIn */
         ReplyIn: {
@@ -6035,6 +6308,112 @@ export interface operations {
             };
         };
     };
+    rehearse_api_workflows_rehearse_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RehearseIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RehearsalStarted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rehearsal_example_api_workflows_rehearse_example_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RehearseExampleIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExampleOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rehearsal_api_workflows_rehearsals__run_id__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RehearsalOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_workflow_api_workflows__workflow_id__get: {
         parameters: {
             query?: never;
@@ -6094,6 +6473,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkflowDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rehearse_saved_api_workflows__workflow_id__rehearse_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                workflow_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RehearseSavedIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RehearsalStarted"];
                 };
             };
             /** @description Validation Error */

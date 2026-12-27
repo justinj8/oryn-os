@@ -55,7 +55,9 @@ async def search(
             )
             for a in approvals.scalars()
         ]
-        runs = await s.execute(select(Run).where(run_matches(q)).order_by(Run.started_at.desc()).limit(limit))
+        runs = await s.execute(
+            select(Run).where(run_matches(q), Run.kind != "practice").order_by(Run.started_at.desc()).limit(limit)
+        )
         hits += [
             SearchHit(
                 kind="run",
