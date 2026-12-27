@@ -84,6 +84,11 @@ take, and on a saved workflow *History* shows what changed between versions and 
 Runs in progress keep the version they started with. On a saved workflow, click any step on the
 diagram to change it, add a step after it or delete it, then save the result as a new version.
 
+Press *Rehearse*, before or after saving: it fills in an invented customer (or pick a past event), and
+*Start the rehearsal* runs the whole workflow without reaching anyone. Read what each step would have done,
+with the exact messages and who'd have been asked, then choose *Decline everything* and rehearse again to
+see the other path.
+
 ## 9. Tenant isolation (15 seconds)
 Sign in as `owner@brightsmile.test`: a dental practice with its own agents, workflows and history, and no
 way to see Northwind's. Isolation is enforced by Postgres row-level security, not by filters in code.

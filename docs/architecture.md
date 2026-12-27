@@ -71,7 +71,7 @@ a reviewable draft (keyword rules over templates offline, a model when live). Ev
 that changes something is a row in `agent_versions`. `POST /api/agents/{id}/practice` starts an
 `OrynRunWorkflow` with one agent step and `practice=True`: reads run for real, side-effecting tools return
 simulated results, would-be approvals and questions become decision spans, and the run (`kind =
-"practice"`) is left out of metrics. See [ADR 0007](adr/0007-agent-keys-and-practice-runs.md).
+"practice"`) is left out of metrics and the run list. See [ADR 0007](adr/0007-agent-keys-and-practice-runs.md).
 
 ### Agent tests
 An agent's tests (`agent_tests`) are a goal, what came in, and expectations. `POST
@@ -119,6 +119,17 @@ builder, any step can also be edited on the diagram; the edits are plain changes
 `/check` as they're made and saved as a new version. Unsaved work stays in the browser until it's saved or
 discarded. Archiving a workflow (`workflows.archived_at`) turns it off and takes it out of the list; its versions
 and runs stay.
+
+### Rehearsing a workflow
+`POST /api/workflows/rehearse` (a definition as it stands) and `/api/workflows/{id}/rehearse` (its current
+version) run the real `OrynRunWorkflow` on an example with `practice=True`: messages are written down, waits
+skipped, and anyone who'd be asked "answers" with the choice made up front (`if_asked`). Every activity that
+could reach somebody also checks the run's own kind, so a missing flag can't send anything.
+`/rehearse/example` invents the example from the trigger, the conditions and the shape of recent events, and
+offers past events to pick from. `GET /api/workflows/rehearsals/{run_id}` reads the trace back step by step while
+it runs (`builder/rehearsal_result.py`): problems first, then what every step would have done, then what a
+rehearsal can't tell. The run points at no workflow or event and appears in no list or number. See
+[ADR 0009](adr/0009-rehearsals.md), which says for each activity why it's safe.
 
 ### Scheduled tasks and the calendar
 A task is a `schedules` row: a target (a workflow with a trigger payload, or an agent with a goal), a

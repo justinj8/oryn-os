@@ -13,7 +13,7 @@ would do once; they don't remember what *should* happen or check it again after 
   tool, asks before a tool, asks a question, hands off to an agent, its summary mentions something,
   costs at most an amount. Each one is a check a person can verify by reading the run's trace.
 - **Running a test is a practice run.** A suite (`agent_test_suites`) starts one practice run per test,
-  so nothing real is sent or changed, and the runs show up in Runs with their full traces.
+  so nothing real is sent or changed, and each result links to its run's full trace.
 - **Grading reads the trace, lazily.** `oryn/agents/testing.py` grades a finished run from its status,
   summary, cost and spans (tool calls, "would ask … to approve" decisions, hand-offs, questions). A
   result is graded the first time it's read after its run finishes and is final from then on, so
