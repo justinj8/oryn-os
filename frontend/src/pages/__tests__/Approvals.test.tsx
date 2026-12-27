@@ -41,8 +41,6 @@ test("an operator sees who can decide an admin-level approval, not dead buttons"
 test.each([
   ["already approved", "This one has already been decided."],
   ["already expired", "Time ran out before this was decided."],
-  ["already cancelled", "The run no longer needs this, so it's closed."],
-  ["This was withdrawn, so there's nothing left to decide.", "This was withdrawn, so there's nothing left to decide."],
 ])("deciding too late says what became of it: %s", async (detail, words) => {
   signInAs("admin");
   respond((_url, init) => (init?.method === "POST" ? [409, { detail }] : [200, [approval]]));
@@ -50,6 +48,16 @@ test.each([
   const btn = await screen.findByRole("button", { name: "Approve" });
   await act(() => userEvent.click(btn));
   expect(await screen.findByText(words)).toBeInTheDocument();
+});
+
+test("a 409 about a withdrawn request says what happened to it", async () => {
+  signInAs("admin");
+  const why = "This was withdrawn, so there's nothing left to decide. The run ended.";
+  respond((_url, init) => (init?.method === "POST" ? [409, { detail: why }] : [200, [approval]]));
+  renderWithApp(<Approvals />);
+  const btn = await screen.findByRole("button", { name: "Approve" });
+  await act(() => userEvent.click(btn));
+  expect(await screen.findByText(why)).toBeInTheDocument();
 });
 
 function posted(spy: ReturnType<typeof respond>) {

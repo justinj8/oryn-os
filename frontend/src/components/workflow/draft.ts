@@ -9,10 +9,10 @@ import type { Definition } from "./WorkflowGraph";
 
 export type Draft = {
   text: string;
+  /** The text the draft was built from: `text` can have changed since. */
+  built: string | null;
   /** What the builder made of the text. */
   result: S["DraftOut"] | null;
-  /** The words it was made from, which may have changed since. */
-  built: string | null;
   /** The definition after changes made by hand, on top of the result or the saved version. */
   edited: Definition | null;
   /** Left-out requests the person says they added themselves. */
@@ -22,7 +22,7 @@ export type Draft = {
   at: string;
 };
 
-const EMPTY: Draft = { text: "", result: null, built: null, edited: null, handled: [], base: null, at: "" };
+const EMPTY: Draft = { text: "", built: null, result: null, edited: null, handled: [], base: null, at: "" };
 export const hasWork = (d: Draft) => !!(d.text.trim() || d.result || d.edited);
 
 function read(key: string): Draft {
@@ -30,6 +30,7 @@ function read(key: string): Draft {
     const d = { ...EMPTY, ...(JSON.parse(load(key) ?? "{}") as Partial<Draft>) };
     // Anything that isn't shaped like a draft (an older build, a hand edit) is ignored, not shown broken.
     const steps = (x: unknown) => !x || Array.isArray((x as Definition).steps);
+    if (d.built === null && d.result?.definition) d.built = d.text; // kept before `built` was
     return typeof d.text === "string" && steps(d.edited) && steps(d.result?.definition) ? d : EMPTY;
   } catch {
     return EMPTY;
@@ -37,8 +38,6 @@ function read(key: string): Draft {
 }
 
 const keep = (key: string, d: Draft) => save(key, hasWork(d) ? JSON.stringify(d) : null);
-/** The description that belongs to a draft: what its steps were made from, not what is being typed next. */
-export const wordsOf = (d: Draft) => (d.result && d.built) ?? d.text;
 
 export function useDraft(key: string) {
   const [draft, setDraft] = useState<Draft>(() => read(key));
@@ -68,7 +67,7 @@ export function useDraft(key: string) {
       const now = latest.current;
       const next: Draft = {
         ...(now.result === sent.result ? EMPTY : now),
-        text: now.text === wordsOf(sent) ? "" : now.text,
+        text: now.text.trim() === sent.built?.trim() ? "" : now.text,
         edited: now.edited === sent.edited ? null : now.edited,
         base: version,
         at: now.at,

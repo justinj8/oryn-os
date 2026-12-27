@@ -91,6 +91,13 @@ ASK_FIRST = (
     "before sending",
     "before it sends",
 )
+ONE_THING = re.compile(r"[,;!?]\s*|\.(?:\s+|$)|\s+but\s+|\s+and\s+(?=(?:can|may|could|is allowed to)\b)", re.I)
+ADDED_ON = re.compile(
+    r"^(?:and\s+)?(?:can|may|could|is allowed to)\s+"
+    r"(?!(?:also\s+)?(?:work|act|run|operate|do (?:this|it|that|its|every\w*))\b)",
+    re.I,
+)
+AMOUNT = re.compile(r"\$\s?\d|\b\d+(?:\.\d+)?\s*(?:%|percent|dollars?|usd)", re.I)
 NOT_ALONE = re.compile(
     r"\b(?:never|not|don't|doesn't|shouldn't|mustn't|can't|cannot)\b[^.;!?]*?"
     r"\b(?:on its own|on their own|automatically|without (?:asking|checking|approval|permission))\b",
@@ -100,6 +107,8 @@ NOT_ALONE = re.compile(
 # "Never …", "don't …", "no refunds": what follows is ruled out, not asked for.
 NEGATED = re.compile(
     r"\b(?:never|(?:do|does|should|must|can|will|may)(?:n't| not)|won't|cannot|not (?:to|allowed to)|avoid"
+    r"|(?:^\s*|(?<=\bbut )|(?<=\band ))not(?!\s+(?:only|just|limited|sure|yet|necessarily|always)\b)"
+    r"|instead of|rather than"
     r"|no(?=\s+(?:refund|discount|e-?mail|text|sms|cancel)\w*)"
     r"|without(?=\s+(?:giv|offer|issu|send|text|email|touch|chang|book|cancel|refund|discount)\w*ing\b))(?!\w)",
     re.I,
@@ -119,6 +128,10 @@ LIMIT = re.compile(
     r"outside|twice|again|at night|on (?:the )?(?:week\w*|holidays?|\w+days?))\b|\d",
     re.I,
 )
+# "only by email", "by text only": the other way to write to someone is ruled out.
+_BY = r"(?:by|via|over|through)"
+_CHANNEL = r"(?:e-?mails?|texts?|text messages?|sms)"
+ONLY_BY = re.compile(rf"(?<!\bnot )\bonly\s+{_BY}\s+{_CHANNEL}(?=\s*$)|\b{_BY}\s+{_CHANNEL}\s+only\b", re.I)
 TURN = re.compile(r"\s+(?:but|instead|however)\b|\s+and\s+(?=(?:always|only|just)\b)", re.I)
 SAID_AS_RULE = re.compile(r"\b(?:always|only|make sure|asks? me|asks? first|checks? with)\b.*$", re.I | re.S)
 CONTINUES = re.compile(r"\b(?:or|nor)\b|^(?:and\s+)?(?:refund|discount)|\b(?:refund|discount)", re.I)
@@ -149,6 +162,13 @@ RULED_OUT: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     (r"\b(?:touch|us|access|chang|edit)\w*\s+(?:\w+\s+){0,2}calendar\b", ("calendar.*",)),
     (r"\b(?:touch|us|access|chang|edit)\w*\s+(?:\w+\s+){0,2}(?:billing|invoices)\b", ("billing.*",)),
+)
+
+
+INVOICING = re.compile(
+    r"\b(?:creat|issu|rais|mak|writ|send)\w*\s+(?:\w+\s+){0,2}?invoices?\b(?!\s+(?:reminder|follow|chas))"
+    r"|\binvoices?\s+(?:customers|clients|them)\b",
+    re.I,
 )
 
 
@@ -210,6 +230,9 @@ def _read(text: str) -> _Said:
         while k < len(parts):
             part, k = parts[k], k + 1
             m = NEGATED.search(part)
+            if only := ONLY_BY.search(part.rstrip(" .!?")):
+                other = "messaging.send_sms" if "mail" in only.group().lower() else "messaging.send_email"
+                said.banned.setdefault(other, only.group())
             if m is None:
                 asked.append(part)
                 if n == 0 and (rule := SAID_AS_RULE.search(part)):
@@ -256,6 +279,18 @@ def _without(tools: list[str], said: _Said, notes: list[str]) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+def alone_on_one_thing(text: str) -> str | None:
+    """'can refund up to $50 without asking': a go-ahead for one action or up to an amount, not for everything."""
+    found = None
+    for part in ONE_THING.split(BUDGET.sub("", text.replace("\u2019", "'"))):
+        if not _has(part.lower(), AUTONOMOUS):
+            continue
+        if not (AMOUNT.search(part) or ADDED_ON.match(part)):
+            return None  # they said it about the whole job as well
+        found = found or part.strip()
+    return found
+
+
 def autonomy_asked(text: str) -> tuple[Autonomy | None, str | None]:
     low = text.lower().replace("\u2019", "'")
     if hit := _has(low, SUGGEST):
@@ -264,9 +299,16 @@ def autonomy_asked(text: str) -> tuple[Autonomy | None, str | None]:
         return Autonomy.act_with_approval, m.group()
     if hit := _has(low, ASK_FIRST):
         return Autonomy.act_with_approval, hit[0]
-    if hit := _has(low, AUTONOMOUS):
+    if hit := [] if alone_on_one_thing(text) else _has(low, AUTONOMOUS):
         return Autonomy.autonomous, hit[0]
     return None, None
+
+
+def _one_thing_note(said: str) -> str:
+    more = " A refund always waits for a person's yes." if re.search(r"\brefund", said, re.I) else ""
+    return (
+        f"You said '{said}'. An agent can't be let off asking for one thing only, so it asks before every change.{more}"
+    )
 
 
 def draft_offline(text: str, taken: set[str]) -> AgentDraftResult:
@@ -300,14 +342,21 @@ def draft_offline(text: str, taken: set[str]) -> AgentDraftResult:
         if more and _has(asked, words):
             tools += more
             notes.append(f"Added {', '.join(more)} for {purpose}.")
+    bill = "billing.create_invoice"
+    if INVOICING.search(asked) and bill not in said.banned and not _covered(bill, tools):
+        tools.append(bill)
+        notes.append(f"Added {bill} for making invoices.")
 
     autonomy, why = autonomy_asked(text)
+    one = alone_on_one_thing(text)
     if autonomy is None:
         autonomy = template.autonomy
-        if autonomy is Autonomy.act_with_approval:
+        if autonomy is Autonomy.act_with_approval and not one:
             notes.append("It asks before changing anything; say 'on its own' if it shouldn't.")
     else:
         notes.append(f"Autonomy set from '{why}'.")
+    if one:
+        notes.append(_one_thing_note(one))
 
     rules = list(dict.fromkeys(said.rules))
     if rules:
@@ -382,7 +431,9 @@ async def draft_agent(text: str, taken: set[str], provider: LLMProvider | None =
     autonomy = got.autonomy
     if autonomy is Autonomy.autonomous and asked is not Autonomy.autonomous:
         autonomy = Autonomy.act_with_approval
-        notes.append("It asks before changing anything; the description didn't ask for it to act on its own.")
+        one = alone_on_one_thing(text)
+        what = "It asks before changing anything; the description didn't ask for it to act on its own."
+        notes.append(_one_thing_note(one) if one else what)
     d = offline.draft
     return AgentDraftResult(
         draft=d.model_copy(

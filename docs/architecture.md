@@ -115,7 +115,8 @@ fields that fit the kind:
 
 Edits keep the same record (identifiers are locked, nothing can be added), must pass the tool's schema,
 and are re-checked against the approval policy for the editor's role. Retried steps run in a fresh thread
-(`step#2`) whose first message lists what earlier attempts already did.
+(`step#2`) whose first message lists how every earlier attempt ended, what each one already did, and the notes people
+left when they asked for another try.
 
 ### Hearing about a request
 `services/alerts.py` emails the people who can decide a request (`services/decision_rules.py`) when it's made and
@@ -179,7 +180,12 @@ whose wait step is sleeping (`runs.wake_at`) and pending request deadlines.
 The chat API or a Twilio webhook calls `send_message`, which starts the conversation workflow if needed
 (`USE_EXISTING` conflict policy) and sends a Temporal **Update**. The update handler runs one agent turn
 and returns the reply synchronously. A pending approval returns a holding reply immediately; the
-follow-up is delivered over the channel when the decision comes in.
+follow-up is delivered over the channel when the decision comes in. A caller has hung up by then, so they are told that
+someone will call, and the decision opens a request to call them with what to say. A reply that can't be delivered
+becomes a request too: it says what the customer was going to be told and why it didn't reach them.
+
+A chat starts its history over after 50 messages, but not while someone is deciding something for it. While a person
+has the chat it waits for them, up to 500 messages.
 
 ### A person takes over a chat
 Why it works this way: [ADR 0010](adr/0010-a-person-takes-the-chat.md).
@@ -190,7 +196,9 @@ reply, and what they write is stored and shown in the request. An idle chat does
 A person's reply (`services/replies.py`) is a Temporal Update with an id made by their browser, so sending it twice
 delivers it once; it goes out on the customer's channel and is kept in the transcript under the person's name. Handing
 the chat back tells the agent what was said meanwhile, and the person's note, as a `<team_update>`
-(`agents/pairing.py`) rather than as the customer's words. If the chat ends first, the request closes with the reason.
+(`agents/pairing.py`) rather than as the customer's words. Only the step that picks the chat up is asked to act on the
+note; later ones are told that it was dealt with. If the chat ends first, the request closes with the reason. A message
+that meets the chat closing opens a new one, and nobody can close it within five seconds of the customer writing.
 A phone call can't be answered by typing, so its request offers the number to call back.
 
 ### Pausing an agent
@@ -207,12 +215,14 @@ person has approved still run, practice still works, and a schedule keeps at mos
 | Duplicate webhook | Same event row, same runs; Twilio duplicates reuse the conversation's stored reply |
 | Transient connector error, rate limit | Step fails and Temporal retries with backoff (rate limits wait longer); a retry span is recorded and the crashed attempt's spans are marked interrupted |
 | Permanent connector error | Shown to the model as a tool result; repeated failures escalate to a human |
-| Approved action fails permanently | Run fails, executed actions are compensated (bookings cancelled) |
-| Worker crash | Temporal replays the workflow on another worker; side effects are idempotent; `scripts/chaos.sh` demonstrates it |
+| Approved action fails permanently | The agent gets the error as the action's result, and explains it, tries another way or gives up; the step's `on_failure` policy decides what a failed step means |
+| A run fails or is cancelled | Its bookings are cancelled; what else it did stays done. A cancelled run stops before its next step, agent call or retry of a failed step, and its summary says what it had already done |
+| Worker crash | Temporal replays the workflow on another worker; side effects are idempotent, and an agent step that was already saved isn't run again; `scripts/chaos.sh` demonstrates it |
 | Agent repeats itself | The 3rd identical call isn't executed and the agent is told to change course; the 5th ends the step as stuck, and the step's failure policy decides |
 | Agent overspends | 8-iteration cap and per-agent token and dollar budget pause the step; a person allows more (same thread continues) or stops it. `policies.limits` caps the run's spend and agent steps; handoff depth is limited to 3 |
 | A step fails or escalates | Its `on_failure` policy: automatic retries (fresh thread, told what was already done), then stop, skip, jump to a fallback step, or ask a person to retry (with a note), skip or stop |
-| A parallel branch stops the run | The other branches are cancelled and their pending requests marked cancelled |
+| A parallel branch stops the run | The other branches are cancelled. Ending a run, however it ends, withdraws every request it still had open, and a step that is still going can't open another |
+| A reply to a customer can't be delivered | A person is asked to contact them another way. An address refused for good is tried once |
 | Nobody answers a request | Escalates operator → admin → owner with doubling timeouts. The last people asked get at least a day, then it takes the safe default: reject the action, or stop. A question or a waiting customer stays open until a person deals with it |
 | The mail server is down | Requests are made and escalated as usual; the emails about them are tried again every few minutes while they wait. An address that is refused for good is tried once |
 

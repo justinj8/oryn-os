@@ -53,6 +53,12 @@ _DAY_LIST = re.compile(rf"(?:on\s+)?(?P<days>{_DAY}(?:{_AND}(?:every\s+|on\s+)?{
 _CLOCK = r"(?:noon|midnight|\d{1,2}(?::\d{2})?\s*[ap]m|\d{1,2}(?::\d{2})?)\b"
 _TIMES = re.compile(rf"(?:at|@)\s+(?P<times>{_CLOCK}(?:{_AND}(?:at\s+)?{_CLOCK})*)", re.I)
 _PART = {"morning": None, "afternoon": "15:00", "evening": "18:00", "night": "21:00"}
+_HOURS = {  # what a bare hour means in each part of the day: 'evening at 7' is 19:00
+    "morning": {h: h for h in range(1, 12)},
+    "afternoon": {12: 12} | {h: h + 12 for h in range(1, 8)},
+    "evening": {h: h + 12 for h in range(4, 12)},
+    "night": {12: 0} | {h: h for h in range(1, 6)} | {h: h + 12 for h in range(6, 12)},
+}
 _ORDINALS = {
     "first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "tenth": 10, "fifteenth": 15,
     "twentieth": 20, "last": -1,
@@ -82,8 +88,8 @@ class Timetable:
         return EVENT_FOR[self.cadence.kind]
 
 
-def _clock(word: str) -> str | None:
-    """'4pm' → '16:00'. None when it isn't a time, or could be morning or evening ('4')."""
+def _clock(word: str, part: str | None = None) -> str | None:
+    """'4pm' → '16:00'. None when it isn't a time, or could be morning or evening ('4', '4:30')."""
     w = word.lower().replace(" ", "")
     if w in ("noon", "midnight"):
         return "12:00" if w == "noon" else "00:00"
@@ -94,14 +100,17 @@ def _clock(word: str) -> str | None:
         if not 1 <= h <= 12:
             return None
         h = h % 12 + (12 if half == "pm" else 0)
-    elif not minute and h <= 12:
-        return None
+    elif 1 <= h <= 12 and not hour.startswith("0"):
+        if part in _HOURS:
+            h = _HOURS[part].get(h, 24)
+        elif not minute or h < 7:  # '9:30' is a time of day; '4:30' is nearly always in the afternoon
+            return None
     return f"{h:02d}:{mm:02d}" if h < 24 and mm < 60 else None
 
 
 def timetable(text: str) -> Timetable | None:
     """'Every Tuesday and Thursday at 4pm, have …' → the cadence, and the words after it."""
-    s, times, problems = text, None, []
+    s, said_times, part, problems = text, None, None, []
 
     def take(pattern: re.Pattern[str]) -> re.Match[str] | None:
         nonlocal s
@@ -111,22 +120,19 @@ def timetable(text: str) -> Timetable | None:
         return m
 
     def read_times() -> None:
-        nonlocal times
-        m = take(_TIMES)
-        if not m:
-            return
-        found = [_clock(w) for w in re.findall(_CLOCK, m["times"], re.I)]
-        if None in found:
-            said = m[0].strip()
-            problems.append((said, f"I couldn't read '{said}' as a time. Say it like 'at 4pm' or 'at 16:00'."))
-        else:
-            times = [t for t in found if t]
+        nonlocal said_times
+        said_times = take(_TIMES)
+
+    def read_part() -> None:
+        nonlocal part
+        if m := take(re.compile(r"(?:(?:in the|at)\s+)?(morning|afternoon|evening|night)s?\b", re.I)):
+            part = m[1].lower()
 
     read_times()
     kind: str | None = None
     days: list[int] = []
     nth: list[int] = []
-    every, unit, part = None, "hours", None
+    every, unit = None, "hours"
 
     def read_days() -> bool:
         nonlocal days
@@ -175,18 +181,23 @@ def timetable(text: str) -> Timetable | None:
         read_days()
     if kind == "monthly" and not nth:
         read_nth(of_month=False)
-    if m := take(re.compile(r"(?:in the\s+)?(morning|afternoon|evening|night)s?\b", re.I)):
-        part = m[1].lower()
-    if times is None:
+    read_part()
+    if said_times is None:
         read_times()
+        read_part()
     if every == 0:
         return None
-    at = times or [_PART.get(part or "") or ("08:00" if kind == "daily" else "09:00")]
+    at = [_PART.get(part or "") or ("08:00" if kind == "daily" else "09:00")]
+    if said_times:
+        said, found = said_times[0].strip(), [_clock(w, part) for w in re.findall(_CLOCK, said_times["times"], re.I)]
+        if kind == "interval":
+            problems.append((said, "A repeat like this counts from when you save it, not from a set time."))
+        elif None in found:
+            why = f"I can't tell what time '{said}' means, so it runs at {at[0]}. Say it like 'at 4pm' or 'at 16:00'."
+            problems.append((said, why))
+        else:
+            at = [t for t in found if t]
     if kind == "interval":
-        if times:
-            problems.append(
-                (f"at {' and '.join(times)}", "A repeat like this counts from when you save it, not from a set time.")
-            )
         cadence = Cadence(kind="interval", every=every, unit=unit)
     elif kind == "weekly":
         cadence = Cadence(kind="weekly", weekdays=days or [0], times=at)
@@ -286,12 +297,12 @@ def condition(text: str, event: str | None = None) -> tuple[str, str] | None:
 
 
 # ------------------------------------------------------------------ messages
-_CUSTOMER = (
-    r"(?:them|him|her|(?:the|this|our)\s+(?:customer|client|lead|contact|caller|patient|homeowner|person|prospect))"
-)
+_PERSON = r"(?:customer|client|lead|contact|caller|patient|homeowner|person|prospect)"
+_CUSTOMER = rf"(?:them|him|her|(?:the|this|our)\s+(?:new\s+)?{_PERSON})"
 _TEAM = r"(?:the|a|an|our|all(?:\s+the)?|every)\s+(?P<role>owner|admin|manager|operator)s?"
 _ADDRESS = r"(?P<address>[^\s@,]+@[^\s@,]+\.[a-z]{2,}|\+\d[\d\s().-]{6,}\d)"
 _WHO = rf"(?:(?P<customer>{_CUSTOMER})|{_TEAM}|(?P<me>me|myself)|{_ADDRESS})(?![\w'])"
+NAMED = rf"\b(?:{_CUSTOMER}|{_TEAM}|{_ADDRESS})(?![\w'])"  # someone a message can go to, by role or address
 _NOTIFY = re.compile(r"^(?P<verb>send|e-?mail|text|sms|notify|tell|alert|let)\s+(?P<rest>.+)$", re.I)
 _WHO_FIRST = re.compile(rf"^{_WHO}\s*(?P<what>.*)$", re.I)
 _WHO_LAST = re.compile(rf"^(?P<head>.*?)\s*\bto\s+{_WHO}(?P<tail>.*)$", re.I)
@@ -301,13 +312,22 @@ _GROUP = re.compile(
 )
 _WHEN = re.compile(
     r"\b(?:before|after|later|until|once|when|if|unless|tomorrow|tonight|today|next|at \d|within|minutes?|hours?|days?|"
-    r"weeks?|months?|morning|evening|every)\b",
+    r"weeks?|months?|morning|evening|every|only|except|during|while|weekdays?|weekends?|"
+    r"(?:mon|tues|wednes|thurs|fri|satur|sun)days?)\b",
     re.I,
 )
 QUOTE = re.compile(r"«(\d+)»")
 _BY = re.compile(r"\s*\b(?:(?:by|via|in|as|with)\s+)?(?:an?\s+)?(?:e-?mail|text message|text|sms)\b", re.I)
 _TEAM_WORDS = re.compile(
     r"\b(?:summary|update|heads[- ]?up|recap|notification|notice|alert|details|know|note|about (?:it|this)|copy)\b",
+    re.I,
+)
+_HOW = (  # "how it went"
+    r"how (?:it|things|everything|that|they|(?:the|their) \w+)(?:'s|'re)?"
+    r"(?: (?:is|are|was|were|went|has been|have been))?(?: (?:going|doing|feeling))?"
+)
+CHECK_IN = re.compile(  # "check in with them", "ask them how it went"
+    rf"^(?:(?:check in|follow up|touch base)\s+with\s+(?P<who>.+)|ask\s+(?P<them>{_CUSTOMER})\s+{_HOW}(?P<more>.*))$",
     re.I,
 )
 _READY_MADE = (
@@ -318,11 +338,12 @@ _READY_MADE = (
         r"(?:invoice|payment|balance|bill))"),
     ("nurture", r"nurture|nurturing|welcome|(?:helpful )?resources"),
     ("thank_you", r"thank[- ]?you|thanks"),
-    ("follow_up", r"follow[- ]?ups?|check[- ]?in"),
+    ("follow_up", rf"follow[- ]?ups?|check[- ]?in|ask(?:ing)? {_HOW}"),
 )  # fmt: skip
 _FILLER = re.compile(
     r"\b(?:a|an|the|our|your|their|my|this|quick|short|friendly|polite|nice|warm|gentle|kind|personal|another|second|"
-    r"final|one more|more|last|message|note|as well|too|again|about|for|with|of|to)\b|[^\w]+",
+    r"final|one more|more|last|message|note|as well|too|again|about|for|with|of|to|please|now|immediately|"
+    r"right away|straight away)\b|[^\w]+",
     re.I,
 )
 READY_MADE = {
@@ -344,10 +365,32 @@ class Message:
     extra: str | None = None  # words the ready-made message won't say
 
 
+def _written(step: dict[str, Any], words: str, around: tuple[str, str], *, known: bool) -> Message:
+    """A message in the person's own words. What stands around them, and would change it, is said."""
+    before, after = (" ".join(_BY.sub(" ", w).split()).strip(" ,.:") for w in around)
+    before = re.sub(r"\s*\b(?:saying|that|which|says)$", "", before, flags=re.I)
+    for part in (before, after):
+        if re.match(r"(?:and|or)\b", part, re.I):
+            return Message(step, "One message goes to one group. Give each its own: 'email the owner a summary'.")
+        if _WHEN.search(part):
+            return Message(step, f"I can't time a message by '{part}'. Put a wait before it: 'wait 2 days, then …'.")
+    if not known and _FILLER.sub("", before):
+        return Message(
+            step,
+            f"I can't tell who '{before}' is. Send it to the customer ('text them …'), to everyone with a role "
+            "('email the owner …') or to an address.",
+        )
+    before = re.sub(r"^(?:an?|another|the|our|your)\s.+|\bback\b", "", before, flags=re.I)  # "a booking confirmation"
+    extra = " ".join(w for w in (before, after) if _FILLER.sub("", w))
+    return Message(step | {"message": words}, extra=extra or None)
+
+
 def message(text: str, quotes: list[str], me: str | None, event: str | None, booked: bool) -> Message | None:
     """'text them a follow up', 'email the owner a summary', 'text them saying «0»'. None: not a message at all.
 
     ``me`` is the address of the person writing; ``booked`` says an agent has booked something earlier."""
+    if m := CHECK_IN.match(text):
+        text = f"send a follow up to {m['who'] or m['them'] + m['more']}"
     m = _NOTIFY.match(text)
     if not m:
         return None
@@ -368,6 +411,7 @@ def message(text: str, quotes: list[str], me: str | None, event: str | None, boo
             {}, "I can send to the customer, to everyone with a role ('email the owner …'), or to an address."
         )
     quote = QUOTE.search(what)
+    around = (what[: quote.start()], what[quote.end() :]) if quote else ("", "")
     said = QUOTE.sub("", what)
     if verb in ("text", "sms") or (verb == "send" and re.search(r"\b(?:text|sms)\b", said, re.I)):
         channel = "sms"
@@ -389,7 +433,7 @@ def message(text: str, quotes: list[str], me: str | None, event: str | None, boo
     if verb in ("notify", "tell", "alert", "let") and not team:
         return Message(step, "Say whether to email or text them: 'text them saying …'.")
     if quote:
-        return Message(step | {"message": quotes[int(quote[1])]})
+        return _written(step, quotes[int(quote[1])], around, known=who is not None)
     if verb in ("notify", "tell", "alert", "let") and (m := re.match(r"(?:that|when)\s+(.+)$", what, re.I)):
         return Message(step | {"message": m[1][:1].upper() + m[1][1:] + "."})
     if team:

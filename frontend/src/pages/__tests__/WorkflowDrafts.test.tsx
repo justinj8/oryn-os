@@ -188,6 +188,50 @@ test("rebuilding from the text asks before replacing steps changed by hand", asy
   expect(await screen.findByDisplayValue("New lead workflow")).toBeInTheDocument();
 });
 
+const BUILT = "When a new lead arrives, have sales qualify it.";
+const retype = (text: string) => fireEvent.change(screen.getByLabelText("Workflow description"), { target: { value: text } });
+
+test("words typed after the draft was built are not saved as if it followed them", async () => {
+  const sent = serve();
+  const first = open("/workflows/new");
+  await build(BUILT);
+  await screen.findByRole("region", { name: "What it will do" });
+  expect(screen.queryByText(/description has changed/)).not.toBeInTheDocument();
+  retype(`${BUILT} Ask the owner first.`);
+  expect(screen.getByText(/The description has changed since this draft was built/)).toBeInTheDocument();
+  first.unmount();
+
+  open("/workflows/new"); // and still known after a reload
+  expect(await screen.findByText(/The description has changed since this draft was built/)).toBeInTheDocument();
+  await click("Save without these");
+  await waitFor(() => expect(sent.find((s) => s.method === "POST" && s.path === "/api/workflows")?.body?.source_text).toBe(BUILT));
+});
+
+test("the notice goes when the words are put back or built again", async () => {
+  serve();
+  open("/workflows/new");
+  await build(BUILT);
+  await screen.findByRole("region", { name: "What it will do" });
+  retype("Something else");
+  expect(screen.getByText(/description has changed/)).toBeInTheDocument();
+  retype(BUILT);
+  expect(screen.queryByText(/description has changed/)).not.toBeInTheDocument();
+  retype("Something else");
+  await click("Build workflow");
+  await waitFor(() => expect(screen.queryByText(/description has changed/)).not.toBeInTheDocument());
+});
+
+test("changing steps by hand keeps the description the workflow has, and says typed words aren't used", async () => {
+  const sent = serve();
+  open("/workflows/w1");
+  fireEvent.change(await screen.findByDisplayValue("New lead workflow"), { target: { value: "Lead intake" } });
+  retype("Also text the owner.");
+  expect(screen.getByText(/The description you typed hasn't been built/)).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save as new version" })).toBeEnabled());
+  await click("Save as new version");
+  expect(sent.find((s) => s.path === "/api/workflows/w1/versions")!.body!.source_text).toBe(WORKFLOW.source_text);
+});
+
 test("the name is saved with the workflow", async () => {
   const sent = serve();
   open("/workflows/w1");
@@ -335,4 +379,28 @@ test("a check that can't be made says so and can be tried again", async () => {
   up = true;
   await click("Try again");
   await waitFor(() => expect(screen.getByRole("button", { name: "Save as new version" })).toBeEnabled());
+});
+
+test("a description that was typed but never built is still there after steps changed by hand are saved", async () => {
+  const sent = serve();
+  open("/workflows/w1");
+  await rename("Leads");
+  retype("Also text the owner.");
+  expect(screen.getByText(/saving doesn't use it\. It stays in the box\./)).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save as new version" })).toBeEnabled());
+  await click("Save as new version");
+  await screen.findByText("Saved version 2");
+  expect(sent.find((s) => s.path.endsWith("/versions"))!.body!.source_text).toBe(WORKFLOW.source_text);
+  expect(screen.getByLabelText("Workflow description")).toHaveValue("Also text the owner.");
+});
+
+test("new words typed over a built draft are still there after the draft is saved", async () => {
+  serve({ "POST /api/workflows/draft": { ...DRAFT, left_out: [], warnings: [] } });
+  open("/workflows/new");
+  await build(BUILT);
+  await screen.findByRole("region", { name: "What it will do" });
+  retype("Something else");
+  await click("Save workflow");
+  expect(await screen.findByText(/^Version 1,/)).toBeInTheDocument();
+  expect(screen.getByLabelText("Workflow description")).toHaveValue("Something else");
 });

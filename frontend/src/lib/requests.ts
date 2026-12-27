@@ -75,7 +75,6 @@ export function tooLate(detail: string): string | null {
   const status = /^already (\w+)$/.exec(detail)?.[1];
   if (!status) return null;
   if (status === "expired") return "Time ran out before this was decided.";
-  if (status === "cancelled") return "The run no longer needs this, so it's closed.";
   return "This one has already been decided.";
 }
 

@@ -2,9 +2,13 @@
 
 import asyncio
 import json
+import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from sqlalchemy import delete, func, select
+from temporalio import activity
+from temporalio.exceptions import ApplicationError
 
 from oryn.core.db import owner_session
 from oryn.llm.replay.provider import ReplayProvider
@@ -23,7 +27,7 @@ from oryn.models import (
 )
 from oryn.orchestration.activities import OrynActivities
 from oryn.orchestration.conversation_workflow import HOLD_QUESTION, UserMessage
-from oryn.orchestration.models import ApprovalDecisionSignal
+from oryn.orchestration.models import ApprovalDecisionSignal, NotifyInput, RequestApprovalInput
 from oryn.orchestration.run_workflow import FAILURE_OPTIONS, OrynRunWorkflow
 from oryn.services.conversations import send_message
 from tests.orchestration.wf_helpers import GOLDEN, start, wait_state, worker
@@ -98,6 +102,16 @@ async def decide(h, a: Approval, approved: bool = True, response: dict | None = 
         OrynRunWorkflow.decide_approval,
         ApprovalDecisionSignal(approval_id=a.id, approved=approved, response=response, comment=comment),
     )
+
+
+async def taken_up(h, a: Approval) -> None:
+    async def poll() -> None:
+        while True:
+            if str(a.id) not in await h.query(OrynRunWorkflow.pending_approval_ids):
+                return
+            await asyncio.sleep(0.05)
+
+    await asyncio.wait_for(poll(), 15)
 
 
 async def thread_keys() -> list[str]:
@@ -189,6 +203,60 @@ async def test_retry_is_told_what_the_failed_attempt_already_did(temporal_env, t
         assert (await h.result()).status == RunStatus.completed
     note = await first_message("work#2")
     assert "Already done by an earlier attempt" in note and "crm.upsert_contact" in note
+
+
+async def test_every_attempt_is_told_what_all_the_earlier_ones_did(temporal_env, tenant, acts) -> None:
+    """The third attempt only heard about the second, so it did again what the first had done."""
+
+    def sales(ctx, m):
+        attempt = int(ctx.step_key.partition("#")[2] or 1)
+        if attempt == 4:
+            return FINISH
+        if attempt < 3 and turns(m) == 0:
+            return ("crm.upsert_contact", {"name": "Dana", "email": f"dana{attempt}@example.com"})
+        return ("control.escalate_to_human", {"reason": f"reason {attempt}"})
+
+    acts = with_llm(acts, Roles({"sales": sales}))
+    async with worker(temporal_env.client, acts):
+        h, _ = await start(temporal_env.client, tenant, flow(agent("work", on_failure={"retries": 1, "then": "ask"})))
+        for n in (2, 3):  # the first retry is automatic; a person asks for the others
+            a = await pending_request(h)
+            await decide(h, a, response={"choice": "retry"}, comment=f"note after {n}")
+            await taken_up(h, a)
+        assert (await h.result()).status == RunStatus.completed
+    third, fourth = await first_message("work#3"), await first_message("work#4")
+    for told in (third, fourth):
+        assert all(x in told for x in ("reason 1", "reason 2", "note after 2"))
+        assert told.count("Already done by an earlier attempt") == 2
+        assert "dana1@example.com" in told and "dana2@example.com" in told
+    assert "reason 3" in fourth and "note after 3" in fourth
+
+
+async def test_a_cancelled_run_does_not_try_a_failed_step_again(temporal_env, tenant, acts) -> None:
+    """Someone cancelled while a message was failing to go out, and the customer got it anyway on the next try."""
+
+    @dataclass
+    class FailsWhileCancelled(OrynActivities):
+        @activity.defn(name="send_notification")
+        async def send_notification(self, inp: NotifyInput) -> None:
+            if not cancelled.is_set():
+                sending.set()
+                await cancelled.wait()
+                raise ApplicationError("the mail server is down", non_retryable=True)
+            await OrynActivities.send_notification(self, inp)
+
+    sending, cancelled = asyncio.Event(), asyncio.Event()
+    acts = FailsWhileCancelled(Roles({}), acts.memory, acts.bus, acts.registry, acts.settings)
+    tell = {"id": "tell", "type": "notify", "channel": "email", "template": "nurture", "on_failure": {"retries": 1}}
+    async with worker(temporal_env.client, acts):
+        h, _ = await start(temporal_env.client, tenant, flow(tell))
+        await sending.wait()
+        await h.signal(OrynRunWorkflow.cancel)
+        cancelled.set()
+        res = await h.result()
+    assert res.status == RunStatus.cancelled
+    async with owner_session() as s:
+        assert (await s.execute(select(SbMessage))).first() is None
 
 
 async def test_goto_jumps_to_a_fallback_step(temporal_env, tenant, acts) -> None:
@@ -336,6 +404,36 @@ async def test_a_stopped_branch_cancels_its_siblings_requests(temporal_env, tena
     async with owner_session() as s:
         a = (await s.execute(select(Approval))).scalar_one()
     assert a.kind == "question" and a.status == "cancelled"
+
+
+async def test_a_request_still_being_made_when_a_sibling_stops_the_run_is_withdrawn(temporal_env, tenant, acts) -> None:
+    @dataclass
+    class TellsPeopleSlowly(OrynActivities):
+        @activity.defn(name="request_approval")
+        async def request_approval(self, inp: RequestApprovalInput) -> uuid.UUID:
+            made = await OrynActivities.request_approval(self, inp)
+            asked.set()  # it's on the list, but the emails about it are still going out
+            await ended.wait()
+            return made
+
+    async def fails_meanwhile(ctx, m):
+        await asked.wait()
+        return ("control.escalate_to_human", {"reason": "account locked"})
+
+    asked, ended = asyncio.Event(), asyncio.Event()
+    roles = Roles(
+        {"sales": lambda c, m: ("control.ask_human", {"question": "Which plan?"}), "support": fails_meanwhile}
+    )
+    acts = TellsPeopleSlowly(roles, acts.memory, acts.bus, acts.registry, acts.settings)
+    both = {"id": "p", "type": "parallel", "branches": [agent("a", "sales"), agent("b", "support")]}
+    async with worker(temporal_env.client, acts):
+        h, _ = await start(temporal_env.client, tenant, flow(both))
+        res = await asyncio.wait_for(h.result(), 30)
+        ended.set()
+    assert res.status == RunStatus.escalated and "account locked" in res.summary
+    async with owner_session() as s:
+        a = (await s.execute(select(Approval))).scalar_one()
+    assert (a.status, a.comment) == ("cancelled", "the run ended")
 
 
 # ---------------------------------------------------------------- conversations
