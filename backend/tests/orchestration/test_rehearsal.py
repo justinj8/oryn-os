@@ -346,7 +346,7 @@ async def test_real_providers_are_never_called(temporal_env, tenant, acts, run_r
     assert run.status == RunStatus.completed
 
     for step in (THANKS, text_):  # the same steps in a real run do go out this way
-        with pytest.raises(ConnectionError):
+        with pytest.raises(ApplicationError, match="tried to send for real"):
             await acts.send_notification(
                 NotifyInput(tenant_id=tenant.id, run_id=run_row, step=NotifyStep.model_validate(step), trigger=LEAD)
             )

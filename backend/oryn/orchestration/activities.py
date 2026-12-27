@@ -207,9 +207,10 @@ class OrynActivities:
                 )
                 out = await run_agent(inp, deps)
                 # Saved together with what the step did, so it can't be done twice: not by the next attempt, nor by
-                # a slow one that turns out to be still going.
-                answer = out.model_dump(mode="json")
-                s.add(SbActionLog(tenant_id=inp.tenant_id, tool="agent_step", idempotency_key=key, result=answer))
+                # a slow one that turns out to be still going. Practice does nothing, and leaves only its own trace.
+                if not inp.practice:
+                    answer = out.model_dump(mode="json")
+                    s.add(SbActionLog(tenant_id=inp.tenant_id, tool="agent_step", idempotency_key=key, result=answer))
         except ApplicationError:
             raise
         except Exception as e:
