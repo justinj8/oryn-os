@@ -463,3 +463,24 @@ async def test_new_tasks_default_to_the_workspace_time_zone(api, tenant) -> None
 async def test_a_workspace_with_no_time_zone_set_uses_the_calendars(api) -> None:
     h = await _h(await make_tenant("plain"), Role.viewer)
     assert (await api.get("/api/schedules/defaults", headers=h)).json() == {"timezone": DEFAULT_TIMEZONE}
+
+
+async def test_the_calendar_says_when_an_agent_a_task_needs_is_paused(api, tenant, temporal_env) -> None:
+    h = await _h(tenant)
+    task = (await api.post("/api/schedules", headers=h, json=TASK)).json()
+    timetable = _every(0)
+    timetable["definition"]["steps"][0] = {"id": "chase", "type": "agent", "role": "reporting", "goal": "Chase"}
+    wid = (await api.post("/api/workflows", headers=h, json=timetable)).json()["id"]
+    other = (await api.post("/api/schedules", headers=h, json={**TASK, "name": "Leads", "agent_role": "sales"})).json()
+    reporting = next(a for a in (await api.get("/api/agents", headers=h)).json() if a["key"] == "reporting")
+    now = datetime.now(UTC)
+    month = {"start": now.isoformat(), "end": (now + timedelta(days=30)).isoformat(), "layers": "scheduled"}
+
+    async def paused() -> set[str]:
+        items = (await api.get("/api/calendar", headers=h, params=month)).json()["items"]
+        return {i["schedule_id"] for i in items if i["subtitle"].endswith(f" · {reporting['name']} is paused")}
+
+    assert await paused() == set()
+    assert (await api.post(f"/api/agents/{reporting['id']}/pause", headers=h, json={"reason": ""})).status_code == 200
+    theirs = next(x["id"] for x in (await api.get("/api/schedules", headers=h)).json() if x["workflow_id"] == wid)
+    assert await paused() == {task["id"], theirs} and other["id"] not in await paused()

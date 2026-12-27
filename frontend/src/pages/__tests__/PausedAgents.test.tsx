@@ -6,6 +6,7 @@ import Agents from "@/pages/Agents";
 import Overview from "@/pages/Overview";
 import Runs from "@/pages/Runs";
 import Schedules from "@/pages/Schedules";
+import WorkflowBuilder from "@/pages/WorkflowBuilder";
 import { renderWithApp } from "@/test/render";
 
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
@@ -26,6 +27,11 @@ const sweep = {
   run_count: 1, last_fired_at: ago(30), last_run_id: null, last_outcome: "agent_paused", next_runs: ["2027-01-04T08:30:00Z"], created_at: ago(900),
 };
 
+const lead = {
+  id: "w1", name: "New lead", trigger_event: "lead.created", enabled: true, archived_at: null, current_version: 1, runs_total: 0, updated_at: ago(60), source_text: "", versions: [], warnings: [], steps: [],
+  definition: { name: "New lead", trigger: { event: "lead.created", conditions: [] }, steps: [{ id: "a", type: "agent", role: "sales", goal: "Qualify" }, { id: "both", type: "parallel", branches: [{ id: "b", type: "agent", role: "support", goal: "Say hello" }] }] },
+};
+
 let agents: ReturnType<typeof agent>[];
 let posts: [string, unknown][];
 function show(role: string, path: string) {
@@ -37,6 +43,7 @@ function show(role: string, path: string) {
   vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
     const { pathname } = new URL(String(input), "http://t");
     const json = (body: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(body), { status }));
+    if (pathname === "/api/workflows/check") return json({ errors: [], findings: [], explanation: [] });
     if (pathname === "/api/schedules/preview") return json({ description: "", next_runs: [], errors: [] });
     if (init?.method === "POST") {
       const body = JSON.parse(String(init.body));
@@ -47,6 +54,7 @@ function show(role: string, path: string) {
       return json(id ? agents.find((a) => a.id === id) : agents);
     }
     if (pathname === "/api/agents") return json(agents);
+    if (pathname === "/api/workflows/w1") return json(lead);
     if (pathname === "/api/runs") return json({ items: [run], next_cursor: null });
     if (pathname === "/api/runs/r1") return json(run);
     if (pathname === "/api/runs/r1/spans") return json([waitSpan]);
@@ -61,6 +69,7 @@ function show(role: string, path: string) {
       <Route path="/agents/:agentId?" element={<Agents />} />
       <Route path="/runs/:runId?" element={<Runs />} />
       <Route path="/schedules/:scheduleId?" element={<Schedules />} />
+      <Route path="/workflows/:workflowId" element={<WorkflowBuilder />} />
     </Routes>,
     path,
   );
@@ -126,4 +135,16 @@ test("a scheduled task for a paused agent says that its runs will wait", async (
   show("viewer", "/schedules/s1");
   expect(await screen.findByText(/Sales is paused\. A run that starts now waits until someone resumes it/)).toBeInTheDocument();
   expect(screen.getByText(/an earlier run is still waiting for a paused agent/)).toBeInTheDocument();
+});
+
+test("a workflow says when an agent it uses is paused, in any of its steps", async () => {
+  const { unmount } = show("viewer", "/workflows/w1");
+  expect(await screen.findByRole("heading", { name: "New lead" })).toBeInTheDocument();
+  expect(screen.queryByText(/paused/)).not.toBeInTheDocument();
+  unmount();
+  agents = [agent("sales"), agent("support", stopped), agent("reporting", stopped)];
+  show("viewer", "/workflows/w1");
+  expect(await screen.findByText(/^Support is paused\. A run that reaches one of its steps waits there until someone resumes it\./)).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Open Support" })).toHaveAttribute("href", "/agents/support");
+  expect(screen.queryByText(/Reporting/)).not.toBeInTheDocument();
 });

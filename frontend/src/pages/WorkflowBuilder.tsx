@@ -4,10 +4,12 @@ import { useDeferredValue, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
+import { PausedHere } from "@/components/agents/pause";
 import { Button, cx, ErrorNote, Json, PageHeader, Section, Tag } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 import { Findings, HealthCheck, PathPreview, VersionHistory } from "@/components/workflow/BuilderTools";
 import { hasWork, useDraft, wordsOf, type Draft } from "@/components/workflow/draft";
+import { agentsIn } from "@/components/workflow/edit";
 import { Field } from "@/components/workflow/Field";
 import { LeftOut, ReadBack } from "@/components/workflow/ReadBack";
 import { Rehearsal } from "@/components/workflow/Rehearsal";
@@ -169,6 +171,7 @@ function Builder({ workflowId, draftKey }: { workflowId?: string; draftKey: (id:
           )}
         </Notice>
       )}
+      {shown && !archived && <PausedHere roles={agentsIn(shown)} />}
       {rehearsing && canEdit && shown && (
         <Rehearsal definition={shown} workflowId={workflowId} unsaved={!!edited || drafted} onClose={() => setRehearsing(false)} />
       )}

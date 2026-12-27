@@ -1,8 +1,10 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { CirclePlay, Pause } from "lucide-react";
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
+import { useAgents } from "@/components/agents/form";
 import { Button, Dialog } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 import { ago } from "@/lib/format";
@@ -114,6 +116,23 @@ export function PausedNote({ agent }: { agent: Agent }) {
         </Button>
       )}
     </section>
+  );
+}
+
+/** Beside something that calls these agents: which of them are paused, and what that means for its runs. */
+export function PausedHere({ roles }: { roles: string[] }) {
+  const paused = (useAgents().data ?? []).filter((a) => a.enabled && a.paused_at && roles.includes(a.key));
+  if (!paused.length) return null;
+  const [one, their] = paused.length === 1 ? ["is", "its"] : ["are", "their"];
+  return (
+    <p className="mb-4 rounded-xl bg-hold/10 px-3.5 py-2.5 text-sm">
+      {names(paused)} {one} paused. A run that reaches one of {their} steps waits there until someone resumes {paused.length === 1 ? "it" : "them"}.{" "}
+      {paused.map((a) => (
+        <Link key={a.id} className="mr-3 text-accent" to={`/agents/${a.id}`}>
+          Open {a.name}
+        </Link>
+      ))}
+    </p>
   );
 }
 
