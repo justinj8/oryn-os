@@ -169,7 +169,14 @@ class OrynActivities:
         if activity.in_activity():
             activity.heartbeat()
         sink = self._sink(inp.tenant_id, inp.run_id, inp.time_offset_seconds)
+        key = _attempt_key("agent_step")
         if sink.attempt > 1:
+            async with tenant_session(inp.tenant_id) as s:
+                saved = select(SbActionLog.result).where(SbActionLog.idempotency_key == key)
+                done = (await s.execute(saved)).scalar_one_or_none()
+            if done is not None:  # an earlier attempt finished, and only its answer got lost on the way back
+                await self._add_up_so_far(inp.tenant_id, inp.run_id)
+                return AgentStepOutput.model_validate(done)
             # A crashed earlier attempt left its spans 'running'; close them before redoing the step.
             await close_interrupted(inp.tenant_id, inp.run_id, inp.step_key, sink.attempt, sink.clock.now())
             await sink.event(
@@ -199,6 +206,10 @@ class OrynActivities:
                     heartbeat=activity.heartbeat if activity.in_activity() else (lambda: None),
                 )
                 out = await run_agent(inp, deps)
+                # Saved together with what the step did, so it can't be done twice: not by the next attempt, nor by
+                # a slow one that turns out to be still going.
+                answer = out.model_dump(mode="json")
+                s.add(SbActionLog(tenant_id=inp.tenant_id, tool="agent_step", idempotency_key=key, result=answer))
         except ApplicationError:
             raise
         except Exception as e:
