@@ -582,7 +582,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** New Session */
+        /**
+         * New Session
+         * @description A visitor is nobody in particular: a name or an address they typed proves nothing, so none is taken.
+         */
         post: operations["new_session_api_chat__tenant_slug__sessions_post"];
         delete?: never;
         options?: never;
@@ -3981,13 +3984,6 @@ export interface components {
             /** Href */
             href: string;
         };
-        /** SessionIn */
-        SessionIn: {
-            /** Name */
-            name?: string | null;
-            /** Email */
-            email?: string | null;
-        };
         /** SessionMessagesOut */
         SessionMessagesOut: {
             /** Session Id */
@@ -4191,6 +4187,11 @@ export interface components {
             /** Labels */
             labels: string[];
             last: components["schemas"]["ResultOut"] | null;
+            /**
+             * Agent Changed
+             * @default false
+             */
+            agent_changed: boolean;
         };
         /** TestPatch */
         TestPatch: {
@@ -5759,11 +5760,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SessionIn"];
-            };
-        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
