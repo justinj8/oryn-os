@@ -28,6 +28,8 @@ def next_move(st: ReplayState) -> ReplayMove:
     )
     intent = classify(text)
 
+    if intent is Intent.person:
+        return move("control.escalate_to_human", reason="The customer asked for a person.")
     if intent is Intent.refund:
         return _refund(st, text)
     if intent in (Intent.book_appointment, Intent.reschedule, Intent.select_slot):

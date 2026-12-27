@@ -1,6 +1,8 @@
 import json
 import random
+import re
 from dataclasses import dataclass, field
+from datetime import date, datetime
 from typing import Any
 
 from oryn.llm.types import ChatMessage, ReplayContext, ToolCall
@@ -70,6 +72,13 @@ class ReplayState:
     @property
     def bb(self) -> dict[str, Any]:
         return self.ctx.blackboard
+
+    @property
+    def today(self) -> date | None:
+        """The day it is where the business is, as the agent was told it."""
+        told = next((m.now for m in reversed(self.messages) if m.now), "")
+        found = re.search(r"\d+ [A-Z][a-z]+ \d{4}", told)
+        return datetime.strptime(found[0], "%d %B %Y").date() if found else None
 
     def last(self, tool: str, turn_only: bool = True) -> Call | None:
         for c in reversed(self.turn_calls if turn_only else self.calls):

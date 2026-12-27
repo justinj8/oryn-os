@@ -1,15 +1,15 @@
 import zlib
-from datetime import datetime
+from datetime import date
 
-from oryn.llm.replay.intents import Intent, classify, slot_choice
+from oryn.llm.replay.intents import Intent, classify, day_asked, slot_choice
 from oryn.llm.replay.state import Call, ReplayMove, ReplayState, move
 
 
-def _fmt(iso: str) -> str:
-    try:
-        return datetime.fromisoformat(iso.replace("Z", "+00:00")).strftime("%a %b %d, %H:%M UTC")
-    except ValueError:
-        return iso
+def _when(st: ReplayState, starts_at: str) -> str:
+    """The time as the calendar said it, which is local."""
+    found = [s for c in st.calls if c.name == "calendar.find_slots" for s in (c.result or {}).get("slots") or []]
+    said = next((s.get("when") for s in reversed(found) if s["starts_at"] == starts_at), None)
+    return said or starts_at
 
 
 def _prefer(st: ReplayState) -> str:
@@ -41,8 +41,9 @@ def _taken(booked: Call | None) -> bool:
     return booked is not None and "error" in (booked.result or {})
 
 
-def _look_for_slots(st: ReplayState) -> ReplayMove:
-    return move("calendar.find_slots", duration_min=30, within_days=5, prefer=_prefer(st))
+def _look_for_slots(st: ReplayState, day: date | None = None) -> ReplayMove:
+    on = {"day": day.isoformat()} if day else {}
+    return move("calendar.find_slots", duration_min=30, within_days=5, prefer=_prefer(st), **on)
 
 
 def _task(st: ReplayState) -> ReplayMove:
@@ -65,7 +66,7 @@ def _task(st: ReplayState) -> ReplayMove:
             title=f"Consultation: {name}",
             contact_id=contact_id,
         )
-    when = _fmt((booked.result or {}).get("starts_at", ""))
+    when = _when(st, booked.call.arguments["starts_at"])
     if email and not st.done("messaging.send_email"):
         return move(
             "messaging.send_email",
@@ -90,6 +91,8 @@ def _conversation(st: ReplayState) -> ReplayMove:
     slots = ((prior_slots.result or {}).get("slots") if prior_slots else None) or []
     choice = slot_choice(text) if slots else None
     intent = classify(text)
+    if intent is Intent.person:
+        return move("control.escalate_to_human", reason="The customer asked for a person.")
 
     if (
         choice is not None
@@ -108,7 +111,7 @@ def _conversation(st: ReplayState) -> ReplayMove:
             )
         if _taken(booked):
             return _offer(st, "Sorry, that time was just taken. ")
-        when = _fmt((booked.result or {}).get("starts_at", ""))
+        when = _when(st, booked.call.arguments["starts_at"])
         return move(
             "control.finish",
             summary=f"Booked appointment for {when}.",
@@ -121,12 +124,18 @@ def _conversation(st: ReplayState) -> ReplayMove:
 
 
 def _offer(st: ReplayState, opening: str = "") -> ReplayMove:
-    if not st.done("calendar.find_slots"):
-        return _look_for_slots(st)
+    searches = [c for c in st.turn_calls if c.name == "calendar.find_slots"]
+    day = day_asked(st.last_user(), st.today) if st.today else None
+    if not searches:
+        return _look_for_slots(st, day)
     found = st.result("calendar.find_slots").get("slots") or []
+    if day and not found and len(searches) == 1:
+        return _look_for_slots(st)
+    if day and len(searches) > 1:
+        opening = opening or f"There's nothing open on {day:%A}. "
     if not found:
         return move("control.escalate_to_human", reason="No availability found.")
-    options = "; ".join(f"({i + 1}) {_fmt(s['starts_at'])}" for i, s in enumerate(found[:3]))
+    options = "; ".join(f"({i + 1}) {_when(st, s['starts_at'])}" for i, s in enumerate(found[:3]))
     return move(
         "control.finish",
         summary="Offered appointment slots.",
