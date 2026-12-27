@@ -6,6 +6,7 @@ import { InvitePage } from "@/auth/InvitePage";
 import { LoginPage } from "@/auth/LoginPage";
 import { Skeleton } from "@/components/ui";
 import { Layout } from "./Layout";
+import { LinkedWorkspace } from "./LinkedWorkspace";
 
 const Landing = lazy(() => import("@/pages/Landing"));
 const Overview = lazy(() => import("@/pages/Overview"));
@@ -25,7 +26,13 @@ const Schedules = lazy(() => import("@/pages/Schedules"));
 function Root() {
   const { user } = useAuth();
   const loc = useLocation();
-  if (user) return <Layout />;
+  if (user) {
+    return (
+      <LinkedWorkspace>
+        <Layout />
+      </LinkedWorkspace>
+    );
+  }
   if (loc.pathname === "/") {
     return (
       <Suspense fallback={<div className="min-h-dvh bg-paper" />}>

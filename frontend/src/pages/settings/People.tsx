@@ -30,7 +30,7 @@ function NewLink({ invite, onDone }: { invite: S["InviteCreated"]; onDone: () =>
     <div className="mt-4 rounded-2xl border border-hold/40 bg-hold/10 p-4 text-sm">
       <p className="font-medium">Send this link to {invite.email}</p>
       <p className="mt-1 text-ink-2">
-        Oryn doesn't send email, so copy it and pass it on yourself. It works once, until {day(invite.expires_at)}. You won't see it again.
+        Oryn doesn't email invites, so copy it and pass it on yourself. It works once, until {day(invite.expires_at)}. You won't see it again.
       </p>
       <input readOnly aria-label="Invite link" value={link} onFocus={(e) => e.target.select()} className="field mt-3 w-full font-mono text-xs" />
       <div className="mt-3 flex gap-2">

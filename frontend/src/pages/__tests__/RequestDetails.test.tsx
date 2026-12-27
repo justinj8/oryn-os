@@ -4,6 +4,7 @@ import { Route, Routes, useLocation } from "react-router-dom";
 import { setAuth } from "@/api/client";
 import Approvals from "@/pages/Approvals";
 import { renderWithApp } from "@/test/render";
+import { dueWords, type Request } from "@/lib/requests";
 
 const refund = {
   id: "a1", run_id: "r1", run_title: "Ticket for Ann Lee", step_id: "s", kind: "action", action_tool: "billing.issue_refund",
@@ -75,12 +76,20 @@ test("says in words what happens if nobody decides", async () => {
   vi.useRealTimers();
 });
 
+test("a step that failed stops the run, and a question waits for an answer", async () => {
+  const now = new Date("2026-12-27T12:00:00");
+  const due = { ...refund, status: "pending", escalates_to: null, expires_at: new Date("2026-12-27T23:58:00").toISOString() } as Request;
+  expect(dueWords({ ...due, kind: "failure" }, now)).toBe("If nobody decides by 11:58 PM, the run stops.");
+  expect(dueWords({ ...due, kind: "question", expires_at: null }, now)).toBe("It waits until someone answers.");
+  expect(dueWords({ ...due, kind: "question", expires_at: null, status: "approved" }, now)).toBeNull();
+});
+
 test("a request you can't decide gives the reason instead of dead buttons, and isn't counted as yours", async () => {
   const mine = { ...refund, can_decide: false, blocked_reason: "you started this run, so someone else must approve it" };
   server(() => [200, [mine, other]]);
   renderWithApp(<App />, "/approvals/a1");
   const p = within(await pane());
-  expect(p.getByText("You started this run, so someone else must approve it.")).toBeInTheDocument();
+  expect(p.getByText(/^You started this run, so someone else must approve it\./)).toBeInTheDocument();
   expect(p.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
   expect(screen.getByRole("radio", { name: "Waiting 1" })).toBeInTheDocument();
   expect(screen.getByText("Waiting on someone else")).toBeInTheDocument();
