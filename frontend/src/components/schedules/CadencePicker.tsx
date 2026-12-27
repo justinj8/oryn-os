@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { api, type S } from "@/api/client";
 import { cx, Segmented } from "@/components/ui";
+import { sameClock } from "@/lib/format";
 
 type Kind = S["Cadence"]["kind"];
 /** A cadence as edited: only the fields its kind uses are set (the API fills in the rest). */
@@ -73,9 +74,12 @@ export function toLocalInput(iso?: string | null): string {
 }
 export const fromLocalInput = (v: string) => (v ? new Date(v).toISOString() : null);
 
+/** A time on the schedule's own clock, naming the zone when it isn't the reader's. */
 export function formatIn(iso: string, timeZone: string) {
+  const at = new Date(iso);
+  const timeZoneName = sameClock(timeZone, undefined, at) ? undefined : "short";
   try {
-    return new Intl.DateTimeFormat(undefined, { timeZone, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(iso));
+    return new Intl.DateTimeFormat(undefined, { timeZone, timeZoneName, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(at);
   } catch {
     return new Date(iso).toLocaleString();
   }

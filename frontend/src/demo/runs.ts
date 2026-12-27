@@ -1,15 +1,33 @@
 /** Runs and the requests waiting for a person: reading them, starting them, stopping them and deciding. */
 import type { S } from "@/api/client";
-import { decide } from "./approvals";
+import { decide, request } from "./approvals";
 import { closeChat } from "./channels";
+import { shown } from "./context";
 import { isLive, isOpen, waitingFor } from "./engine";
 import { startFlow, stopFlow, wants, type Definition } from "./flow";
 import type { Query, Route } from "./router";
 import { DemoError, audit, db, me, omit, uuid, type Json, type Run, type Workflow } from "./world";
 
 const words = (status: string) => status.replace(/_/g, " ");
-export const newest = () => db.runs.all().sort((a, b) => b.detail.started_at.localeCompare(a.detail.started_at));
-export const matches = (title: string, q: unknown) => !q || title.toLowerCase().includes(String(q).trim().toLowerCase());
+const cursor = ({ detail: d }: Run) => `${d.started_at}~${d.id}`;
+export const newest = () => db.runs.all().sort((a, b) => cursor(b).localeCompare(cursor(a)));
+export const matches = (title: unknown, q: unknown) => String(title ?? "").toLowerCase().includes(String(q ?? "").trim().toLowerCase());
+
+const digits = (v: unknown) => String(v ?? "").replace(/\D/g, "");
+/** Whether a run is titled like this, or was for a customer with this name, company, email or phone: whoever the event
+ * or the chat names, or the contact with that address (backend/oryn/services/run_search.py). */
+export function about(q: unknown): (r: Run) => boolean {
+  const typed = String(q ?? "").trim();
+  if (!typed) return () => true;
+  const phone = /^[\d\s()+.-]+$/.test(typed) && digits(typed).length >= 4 ? digits(typed) : null;
+  const says = (who: Json) => ["name", "company", "email", "phone"].some((k) => who[k] && matches(who[k], typed)) || (!!phone && digits(who.phone).includes(phone));
+  const people = db.contacts.all().filter((c) => says(c));
+  const emails = new Set(people.map((c) => c.email?.toLowerCase()));
+  const phones = new Set(people.map((c) => digits(c.phone)));
+  const theirs = (who: Json) => says(who) || (!!who.email && emails.has(String(who.email).toLowerCase())) || (!!who.phone && phones.has(digits(who.phone)));
+  const chats = new Map(db.chats.all().map((c) => [c.run_id, c.contact]));
+  return (r) => matches(r.detail.title, typed) || theirs(r.trigger ?? {}) || theirs(chats.get(r.id) ?? {});
+}
 export const requests = () => db.approvals.all().sort((a, b) => b.requested_at.localeCompare(a.requested_at));
 
 function find(id: string): Run {
@@ -21,15 +39,16 @@ function find(id: string): Run {
 const summary = ({ detail }: Run): S["RunOut"] => omit(detail, "blackboard", "approvals", "outcomes", "live_state");
 
 function list(q: Query): S["RunPage"] {
-  const wanted = newest().filter((r) => (!q.status || r.detail.status === q.status) && matches(r.detail.title, q.q) && (!q.before || r.detail.started_at < String(q.before)));
-  const limit = Number(q.limit ?? 50);
-  const items = wanted.slice(0, limit).map(summary);
-  return { items, next_cursor: wanted.length > limit ? items[items.length - 1].started_at : null };
+  const before = q.before ? String(q.before) : null;
+  if (before && Number.isNaN(Date.parse(before.split("~")[0]))) throw new DemoError(422, "that page can't be found; start again from the first page");
+  const wanted = newest().filter((r) => (!q.status || r.detail.status === q.status) && (!before || cursor(r) < before)).filter(about(q.q));
+  const page = wanted.slice(0, Math.min(Number(q.limit ?? 50), 200));
+  return { items: page.map(summary), next_cursor: wanted.length > page.length ? cursor(page[page.length - 1]) : null };
 }
 
 const STATUSES = ["running", "waiting_approval", "completed", "failed", "escalated", "cancelled"];
 function counts(q: Query) {
-  const all = db.runs.all().filter((r) => matches(r.detail.title, q.q));
+  const all = db.runs.all().filter(about(q.q));
   return { all: all.length, ...Object.fromEntries(STATUSES.map((s) => [s, all.filter((r) => r.detail.status === s).length])) };
 }
 
@@ -67,7 +86,7 @@ function rerun(id: string): S["IngestOut"] {
   if (!w.enabled || !wants(d, run.trigger)) throw new DemoError(409, "the workflow is turned off or no longer matches this event");
   const again = startFlow(d, titleFor(w, run.trigger), run.trigger, { run: { started_by: me().id }, workflow_id: w.id });
   audit("run.rerun", "run", id, null, { new_run_ids: [again.id] });
-  return { event_id: uuid(), created: true, run_ids: [again.id], listening: null };
+  return { event_id: uuid(), created: true, run_ids: [again.id], listening: 1 };
 }
 
 // ---- live traffic: when switched on, new work keeps arriving as it would from real customers --------
@@ -98,12 +117,13 @@ export function flow(done: () => void) {
 export const runRoutes = (done: () => void): Route[] => [
   ["GET", "/api/runs", null, (r) => list(r.query)],
   ["GET", "/api/runs/counts", null, (r) => counts(r.query)],
-  ["GET", "/api/runs/:id", null, (r) => ({ ...find(r.id).detail, approvals: requests().filter((a) => a.run_id === r.id).reverse() })],
+  ["GET", "/api/runs/:id", null, (r) => ({ ...find(r.id).detail, approvals: requests().filter((a) => a.run_id === r.id).reverse().map(shown) })],
   ["GET", "/api/runs/:id/spans", null, (r) => find(r.id).spans.slice().sort((a, b) => a.started_at.localeCompare(b.started_at))],
   ["POST", "/api/runs/:id/cancel", "operator", (r) => cancel(r.id)],
   ["POST", "/api/runs/:id/rerun", "operator", (r) => rerun(r.id)],
-  ["GET", "/api/approvals", null, (r) => requests().filter((a) => !r.query.status || a.status === r.query.status)],
-  ["POST", "/api/approvals/:id/decision", "operator", (r) => decide(r.id, r.body)],
+  ["GET", "/api/approvals", null, (r) => requests().filter((a) => !r.query.status || a.status === r.query.status).slice(0, Number(r.query.limit ?? 100)).map(shown)],
+  ["GET", "/api/approvals/:id", null, (r) => shown(request(r.id))],
+  ["POST", "/api/approvals/:id/decision", "operator", (r) => shown(decide(r.id, r.body))],
   ["POST", "/api/simulate/events", "operator", (r) => fire(String(r.body.type), (r.body.payload as Json) ?? {}, me().id)],
   ["GET", "/api/simulate/traffic", null, () => ({ enabled: traffic().enabled, rate_per_min: traffic().rate_per_min })],
   [

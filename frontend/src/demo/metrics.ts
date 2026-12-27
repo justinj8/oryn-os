@@ -2,8 +2,10 @@
 import type { S } from "@/api/client";
 import { isLive } from "./engine";
 import type { Query, Route } from "./router";
-import { matches, newest, requests } from "./runs";
-import { db, now, nowMs, type Run } from "./world";
+import { describe, type Cadence } from "./cadence";
+import { about, matches, newest, requests } from "./runs";
+import { tasks, workflowState } from "./scheduling";
+import { db, now, nowMs, type Approval, type Run } from "./world";
 
 const DAY = 86_400_000;
 const HOURLY_RATE = 55;
@@ -138,13 +140,20 @@ function leaderboard(days: number): S["AgentLeaderboardRow"][] {
 
 const sentence = (s: string) => s.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 
+/** Who decided and what they said, or that nobody did. */
+function decision(a: Approval): string | null {
+  if (!a.decided_by) return a.status === "rejected" ? "Nobody decided in time" : null;
+  const person = db.members.get(a.decided_by)?.name;
+  return [person, a.comment].filter(Boolean).join(": ") || null;
+}
+
 function activity(q: Query): S["ActivityItem"][] {
   const items: S["ActivityItem"][] = [];
   for (const a of db.approvals.all()) {
     const title = a.run_title ?? "";
     items.push({ id: `approval_requested:${a.id}`, kind: "approval_requested", at: a.requested_at, title: a.description, detail: title, href: a.status === "pending" ? `/approvals/${a.id}` : `/runs/${a.run_id}`, tone: "hold", value_usd: null });
     if (a.decided_at)
-      items.push({ id: `approval_decided:${a.id}`, kind: "approval_decided", at: a.decided_at, title: `${sentence(a.status)}: ${a.description}`, detail: a.comment ?? title, href: `/runs/${a.run_id}`, tone: a.status === "approved" ? "clear" : "neutral", value_usd: null });
+      items.push({ id: `approval_decided:${a.id}`, kind: "approval_decided", at: a.decided_at, title: `${sentence(a.status)}: ${a.description}`, detail: decision(a) ?? title, href: `/runs/${a.run_id}`, tone: a.status === "approved" ? "clear" : "neutral", value_usd: null });
   }
   for (const run of db.runs.all()) {
     const r = run.detail;
@@ -160,12 +169,15 @@ function activity(q: Query): S["ActivityItem"][] {
 
 function search(q: string): S["SearchHit"][] {
   if (!q.trim()) return [];
-  const found = <T>(rows: T[], title: (x: T) => string, hit: (x: T) => S["SearchHit"]) => rows.filter((x) => matches(title(x), q)).slice(0, 5).map(hit);
+  const found = <T>(rows: T[], wanted: (x: T) => boolean, hit: (x: T) => S["SearchHit"]) => rows.filter(wanted).slice(0, 5).map(hit);
+  const forThem = about(q);
+  const upNext = (s: ReturnType<typeof tasks>[number]) => (!s.enabled ? "Paused" : workflowState(s) === "off" ? "Its workflow is off" : describe(s.cadence as Cadence));
   return [
-    ...found(requests().filter((a) => a.status === "pending"), (a) => a.description, (a) => ({ kind: "approval", id: a.id, title: a.description, subtitle: `Waiting for ${a.min_role} approval`, href: `/approvals/${a.id}` })),
-    ...found(newest(), (r) => r.detail.title, (r) => ({ kind: "run", id: r.id, title: r.detail.title, subtitle: sentence(r.detail.status), href: `/runs/${r.id}` })),
-    ...found(db.agents.all(), (a) => a.name, (a) => ({ kind: "agent", id: a.id, title: a.name, subtitle: `${sentence(a.role)} agent`, href: `/agents/${a.id}` })),
-    ...found(db.workflows.all(), (w) => w.name, (w) => ({ kind: "workflow", id: w.id, title: w.name, subtitle: `Runs on ${w.trigger_event}`, href: `/workflows/${w.id}` })),
+    ...found(requests().filter((a) => a.status === "pending"), (a) => matches(a.description, q) || forThem(db.runs.get(a.run_id)!), (a) => ({ kind: "approval", id: a.id, title: a.description, subtitle: `Waiting for ${a.min_role} approval`, href: `/approvals/${a.id}` })),
+    ...found(newest(), forThem, (r) => ({ kind: "run", id: r.id, title: r.detail.title, subtitle: sentence(r.detail.status), href: `/runs/${r.id}` })),
+    ...found(db.agents.all(), (a) => matches(a.name, q), (a) => ({ kind: "agent", id: a.id, title: a.name, subtitle: `${sentence(a.role)} agent`, href: `/agents/${a.id}` })),
+    ...found(db.workflows.all(), (w) => !w.archived_at && matches(w.name, q), (w) => ({ kind: "workflow", id: w.id, title: w.name, subtitle: w.enabled ? `Runs on ${w.trigger_event}` : "Turned off", href: `/workflows/${w.id}` })),
+    ...found(tasks(), (s) => matches(s.name, q), (s) => ({ kind: "schedule", id: s.id, title: s.name, subtitle: upNext(s), href: `/schedules/${s.id}` })),
   ];
 }
 

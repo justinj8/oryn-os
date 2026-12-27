@@ -69,7 +69,7 @@ test("an email that can't be sent says why", async () => {
   respond(() => ({ status: 403, body: { detail: "credentials do not belong to this tenant" } }));
   renderWithApp(<EmailSim slug="n" />);
   await act(() => userEvent.click(screen.getByRole("button", { name: "Send email to the business" })));
-  expect(await screen.findByRole("alert")).toHaveTextContent("credentials do not belong to this tenant");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Credentials do not belong to this tenant.");
 });
 
 test("an email's reply names who it went to, and a later answer follows it", async () => {

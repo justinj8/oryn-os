@@ -1,7 +1,10 @@
 import { X } from "lucide-react";
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { createContext, useContext, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { useDialog } from "@/hooks/useDialog";
+import { sentence } from "@/lib/format";
 import { statusOf } from "@/lib/status";
+import { usePageTitle } from "@/lib/title";
 
 const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(" ");
 export { cx };
@@ -58,9 +61,7 @@ export function Toolbar({ title, children, leading, className, local }: { title?
  * an optional one-line description set on the scene, then content.
  */
 export function PageHeader({ title, sub, actions, leading }: { title: string; sub?: ReactNode; actions?: ReactNode; leading?: ReactNode }) {
-  useEffect(() => {
-    document.title = `${title} · Oryn OS`;
-  }, [title]);
+  usePageTitle(title);
   return (
     <>
       <div className="sticky top-0 z-20 -mx-5 px-2.5 pt-2.5 md:-mx-8">
@@ -162,7 +163,11 @@ export function Segmented<T extends string | number>({
   useLayoutEffect(() => {
     const el = refs.current[index];
     // Measure the chosen option so the thumb follows the real layout.
-    if (el) setThumb({ x: el.offsetLeft, w: el.offsetWidth });
+    if (!el) return;
+    setThumb({ x: el.offsetLeft, w: el.offsetWidth });
+    // On a phone the row can be wider than the screen and scrolls; keep the chosen option where it can be seen.
+    const row = el.parentElement;
+    if (row && row.scrollWidth > row.clientWidth) row.scrollLeft = el.offsetLeft - (row.clientWidth - el.offsetWidth) / 2;
   }, [index, labels]);
   const move = (i: number) => {
     const n = (i + options.length) % options.length;
@@ -170,7 +175,7 @@ export function Segmented<T extends string | number>({
     refs.current[n]?.focus();
   };
   return (
-    <div role="radiogroup" aria-label={label} className="relative inline-flex rounded-[10px] bg-sunk p-0.5">
+    <div role="radiogroup" aria-label={label} className="relative inline-flex max-w-full rounded-[10px] bg-sunk p-0.5 [scrollbar-width:none] max-sm:overflow-x-auto">
       {thumb && (
         <span
           aria-hidden
@@ -201,7 +206,7 @@ export function Segmented<T extends string | number>({
               }
             }}
             className={cx(
-              "relative z-10 h-7 rounded-[8px] px-3.5 text-[13px] font-medium transition-colors",
+              "relative z-10 h-7 shrink-0 rounded-[8px] px-3.5 max-sm:px-2 text-[13px] font-medium whitespace-nowrap transition-colors focus-visible:-outline-offset-2",
               on ? "text-ink" : "text-ink-3 hover:text-ink",
               !thumb && on && "bg-panel",
             )}
@@ -272,29 +277,29 @@ export function Skeleton({ className }: { className?: string }) {
   );
 }
 
-export function ErrorNote({ error }: { error: unknown }) {
+/** What went wrong. Name ``what`` didn't load and pass ``onRetry`` when it was a load, so nobody has to refresh the page. */
+export function ErrorNote({ error, what, onRetry }: { error: unknown; what?: string; onRetry?: () => unknown }) {
   if (!error) return null;
   return (
-    <p role="alert" className="rounded-2xl bg-fail/8 px-4 py-3 text-sm text-fail">
-      {(error as Error).message}
-    </p>
+    <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl bg-fail/8 px-4 py-3 text-sm text-fail">
+      <p className="min-w-40 flex-1">
+        {what && <span className="font-medium">{what} didn't load. </span>}
+        {sentence((error as Error).message)}
+      </p>
+      {onRetry && (
+        <Button size="sm" onClick={() => onRetry()}>
+          Try again
+        </Button>
+      )}
+    </div>
   );
 }
 
 /** A sheet that slides in from the edge with a spring, over a dimmed window. Escape or a click outside closes it. */
-export function Drawer({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: string; children: ReactNode }) {
-  const panel = useRef<HTMLElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const back = document.activeElement as HTMLElement | null;
-    panel.current?.focus();
-    const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", k);
-    return () => {
-      window.removeEventListener("keydown", k);
-      back?.focus?.();
-    };
-  }, [open, onClose]);
+type SheetProps = { open: boolean; onClose: () => void; title: string; children: ReactNode };
+
+export function Drawer({ open, onClose, title, children }: SheetProps) {
+  const panel = useDialog<HTMLElement>(open, onClose);
   if (!open) return null;
   // Rendered on <body>: glass panes are the frame for anything fixed inside them, which would trap the sheet.
   return createPortal(
@@ -321,6 +326,34 @@ export function Drawer({ open, onClose, title, children }: { open: boolean; onCl
   );
 }
 
+/** A small box in the middle of the screen, for a question or a short list. */
+export function Dialog({ open, onClose, title, children }: SheetProps) {
+  const box = useDialog<HTMLDivElement>(open, onClose);
+  if (!open) return null;
+  return createPortal(
+    <div className="fixed inset-0 z-50 flex animate-[dim_200ms_ease-out] items-center justify-center bg-black/25 p-4" onMouseDown={onClose} role="presentation">
+      <div
+        ref={box}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        onMouseDown={(e) => e.stopPropagation()}
+        className="material max-h-full w-full max-w-sm animate-[pop_240ms_var(--ease-spring)] overflow-y-auto rounded-2xl p-5 shadow-[var(--pop-shadow)] outline-none"
+      >
+        <div className="mb-2 flex items-center justify-between gap-3">
+          <h2 className="text-[15px] font-semibold">{title}</h2>
+          <button onClick={onClose} className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-fill text-ink-3 hover:text-ink" aria-label="Close">
+            <X size={12} strokeWidth={2.5} />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 export function Json({ value }: { value: unknown }) {
   return <pre className="max-h-80 overflow-auto rounded-2xl bg-sunk p-4 font-mono text-xs leading-relaxed text-ink-2">{JSON.stringify(value, null, 2)}</pre>;
 }
@@ -336,7 +369,7 @@ export function Avatar({ name, className }: { name: string; className?: string }
     <span
       aria-hidden
       className={cx(
-        "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-b from-[#a1a1a6] to-[#7c7c80] text-[12px] font-semibold text-white",
+        "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-b from-[#74747a] to-[#5a5a60] text-[12px] font-semibold text-white",
         className,
       )}
     >

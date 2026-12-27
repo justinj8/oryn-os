@@ -82,11 +82,11 @@ test("new versions, what changed, and going back", async () => {
   // The new threshold is the one the next run goes by.
   const payload = { name: "Kim Ode", email: "kim@example.com", need: "heat pump install", budget_usd: 9000, requested_discount_pct: 15 };
   const why = async () => (await request(await fire("lead.created", payload))).risk_reasons.join("; ");
-  expect(await why()).not.toContain("exceeds");
+  expect(await why()).not.toContain("limit");
 
   const back = await post<Detail>(`/api/workflows/${lead.id}/rollback`, { version: v });
   expect(back).toMatchObject({ current_version: v + 2, source_text: `Rolled back to version ${v}.`, definition: before.definition });
-  expect(await why()).toContain("discount 15% exceeds 10% policy");
+  expect(await why()).toContain("a discount of 15% is over the 10% limit");
   expect((await get<S["AuditPage"]>("/api/audit")).items.map((a) => a.action).slice(0, 2)).toEqual(["workflow.rolled_back", "workflow.versioned"]);
 });
 
@@ -173,7 +173,7 @@ test("a task whose workflow is off says so instead of running", async () => {
   const [s] = (await get<S["ScheduleOut"][]>("/api/schedules")).filter((x) => x.workflow_id);
   const again = () => get<S["ScheduleOut"]>(`/api/schedules/${s.id}`);
   await patch(`/api/workflows/${s.workflow_id}`, { enabled: false });
-  await expect(post(`/api/schedules/${s.id}/run-now`)).rejects.toThrow("couldn't start it: workflow off");
+  await expect(post(`/api/schedules/${s.id}/run-now`)).rejects.toThrow("couldn't start it: its workflow is off; turn the workflow on first");
   await patch(`/api/schedules/${s.id}`, { cadence: { kind: "once", at: "2027-01-13T15:30:00Z" } });
   await wait(12 * 60_000);
   expect(await again()).toMatchObject({ last_outcome: "workflow_off", last_run_id: s.last_run_id });

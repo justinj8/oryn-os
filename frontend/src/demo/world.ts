@@ -12,7 +12,9 @@ import raw from "./snapshot.json";
 export type Json = Record<string, unknown>;
 export type Role = S["Role"];
 export type Span = S["SpanOut"];
-export type Approval = S["ApprovalOut"];
+/** A request as it's kept. What a person needs to see to decide it is gathered each time it's read (context.ts). */
+export type Approval = Omit<S["ApprovalOut"], keyof Context>;
+export type Context = Pick<S["ApprovalOut"], "can_decide" | "blocked_reason" | "customer" | "customer_message" | "about" | "agent_id" | "agent_name" | "agent_note" | "decided_by_name" | "escalates_to">;
 export type Agent = S["AgentOut"];
 /** `made_by`: who made it, or null when the workflow builder did (then it follows the workflow's timetable). */
 export type Schedule = S["ScheduleOut"] & { made_by: string | null };

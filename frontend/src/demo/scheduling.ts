@@ -52,11 +52,21 @@ export function schedule(name: string, cadence: Cadence, extra: Partial<Schedule
 
 const left = (s: Schedule) => (s.max_runs === null ? 400 : Math.max(0, s.max_runs - s.run_count));
 const upcoming = (s: Schedule, after: number, until: number, limit = 400) => (s.enabled ? occurrences(s.cadence as Cadence, windowOf(s), after, until, Math.min(limit, left(s) + s.skip_occurrences.length)) : []);
+/** Whether the workflow it runs is on; null for an agent's task, which has none. */
+export function workflowState(s: Schedule): S["ScheduleOut"]["workflow_state"] {
+  const w = s.target === "workflow" ? db.workflows.get(s.workflow_id) : undefined;
+  return !w ? null : w.archived_at ? "archived" : w.enabled ? "on" : "off";
+}
+const isOff = (s: Schedule) => ["off", "archived"].includes(workflowState(s) ?? "");
+/** The tasks a person sees: one is put away with its workflow, and back when that comes back. */
+export const tasks = () => db.schedules.all().filter((s) => workflowState(s) !== "archived").sort((a, b) => a.name.localeCompare(b.name));
+
 const out = (s: Schedule): S["ScheduleOut"] => ({
   ...omit(s, "made_by"),
+  workflow_state: workflowState(s),
   workflow_name: db.workflows.get(s.workflow_id)?.name ?? null,
   description: describe(s.cadence as Cadence),
-  next_runs: upcoming(s, nowMs(), nowMs() + FAR, 3 + s.skip_occurrences.length).filter((t) => !s.skip_occurrences.includes(t)).slice(0, 3),
+  next_runs: isOff(s) ? [] : upcoming(s, nowMs(), nowMs() + FAR, 3 + s.skip_occurrences.length).filter((t) => !s.skip_occurrences.includes(t)).slice(0, 3),
 });
 function find(id: string): Schedule {
   const s = db.schedules.get(id);
@@ -96,6 +106,16 @@ function update({ id, body }: Req) {
   tick();
   return out(s);
 }
+
+const setEnabled = (enabled: boolean) => ({ id }: Req) => {
+  const s = find(id);
+  if (s.enabled === enabled) return out(s);
+  if (enabled && !upcoming({ ...s, enabled }, nowMs(), nowMs() + FAR, 1).length) refuse(["this schedule has no runs left; change when it runs before resuming it"]);
+  db.schedules.put({ ...s, enabled });
+  audit(enabled ? "schedule.resumed" : "schedule.paused", "schedule", id);
+  tick();
+  return out(find(id));
+};
 
 function remove({ id }: Req) {
   const s = find(id);
@@ -154,11 +174,9 @@ export function startScheduled(s: Schedule, due: string | null, by: string | nul
   return run.id;
 }
 
-const isOff = (s: Schedule) => s.target === "workflow" && db.workflows.get(s.workflow_id)?.enabled === false;
-
 function runNow({ id }: Req): S["RunNowOut"] {
   const s = find(id);
-  if (isOff(s)) throw new DemoError(409, "couldn't start it: workflow off");
+  if (isOff(s)) throw new DemoError(409, `couldn't start it: its workflow is ${workflowState(s) === "off" ? "off; turn the workflow on first" : "archived; bring the workflow back first"}`);
   const run_id = startScheduled(s, null, me().id);
   audit("schedule.run_now", "schedule", id);
   return { run_id, outcome: "started" };
@@ -224,7 +242,7 @@ function calendar({ query }: Req): S["CalendarOut"] {
   const runs = db.runs.all().filter((r) => within(r.detail.started_at));
 
   if (layers.includes("scheduled"))
-    for (const s of db.schedules.all())
+    for (const s of db.schedules.all().filter((x) => !isOff(x)))
       for (const t of upcoming(s, Math.max(Date.parse(start) - 1, nowMs()), Date.parse(end) - 1, 200)) {
         const skipped = s.skip_occurrences.includes(t);
         put({ id: `scheduled:${s.id}:${t}`, kind: "scheduled", title: s.name, subtitle: describe(s.cadence as Cadence), starts_at: t, status: skipped ? "skipped" : "upcoming", href: `/schedules/${s.id}`, schedule_id: s.id, skipped });
@@ -258,7 +276,7 @@ function calendar({ query }: Req): S["CalendarOut"] {
 }
 
 export const scheduleRoutes: Route[] = [
-  ["GET", "/api/schedules", null, () => db.schedules.all().sort((a, b) => a.name.localeCompare(b.name)).map(out)],
+  ["GET", "/api/schedules", null, () => tasks().map(out)],
   ["GET", "/api/schedules/defaults", null, () => ({ timezone: BUSINESS_TZ })],
   ["POST", "/api/schedules/preview", null, preview],
   ["POST", "/api/schedules", "admin", create],
@@ -267,6 +285,8 @@ export const scheduleRoutes: Route[] = [
   ["DELETE", "/api/schedules/:id", "admin", remove],
   ["POST", "/api/schedules/:id/skip", "operator", skip],
   ["POST", "/api/schedules/:id/run-now", "operator", runNow],
+  ["POST", "/api/schedules/:id/pause", "operator", setEnabled(false)],
+  ["POST", "/api/schedules/:id/resume", "operator", setEnabled(true)],
   ["GET", "/api/calendar", null, calendar],
   ["POST", "/api/calendar/blocks", "operator", block],
   ["DELETE", "/api/calendar/blocks/:id", "operator", unblock],

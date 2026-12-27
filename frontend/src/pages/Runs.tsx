@@ -5,14 +5,24 @@ import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import { RunInspector, TEMPORAL_UI, useRerun } from "@/components/runs/RunInspector";
-import { cx, Empty, ErrorNote, Kbd, PANE, Skeleton, StatusDot, Toolbar } from "@/components/ui";
+import { Button, cx, Empty, ErrorNote, Kbd, PANE, Skeleton, StatusDot, Toolbar } from "@/components/ui";
 import { ContextMenu, type MenuState } from "@/components/ui/ContextMenu";
 import { useToast } from "@/components/ui/toast";
 import { useNow } from "@/hooks/useNow";
 import { ago, cost, duration } from "@/lib/format";
+import { isPageKey } from "@/lib/keys";
 import { STATUS, statusOf, type RunStatus } from "@/lib/status";
+import { usePageTitle } from "@/lib/title";
 
-const FILTERS: (RunStatus | "")[] = ["", "running", "waiting_approval", "completed", "escalated", "failed", "cancelled"];
+const FILTERS: (RunStatus | "")[] = ["", "failed", "escalated", "waiting_approval", "running", "completed", "cancelled"];
+const WHICH: Record<RunStatus, string> = {
+  failed: "failed runs",
+  escalated: "escalated runs",
+  waiting_approval: "runs waiting for approval",
+  running: "runs in progress",
+  completed: "completed runs",
+  cancelled: "cancelled runs",
+};
 type Run = S["RunOut"];
 
 function Elapsed({ run }: { run: Run }) {
@@ -40,7 +50,7 @@ function RunRow({ run, selected, fresh, onOpen, onMenu }: { run: Run; selected: 
       <div className="flex items-baseline gap-2">
         <StatusDot status={run.status} className={cx("translate-y-[-1px]", selected && "ring-2 ring-white/70")} />
         <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">{run.title || "Untitled run"}</span>
-        <span className={cx("shrink-0 text-[11.5px] tabular-nums", selected ? "text-white/80" : "text-ink-3")} title={new Date(run.started_at).toLocaleString()}>
+        <span className={cx("shrink-0 text-[11.5px] tabular-nums", selected ? "text-white/85" : "text-ink-3")} title={new Date(run.started_at).toLocaleString()}>
           {ago(run.started_at)}
         </span>
       </div>
@@ -48,7 +58,7 @@ function RunRow({ run, selected, fresh, onOpen, onMenu }: { run: Run; selected: 
         <span className="min-w-0 flex-1 truncate">{route}</span>
         <span className={cx("shrink-0", !selected && st.text)}>{st.label}</span>
       </div>
-      <div className={cx("mt-0.5 flex gap-3 pl-4 text-[11.5px] tabular-nums", selected ? "text-white/75" : "text-ink-3")}>
+      <div className={cx("mt-0.5 flex gap-3 pl-4 text-[11.5px] tabular-nums", selected ? "text-white/85" : "text-ink-3")}>
         <span>
           <Elapsed run={run} />
         </span>
@@ -74,9 +84,7 @@ export default function Runs() {
   const sentinel = useRef<HTMLDivElement>(null);
   const rerun = useRerun(menuRun?.id ?? "");
 
-  useEffect(() => {
-    document.title = "Runs · Oryn OS";
-  }, []);
+  usePageTitle("Runs");
   useEffect(() => {
     const next = new URLSearchParams(params);
     if (q) next.set("q", q);
@@ -117,9 +125,7 @@ export default function Runs() {
   // J/K (or arrows) move the selection and the inspector follows; F focuses search.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement;
-      if (e.metaKey || e.ctrlKey || e.altKey || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName)) return;
-      if (document.querySelector('[aria-modal="true"], [role="menu"]')) return;
+      if (!isPageKey(e)) return;
       const move = (d: number) => {
         e.preventDefault();
         const next = items[Math.min(Math.max(index + d, 0), items.length - 1)];
@@ -136,7 +142,8 @@ export default function Runs() {
     return () => window.removeEventListener("keydown", onKey);
   });
   useEffect(() => {
-    if (runId) list.current?.querySelector(`[data-run="${runId}"]`)?.scrollIntoView?.({ block: "nearest" });
+    const rows = list.current?.querySelectorAll<HTMLElement>("[data-run]") ?? [];
+    [...rows].find((el) => el.dataset.run === runId)?.scrollIntoView?.({ block: "nearest" });
   }, [runId]);
 
   const setStatus = (s: string) => {
@@ -194,7 +201,7 @@ export default function Runs() {
                   e.currentTarget.blur();
                 }
               }}
-              placeholder="Search by title or customer"
+              placeholder="Title, customer, email or phone"
               className="h-7 w-full rounded-md bg-fill pr-8 pl-7 text-[13px] outline-none placeholder:text-ink-3 focus:bg-panel focus:shadow-[0_0_0_3px_var(--accent-soft),0_0_0_1px_var(--accent)]"
             />
             {text ? (
@@ -229,7 +236,11 @@ export default function Runs() {
           </div>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto py-1.5">
-          <ErrorNote error={runs.error} />
+          {runs.error && (
+            <div className="px-3 pb-2">
+              <ErrorNote error={runs.error} what={items.length ? "More runs" : "The runs"} onRetry={items.length ? runs.fetchNextPage : runs.refetch} />
+            </div>
+          )}
           {runs.isLoading ? (
             <div className="space-y-2 px-3">
               {[0, 1, 2, 3, 4, 5].map((i) => (
@@ -242,8 +253,19 @@ export default function Runs() {
                 <RunRow key={r.id} run={r} selected={r.id === runId} fresh={fresh.has(r.id)} onOpen={() => open(r)} onMenu={(e) => showMenu(e, r)} />
               ))}
             </ul>
-          ) : (
-            <Empty title={q ? `No runs match “${q}”` : "No runs with this status"}>Runs appear here the moment an event starts a workflow.</Empty>
+          ) : runs.error ? null : (
+            <Empty
+              title={`No ${status ? WHICH[status] : "runs"}${q ? ` match “${q}”` : status ? "" : " yet"}`}
+              action={
+                q && status ? (
+                  <Button onClick={() => setStatus("")}>Search every status</Button>
+                ) : q ? (
+                  <Button onClick={() => setText("")}>Clear the search</Button>
+                ) : undefined
+              }
+            >
+              {q ? "Search looks at the run's title and the customer's name, company, email and phone." : "Runs appear here the moment an event starts a workflow."}
+            </Empty>
           )}
           <div ref={sentinel} className="h-px" />
           {runs.isFetchingNextPage && <Skeleton className="mx-3 mt-2 h-14" />}

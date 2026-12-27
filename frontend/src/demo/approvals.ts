@@ -24,18 +24,19 @@ export function needsApproval(tool: string, args: Json, autonomy: S["Autonomy"],
     reasons.push(why);
     if (rank(r) > rank(role)) role = r;
   };
-  if (autonomy === "suggest") because("operator", "agent autonomy is 'suggest'");
-  else if (autonomy === "act_with_approval" && spec.risk !== "low") because("operator", `agent autonomy requires approval for ${spec.risk}-risk actions`);
-  if (spec.risk === "high") because("operator", `${tool} is a high-risk action`);
+  if (autonomy === "suggest") because("operator", "this agent asks before everything it does");
+  else if (autonomy === "act_with_approval" && spec.risk !== "low") because("operator", "this agent asks before changes like this one");
+  if (spec.risk === "high") because("operator", "an action like this always needs a person");
   /** A workflow can ask for someone more senior than the rules do, never less. */
   const stricter = (least: Role, set?: Role | null) => (set && rank(set) > rank(least) ? set : least);
   const pct = tool === "crm.apply_discount" ? Number(args.discount_pct) : NaN;
-  if (pct > policy.discount_pct_over) because(stricter("operator", policy.discount_role), `discount ${pct}% exceeds ${policy.discount_pct_over}% policy`);
+  if (pct > policy.discount_pct_over) because(stricter("operator", policy.discount_role), `a discount of ${pct}% is over the ${policy.discount_pct_over}% limit`);
   const amount = Number(args.amount_usd);
   if (tool === "billing.issue_refund") {
-    if (amount > policy.admin_refund_usd_over) because(stricter("admin", policy.refund_role), `refund $${usd(amount)} exceeds $${usd(policy.admin_refund_usd_over)} admin threshold`);
-    else if (amount > policy.refund_usd_over) because(stricter("operator", policy.refund_role), `refund $${usd(amount)} exceeds $${usd(policy.refund_usd_over)} policy`);
-    if (amount > policy.owner_amount_usd_over) because("owner", `amount $${usd(amount)} exceeds $${usd(policy.owner_amount_usd_over)} owner threshold`);
+    const least = stricter("admin", policy.refund_role);
+    if (amount > policy.admin_refund_usd_over) because(least, `a refund over $${usd(policy.admin_refund_usd_over)} needs ${least === "owner" ? "an owner" : "an admin"}`);
+    else if (amount > policy.refund_usd_over) because(stricter("operator", policy.refund_role), `a refund of $${usd(amount)} is over the $${usd(policy.refund_usd_over)} limit`);
+    if (amount > policy.owner_amount_usd_over) because("owner", `anything over $${usd(policy.owner_amount_usd_over)} needs an owner`);
   }
   return reasons.length ? { min_role: role, reasons } : null;
 }
@@ -53,6 +54,8 @@ export const editableFields = (args: Json) => Object.entries(args).filter(([k, v
 // ---- asking ---------------------------------------------------------------------------------------
 
 const LADDER: Role[] = ["operator", "admin", "owner"];
+/** Who a request goes to when nobody decides it in time; nobody means it counts as a no. */
+export const nextUp = (a: Approval) => LADDER.find((r) => rank(r) > rank(a.min_role)) ?? null;
 const TIMEOUT_S = 3600;
 
 people.request = (job, ask) => {
@@ -88,7 +91,7 @@ people.overdue = (job, id) => {
   if (!a || a.status !== "pending") return null;
   let answer: Decision | null = null;
   const pass = () => {
-    const next = LADDER.find((r) => rank(r) > rank(a.min_role));
+    const next = nextUp(a);
     if (next) {
       const reason = `no decision from ${a.min_role} within the time limit; escalated to ${next}`;
       const wait = TIMEOUT_S * 2 ** a.escalation_level * 1000;
@@ -172,15 +175,27 @@ function verdict(a: Approval, b: Json): { approved: boolean; response: Json | nu
 
 const SIGN_OFFS = ["action", "gate", "budget"];
 
-export function decide(id: string, b: Json): Approval {
+/** Why whoever is signed in can't decide this, or null when they can (services/decision_rules.py). */
+export function blocked(a: Approval): string | null {
+  const who = me();
+  if (rank(who.role) < rank(a.min_role)) return `this approval requires role ${a.min_role} or higher`;
+  const mine = SIGN_OFFS.includes(a.kind) && db.runs.get(a.run_id)?.started_by === who.id;
+  const others = db.members.all().some((m) => !m.left && m.id !== who.id && rank(m.role) >= rank(a.min_role));
+  return mine && others ? "you started this run, so someone else must approve it. In this demo, sign out and sign in as another account to decide it" : null;
+}
+
+export function request(id: string): Approval {
   const a = db.approvals.get(id);
   if (!a) throw new DemoError(404, "approval not found");
-  const who = me();
-  if (rank(who.role) < rank(a.min_role)) throw new DemoError(403, `this approval requires role ${a.min_role} or higher`);
-  const mine = SIGN_OFFS.includes(a.kind) && db.runs.get(a.run_id)?.started_by === who.id;
-  if (mine && a.status === "pending" && db.members.all().some((m) => m.id !== who.id && rank(m.role) >= rank(a.min_role)))
-    throw new DemoError(403, "you started this run, so someone else must approve it. In this demo, sign out and sign in as another account to decide it");
-  if (a.status !== "pending") throw new DemoError(409, `already ${a.status}`);
+  return a;
+}
+
+export function decide(id: string, b: Json): Approval {
+  const [a, who] = [request(id), me()];
+  const senior = rank(who.role) >= rank(a.min_role);
+  if (a.status !== "pending" && senior) throw new DemoError(409, `already ${a.status}`);
+  const why = blocked(a);
+  if (why) throw new DemoError(403, why);
   const { approved, response } = verdict(a, b);
   const comment = (b.comment as string | undefined)?.trim() || null;
   close(a, approved ? "approved" : "rejected", { decided_by: who.id, comment, response });

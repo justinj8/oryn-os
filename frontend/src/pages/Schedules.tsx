@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Play, Plus, Trash2 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { ChevronLeft, CirclePlay, Pause, Play, Plus, Trash2 } from "lucide-react";
+import { useId, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { api, type S } from "@/api/client";
+import { api, ApiError, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import { useAgents } from "@/components/agents/form";
 import { CadencePicker, defaultsFor, formatIn, fromLocalInput, TIMEZONES, toLocalInput, type Cadence } from "@/components/schedules/CadencePicker";
@@ -10,6 +10,7 @@ import { ModelSelect } from "@/components/models/ModelSelect";
 import { Button, cx, Empty, ErrorNote, PageHeader, Section, Segmented, Skeleton, Switch } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 import { ago, humanize } from "@/lib/format";
+import { usePageTitle } from "@/lib/title";
 
 type Schedule = S["ScheduleOut"];
 type Spec = Omit<S["ScheduleSpec"], "cadence"> & { cadence: Cadence };
@@ -28,7 +29,11 @@ const OUTCOME: Record<string, string> = {
   missed: "missed during downtime",
   finished: "reached its last run",
   no_target: "couldn't run: its workflow is gone",
+  workflow_off: "didn't run: its workflow is turned off",
 };
+
+/** Set when the schedule's workflow is off or archived: until that changes, nothing runs whatever the schedule says. */
+const stoppedBy = (s: Schedule) => (s.workflow_state === "off" || s.workflow_state === "archived" ? s.workflow_state : null);
 
 function failureKey(p: Record<string, unknown> | null | undefined): FailureKey {
   if (!p || p.then === "stop") return "stop";
@@ -79,6 +84,125 @@ function fromSchedule(s: Schedule): Spec {
   };
 }
 
+/** Running the schedule day to day: operators can do all of this; only changing or deleting it needs an admin. */
+function DayToDay({ schedule }: { schedule: Schedule }) {
+  const { can } = useAuth();
+  const toast = useToast();
+  const qc = useQueryClient();
+  const nav = useNavigate();
+  const operator = can("operator");
+  const stopped = stoppedBy(schedule);
+  const why = useId();
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ["schedules"] });
+    qc.invalidateQueries({ queryKey: ["calendar"] });
+  };
+  const onError = (e: Error) => toast(e.message, "error");
+  const runNow = useMutation({
+    mutationFn: () => api.post<S["RunNowOut"]>(`/api/schedules/${schedule.id}/run-now`),
+    onSuccess: (r) => {
+      toast("Started a run now");
+      qc.invalidateQueries({ queryKey: ["runs"] });
+      if (r.run_id) nav(`/runs/${r.run_id}`);
+    },
+    onError,
+  });
+  const turn = useMutation({
+    mutationFn: (to: "pause" | "resume") => api.post<Schedule>(`/api/schedules/${schedule.id}/${to}`),
+    onSuccess: (s) => {
+      toast(s.enabled ? `Resumed. ${s.next_runs[0] ? `Next run ${formatIn(s.next_runs[0], s.timezone)}` : ""}`.trim() : "Paused. Runs already going carry on.");
+      refresh();
+    },
+    onError,
+  });
+  const skip = useMutation({
+    mutationFn: (v: { occurrence: string; skip: boolean }) => api.post<Schedule>(`/api/schedules/${schedule.id}/skip`, v),
+    onSuccess: refresh,
+    onError,
+  });
+  const remove = useMutation({
+    mutationFn: () => api.del(`/api/schedules/${schedule.id}`),
+    onSuccess: () => {
+      toast(`Deleted “${schedule.name}”`);
+      refresh();
+      nav("/schedules", { replace: true });
+    },
+    onError,
+  });
+
+  return (
+    <Section title={schedule.name}>
+      <p className="text-[13px] text-ink-2">{schedule.description}</p>
+      {stopped && (
+        <p className="mt-3 rounded-xl bg-hold/12 px-4 py-3 text-[13px] text-ink">
+          <span id={why}>
+            Nothing runs while the workflow “{schedule.workflow_name}” is {stopped}.
+          </span>{" "}
+          <Link className="text-accent" to={`/workflows/${schedule.workflow_id}`}>
+            Open the workflow
+          </Link>
+        </p>
+      )}
+      {operator && (
+        <div className="mt-3 flex flex-wrap gap-1.5">
+          <Button onClick={() => runNow.mutate()} disabled={runNow.isPending || !!stopped} aria-describedby={stopped ? why : undefined}>
+            <Play size={14} aria-hidden /> Run now
+          </Button>
+          <Button onClick={() => turn.mutate(schedule.enabled ? "pause" : "resume")} disabled={turn.isPending}>
+            {schedule.enabled ? <Pause size={14} aria-hidden /> : <CirclePlay size={14} aria-hidden />} {schedule.enabled ? "Pause" : "Resume"}
+          </Button>
+          {can("admin") && (
+            <Button variant="danger" className="sm:ml-auto" disabled={remove.isPending} onClick={() => confirm(`Delete “${schedule.name}”? Runs it already started keep going.`) && remove.mutate()}>
+              <Trash2 size={14} aria-hidden /> Delete
+            </Button>
+          )}
+        </div>
+      )}
+      {!stopped && <h3 className="mt-4 mb-1.5 text-[12.5px] text-ink-2">Coming up</h3>}
+      {stopped ? null : schedule.next_runs.length ? (
+        <ul className="space-y-1.5">
+          {schedule.next_runs.map((t) => (
+            <li key={t} className="flex items-center justify-between gap-3 text-[13px]">
+              <span>{formatIn(t, schedule.timezone)}</span>
+              {operator && (
+                <button type="button" className="shrink-0 text-accent" disabled={skip.isPending} onClick={() => skip.mutate({ occurrence: t, skip: true })}>
+                  Skip this one
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-[13px] text-ink-3">{schedule.enabled ? "No more runs." : "Paused. Nothing runs until someone resumes it."}</p>
+      )}
+      {!stopped && schedule.skip_occurrences.length > 0 && (
+        <ul className="mt-3 space-y-1.5 border-t border-line/70 pt-3">
+          {schedule.skip_occurrences.map((t) => (
+            <li key={t} className="flex items-center justify-between gap-3 text-[13px] text-ink-3">
+              <span className="line-through">{formatIn(t, schedule.timezone)}</span>
+              {operator && (
+                <button type="button" className="shrink-0 text-accent" disabled={skip.isPending} onClick={() => skip.mutate({ occurrence: t, skip: false })}>
+                  Run it after all
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {schedule.last_fired_at && (
+        <p className="mt-3 text-[12.5px] text-ink-3">
+          Last: {ago(schedule.last_fired_at)}, {OUTCOME[schedule.last_outcome ?? ""] ?? schedule.last_outcome}.{" "}
+          {schedule.last_run_id && (
+            <Link className="text-accent" to={`/runs/${schedule.last_run_id}`}>
+              Open the run
+            </Link>
+          )}
+        </p>
+      )}
+    </Section>
+  );
+}
+
 function Editor({ existing, tenantTz }: { existing?: Schedule; tenantTz: string }) {
   const { can } = useAuth();
   const toast = useToast();
@@ -108,70 +232,26 @@ function Editor({ existing, tenantTz }: { existing?: Schedule; tenantTz: string 
     mutationFn: () => {
       const body = { ...spec, agent_role: spec.target === "agent_task" ? agentKey : spec.agent_role, payload: JSON.parse(payloadText || "{}") };
       if (!existing) return api.post<Schedule>("/api/schedules", body);
-      // What runs (target, workflow, agent) is fixed once created; everything else can change.
+      // What runs is fixed once created, and pausing has its own button; everything else can change.
       const patch: Record<string, unknown> = { ...body };
-      for (const fixed of ["target", "workflow_id", "agent_role"]) delete patch[fixed];
+      for (const fixed of ["target", "workflow_id", "agent_role", "enabled"]) delete patch[fixed];
       return api.patch<Schedule>(`/api/schedules/${existing.id}`, patch);
     },
     onSuccess: (s) => {
-      toast(existing ? `Saved — next run ${s.next_runs[0] ? formatIn(s.next_runs[0], s.timezone) : "none"}` : `Scheduled “${s.name}”`);
+      const next = s.next_runs[0] ? `Next run ${formatIn(s.next_runs[0], s.timezone)}.` : stoppedBy(s) ? "It runs once its workflow is on." : "No runs are coming up.";
+      toast(existing ? `Saved. ${next}` : `Scheduled “${s.name}”. ${next}`);
       qc.invalidateQueries({ queryKey: ["schedules"] });
       qc.invalidateQueries({ queryKey: ["calendar"] });
       nav(`/schedules/${s.id}`, { replace: true });
     },
     onError: (e) => toast((e as Error).message, "error"),
   });
-  const runNow = useMutation({
-    mutationFn: () => api.post<S["RunNowOut"]>(`/api/schedules/${existing!.id}/run-now`),
-    onSuccess: (r) => {
-      toast("Started a run now");
-      qc.invalidateQueries({ queryKey: ["runs"] });
-      if (r.run_id) nav(`/runs/${r.run_id}`);
-    },
-    onError: (e) => toast((e as Error).message, "error"),
-  });
-  const remove = useMutation({
-    mutationFn: () => api.del(`/api/schedules/${existing!.id}`),
-    onSuccess: () => {
-      toast(`Deleted “${existing!.name}”`);
-      qc.invalidateQueries({ queryKey: ["schedules"] });
-      qc.invalidateQueries({ queryKey: ["calendar"] });
-      nav("/schedules", { replace: true });
-    },
-  });
-  const skip = useMutation({
-    mutationFn: (v: { occurrence: string; skip: boolean }) => api.post<Schedule>(`/api/schedules/${existing!.id}/skip`, v),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["schedules"] });
-      qc.invalidateQueries({ queryKey: ["calendar"] });
-    },
-    onError: (e) => toast((e as Error).message, "error"),
-  });
-
   const valid = spec.name.trim() && (spec.target === "workflow" ? !!spec.workflow_id : !!spec.goal?.trim()) && !payloadError;
   const window = useMemo(() => ({ starts_at: spec.starts_at, ends_at: spec.ends_at }), [spec.starts_at, spec.ends_at]);
 
   return (
-    <fieldset disabled={!editable} className="space-y-4">
-      <Section
-        title={existing ? existing.name : "New scheduled task"}
-        aside={
-          existing && (
-            <span className="flex gap-1.5">
-              {can("operator") && (
-                <Button onClick={() => runNow.mutate()} disabled={runNow.isPending}>
-                  <Play size={14} aria-hidden /> Run now
-                </Button>
-              )}
-              {editable && (
-                <Button variant="danger" onClick={() => confirm(`Delete “${existing.name}”? Runs it already started keep going.`) && remove.mutate()}>
-                  <Trash2 size={14} aria-hidden /> Delete
-                </Button>
-              )}
-            </span>
-          )
-        }
-      >
+    <fieldset disabled={!editable} className="min-w-0 space-y-4">
+      <Section title={existing ? "What it does" : "New scheduled task"}>
         <label className="block text-[12.5px] text-ink-2">
           Name
           <input className="field mt-1 w-full" value={spec.name} placeholder="Morning invoice sweep" onChange={(e) => set({ name: e.target.value })} />
@@ -212,7 +292,7 @@ function Editor({ existing, tenantTz }: { existing?: Schedule; tenantTz: string 
                   <option value="">Choose a workflow…</option>
                   {workflows.data?.map((w) => (
                     <option key={w.id} value={w.id}>
-                      {w.name} ({w.trigger_event})
+                      {w.name} ({w.trigger_event}){w.enabled ? "" : " (turned off)"}
                     </option>
                   ))}
                 </select>
@@ -282,8 +362,11 @@ function Editor({ existing, tenantTz }: { existing?: Schedule; tenantTz: string 
         </button>
         {more && (
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
-            <Switch showLabel label={spec.enabled ? "On: runs on schedule" : "Paused"} checked={!!spec.enabled} onChange={(enabled) => set({ enabled })} />
-            <span />
+            {!existing && (
+              <div className="sm:col-span-2">
+                <Switch showLabel label={spec.enabled ? "On: runs on schedule" : "Paused"} checked={!!spec.enabled} onChange={(enabled) => set({ enabled })} />
+              </div>
+            )}
             <label className="block text-[12.5px] text-ink-2">
               Start (optional)
               <input type="datetime-local" className="field mt-1 w-full" value={toLocalInput(spec.starts_at)} onChange={(e) => set({ starts_at: fromLocalInput(e.target.value) })} />
@@ -334,51 +417,6 @@ function Editor({ existing, tenantTz }: { existing?: Schedule; tenantTz: string 
           {!editable && <span className="text-[13px] text-ink-3">Only admins can change scheduled tasks.</span>}
         </div>
       </Section>
-
-      {existing && (
-        <Section title="Coming up">
-          {existing.next_runs.length ? (
-            <ul className="space-y-1.5">
-              {existing.next_runs.map((t) => (
-                <li key={t} className="flex items-center justify-between text-[13px]">
-                  <span>{formatIn(t, existing.timezone)}</span>
-                  {can("operator") && (
-                    <button type="button" className="text-accent" onClick={() => skip.mutate({ occurrence: t, skip: true })}>
-                      Skip this one
-                    </button>
-                  )}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-[13px] text-ink-3">{existing.enabled ? "No more runs." : "Paused."}</p>
-          )}
-          {existing.skip_occurrences.length > 0 && (
-            <ul className="mt-3 space-y-1.5 border-t border-line/70 pt-3">
-              {existing.skip_occurrences.map((t) => (
-                <li key={t} className="flex items-center justify-between text-[13px] text-ink-3">
-                  <span className="line-through">{formatIn(t, existing.timezone)}</span>
-                  {can("operator") && (
-                    <button type="button" className="text-accent" onClick={() => skip.mutate({ occurrence: t, skip: false })}>
-                      Run it after all
-                    </button>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-          {existing.last_fired_at && (
-            <p className="mt-3 text-[12.5px] text-ink-3">
-              Last: {ago(existing.last_fired_at)}, {OUTCOME[existing.last_outcome ?? ""] ?? existing.last_outcome}.{" "}
-              {existing.last_run_id && (
-                <Link className="text-accent" to={`/runs/${existing.last_run_id}`}>
-                  Open the run
-                </Link>
-              )}
-            </p>
-          )}
-        </Section>
-      )}
     </fieldset>
   );
 }
@@ -391,10 +429,16 @@ export default function Schedules() {
   const isNew = !scheduleId && pathname.endsWith("/new");
   const q = useQuery({ queryKey: ["schedules", tenant?.tenant_id], queryFn: () => api.get<Schedule[]>("/api/schedules") });
   const tz = useQuery({ queryKey: ["schedule-defaults", tenant?.tenant_id], queryFn: () => api.get<S["DefaultsOut"]>("/api/schedules/defaults") });
-  const current = q.data?.find((s) => s.id === scheduleId);
-  useEffect(() => {
-    document.title = "Schedules · Oryn OS";
-  }, []);
+  const listed = q.data?.find((s) => s.id === scheduleId);
+  // The list leaves out schedules put away with their workflow; their address still works.
+  const one = useQuery({
+    queryKey: ["schedules", tenant?.tenant_id, scheduleId],
+    queryFn: () => api.get<Schedule>(`/api/schedules/${scheduleId}`),
+    enabled: !!scheduleId && !!q.data && !listed,
+    retry: false,
+  });
+  const current = listed ?? (scheduleId ? one.data : undefined);
+  usePageTitle("Schedules");
   const tenantTz = tz.data?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC";
 
   return (
@@ -405,29 +449,32 @@ export default function Schedules() {
         actions={
           can("admin") && (
             <Button variant="primary" onClick={() => nav("/schedules/new")}>
-              <Plus size={15} aria-hidden /> New scheduled task
+              <Plus size={15} aria-hidden /> <span>New<span className="max-sm:sr-only"> scheduled task</span></span>
             </Button>
           )
         }
       />
-      <ErrorNote error={q.error} />
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
-        <div className="card overflow-hidden">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+        <div className={cx("card overflow-hidden", (isNew || scheduleId) && "hidden lg:block")}>
           {q.isLoading ? (
             <Skeleton className="m-4 h-40" />
+          ) : q.error && !q.data ? (
+            <div className="p-4">
+              <ErrorNote error={q.error} what="The scheduled tasks" onRetry={q.refetch} />
+            </div>
           ) : q.data?.length ? (
             <ul aria-label="Scheduled tasks">
               {q.data.map((s) => (
                 <li key={s.id}>
                   <Link to={`/schedules/${s.id}`} className={cx("block border-b border-line/70 px-4 py-3 hover:bg-fill", s.id === scheduleId && "bg-fill")} aria-current={s.id === scheduleId ? "page" : undefined}>
                     <div className="flex items-baseline gap-2">
-                      <span className={cx("h-2 w-2 shrink-0 rounded-full", s.enabled ? "bg-clear" : "bg-idle")} aria-hidden />
+                      <span className={cx("h-2 w-2 shrink-0 rounded-full", s.enabled && !stoppedBy(s) ? "bg-clear" : "bg-idle")} aria-hidden />
                       <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold">{s.name}</span>
                       <span className="shrink-0 text-[12px] text-ink-3">{s.target === "workflow" ? "Workflow" : humanize(s.agent_role ?? "agent")}</span>
                     </div>
                     <p className="mt-0.5 pl-4 text-[12.5px] text-ink-3">
                       {s.description}
-                      {s.enabled ? (s.next_runs[0] ? ` · next ${formatIn(s.next_runs[0], s.timezone)}` : " · no more runs") : " · paused"}
+                      {stoppedBy(s) ? " · its workflow is off" : s.enabled ? (s.next_runs[0] ? ` · next ${formatIn(s.next_runs[0], s.timezone)}` : " · no more runs") : " · paused"}
                     </p>
                   </Link>
                 </li>
@@ -437,7 +484,14 @@ export default function Schedules() {
             <Empty title="Nothing scheduled yet">Schedule a workflow, or give an agent a goal to work on every morning, every hour, or on the last day of the month.</Empty>
           )}
         </div>
-        <div>
+        <div className="min-w-0 space-y-4">
+          {(isNew || scheduleId) && (
+            <div className="on-scene lg:hidden">
+              <Link to="/schedules" className="inline-flex items-center gap-1 text-[13px] text-accent">
+                <ChevronLeft size={15} aria-hidden /> All schedules
+              </Link>
+            </div>
+          )}
           {isNew ? (
             tz.isLoading ? (
               <Skeleton className="h-64" />
@@ -445,9 +499,20 @@ export default function Schedules() {
               <Editor key="new" tenantTz={tenantTz} />
             )
           ) : current ? (
-            <Editor key={`${current.id}:${current.cadence ? JSON.stringify(current.cadence) : ""}:${current.enabled}`} existing={current} tenantTz={tenantTz} />
+            <>
+              <DayToDay key={current.id} schedule={current} />
+              <Editor key={`${current.id}:${current.cadence ? JSON.stringify(current.cadence) : ""}`} existing={current} tenantTz={tenantTz} />
+            </>
+          ) : scheduleId && one.error ? (
+            one.error instanceof ApiError && one.error.status === 404 ? (
+              <Empty title="This scheduled task doesn't exist any more.">Someone may have deleted it. Runs it started are still under Runs.</Empty>
+            ) : (
+              <ErrorNote error={one.error} what="This scheduled task" onRetry={one.refetch} />
+            )
+          ) : scheduleId && !q.error ? (
+            <Skeleton className="h-64" />
           ) : (
-            <p className="px-2 py-8 text-center text-[13px] text-ink-3">Pick a task to see and change when it runs.</p>
+            <p className="hidden px-2 py-8 text-center text-[13px] text-ink-3 lg:block">Pick a task to see and change when it runs.</p>
           )}
         </div>
       </div>

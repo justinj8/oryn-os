@@ -13,7 +13,9 @@ router = APIRouter(prefix="/api", tags=["events"])
 
 
 async def stream_events(bus: EventBus, tenant_id: uuid.UUID, request: Any) -> AsyncIterator[dict[str, str]]:
-    async for ev in bus.subscribe(tenant_id):
+    # ``ready`` comes first: it opens the stream at once (a proxy holds the headers back until the first bytes),
+    # and after a dropped connection it tells the page to catch up on what it missed.
+    async for ev in bus.subscribe(tenant_id, announce=True):
         if await request.is_disconnected():
             break
         yield {"event": ev.type, "data": json.dumps(ev.model_dump(mode="json"))}

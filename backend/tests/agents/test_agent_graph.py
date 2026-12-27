@@ -37,7 +37,7 @@ async def test_sales_step_returns_pending_discount_approval(world, session_for) 
     out = await _run(session_for, t, _inp(t, run_id))
     assert out.status == "pending_action"
     assert out.pending_action.tool == "crm.apply_discount"
-    assert "discount 15% exceeds 10% policy" in out.pending_action.requirement.reasons
+    assert "a discount of 15% is over the 10% limit" in out.pending_action.requirement.reasons
     assert out.pending_action.idempotency_key.startswith(f"{run_id}:qualify:")
     assert [a.tool for a in out.executed_actions] == ["crm.upsert_contact", "crm.create_deal"]
     async with owner_session() as s:
