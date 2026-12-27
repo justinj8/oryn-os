@@ -62,7 +62,7 @@ rules and harder to explain. LLM self-assessment of risk: not auditable and not 
   function pure) and add one rule and one test row.
 
 ### 2. `next_escalation`: what happens when nobody answers
-`backend/oryn/policies/escalation.py:54`, tests in `backend/tests/policies/test_escalation.py`.
+`backend/oryn/policies/escalation.py:48`, tests in `backend/tests/policies/test_escalation.py`.
 
 **What it does.** On timeout it escalates to the next role up the ladder (operator → admin → owner),
 doubling the wait each time. The last people asked get at least a day (`wait_seconds`), then it auto-rejects.

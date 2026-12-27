@@ -17,9 +17,9 @@ interrupted less often. Then:
 """
 
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Literal
 
-from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
+from pydantic import BaseModel, Field
 
 from oryn.core.tenancy import Role
 from oryn.models import RequestKind
@@ -32,15 +32,9 @@ LAPSES = frozenset({RequestKind.action, RequestKind.gate, RequestKind.failure, R
 class EscalationPolicy(BaseModel):
     timeout_seconds: int = 3600
     ladder: tuple[Role, ...] = (Role.operator, Role.admin, Role.owner)
-    final_wait_seconds: int = Field(DAY, ge=0)  # the least the last people asked get before a request lapses
-
-    @model_serializer(mode="wrap")
-    def _omit_untouched_default(self, handler: SerializerFunctionWrapHandler) -> Any:
-        # Stored definitions stay as they were before this existed, unless someone set it.
-        data = handler(self)
-        if isinstance(data, dict) and self.final_wait_seconds == DAY:
-            data.pop("final_wait_seconds", None)
-        return data
+    # The least the last people asked get before a request lapses. Left out when it's the default, so definitions stored
+    # before this existed read back as they were.
+    final_wait_seconds: int = Field(DAY, ge=0, exclude_if=lambda v: v == DAY)
 
 
 @dataclass(frozen=True)
