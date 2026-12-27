@@ -47,6 +47,7 @@ from oryn.builder.approvals import (
     already_does,
     asked,
     cannot_read,
+    is_work,
     money_rules,
     once_approved,
     one_action,
@@ -81,6 +82,14 @@ EVENT_NAMES = {
     "schedule.daily": "Daily schedule",
     "schedule.monthly": "Monthly schedule",
     "schedule.interval": "Repeating schedule",
+}
+USUAL_AGENT = {  # who such work usually goes to; a schedule's goes to reporting
+    "lead.created": "sales",
+    "ticket.created": "support",
+    "invoice.overdue": "ops",
+    "call.received": "support",
+    "email.received": "support",
+    "message.received": "support",
 }
 NOUN_EVENTS = {
     "lead": "lead.created",
@@ -385,6 +394,17 @@ def _suggest(text: str) -> str:
     return f" The closest I know is '{close[0]}'." if close else ""
 
 
+def _give_to_an_agent(st: _State, text: str) -> str:
+    """How to ask for work that didn't say who does it. The agent named is one the workspace has."""
+    if not is_work(text):
+        return ""
+    who = USUAL_AGENT.get(st.trigger or "", "reporting")
+    if st.agents and who not in st.agents.values():
+        who = next(iter(st.agents.values()))
+    name = "billing" if who == "ops" else who.replace("_", " ")
+    return f" If an agent should do it, say which: 'have the {name} agent {text[:1].lower()}{text[1:]}'."
+
+
 # ------------------------------------------------------------------ reading one clause
 def _read_agent(st: _State, t: str) -> _Read | None:
     m = R_AGENT.match(t) or R_AGENT_SHOULD.match(t)
@@ -487,7 +507,8 @@ def _read_clause(st: _State, t: str) -> _Read | None:
         problem = None if value > 0 else "A spending limit has to be more than $0."
         return _Read("limit", t, limit=value, problem=problem)
     if msg := message(t, st.quotes, st.me, st.trigger, st.booked):
-        read = _Read("notify", t, msg.step, base=f"notify_{msg.step.get('channel')}", problem=msg.why)
+        why = msg.why + _give_to_an_agent(st, st.words(t)) if msg.unknown and msg.why else msg.why
+        read = _Read("notify", t, msg.step, base=f"notify_{msg.step.get('channel')}", problem=why)
         if msg.extra:
             reason = "The ready-made message doesn't say that. Write it yourself with 'saying …'."
             if "message" in msg.step:
@@ -737,7 +758,7 @@ def _clause(st: _State, text: str, into: list) -> None:
         return
     said = st.words(t)
     st.clauses.append(ClauseMatch(text=said, rule=None))
-    st.skip(t, f"Didn't understand: '{said}' — it was not added.{_suggest(said)}")
+    st.skip(t, f"Didn't understand: '{said}' — it was not added.{_suggest(said) or _give_to_an_agent(st, said)}")
 
 
 def _steps(st: _State, text: str, into: list) -> None:

@@ -203,6 +203,11 @@ def _stems(text: str) -> list[str]:
     return [_stem(w) for w in re.findall(r"[a-z][\w'-]*", text, re.I) if w.lower() not in _SMALL]
 
 
+def is_work(text: str) -> bool:
+    """Whether a clause asks for something an agent could be given: 'qualify them', 'send a quote'."""
+    return bool(words := _stems(text)) and words[0] in _PREPARE | _DO | {"propos", "remind", "handl", "updat"}
+
+
 def one_action(goal: str) -> bool:
     """Whether a goal asks for a single thing: 'send a quote', not 'qualify the lead and send a quote'."""
     return len([p for p in _PARTS.split(goal) if p.strip() and not _NOT.match(p)]) == 1

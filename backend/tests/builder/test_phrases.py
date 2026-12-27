@@ -786,6 +786,25 @@ def test_it_suggests_the_closest_phrase_it_knows() -> None:
     assert "Did you mean the sales agent?" in r.warnings[0]
 
 
+def test_work_that_names_nobody_says_how_to_give_it_to_an_agent() -> None:
+    def hint(text: str, agents: list[tuple[str, str]] | None = None) -> list[str]:
+        return [x.reason for x in compile_offline(text, agents).left_out]
+
+    [qualify, quote] = hint(LEAD + "qualify them. Then send a quote.")
+    assert qualify.endswith("If an agent should do it, say which: 'have the sales agent qualify them'.")
+    assert quote.endswith("If an agent should do it, say which: 'have the sales agent send a quote'.")
+    assert "have the support agent draft a reply" in hint("When a ticket comes in, draft a reply.")[0]
+    assert "have the sales agent propose a quote" in hint(LEAD + "propose a quote.")[0]
+    assert "have the billing agent call them" in hint("When an invoice is overdue, call them.")[0]
+    assert "have the front desk agent qualify them" in hint(LEAD + "qualify them.", [("front_desk", "Front desk")])[0]
+    # What it suggests is something it can read.
+    assert steps(LEAD + "have the sales agent qualify them. Then have the sales agent send a quote.") == [
+        "sales: Qualify them",
+        "sales: Send a quote",
+    ]
+    assert "agent" not in hint(LEAD + "do a backflip.")[0]
+
+
 def test_it_never_suggests_what_was_ruled_out() -> None:
     r = draft(LEAD + "have the sales agent qualify it. Do not email them a follow up.")
     assert steps(LEAD + "have the sales agent qualify it. Do not email them a follow up.") == ["sales: Qualify it"]

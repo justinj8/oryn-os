@@ -363,6 +363,7 @@ class Message:
     step: dict[str, Any]
     why: str | None = None
     extra: str | None = None  # words the ready-made message won't say
+    unknown: bool = False  # nothing ready-made says it, but an agent might
 
 
 def _written(step: dict[str, Any], words: str, around: tuple[str, str], *, known: bool) -> Message:
@@ -460,4 +461,4 @@ def message(text: str, quotes: list[str], me: str | None, event: str | None, boo
         )
     if _TEAM_WORDS.search(what):
         return Message(step, "A summary is for your team. Say who gets it: 'email the owner a summary'.")
-    return Message(step, f"There's no ready-made message for that. {SAY_IT}")
+    return Message(step, f"There's no ready-made message for that. {SAY_IT}", unknown=True)
