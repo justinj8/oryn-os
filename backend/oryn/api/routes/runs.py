@@ -160,8 +160,8 @@ async def list_runs(
     before: datetime | None = None,
     ctx: TenantContext = Depends(require_role(Role.viewer)),
 ) -> RunPage:
-    limit = max(1, min(limit, 200))
     """Real runs, newest first. Practice runs and rehearsals are only on the pages that started them."""
+    limit = max(1, min(limit, 200))
     stmt = select(Run).where(Run.kind != "practice").order_by(Run.started_at.desc()).limit(limit + 1)
     if status_:
         stmt = stmt.where(Run.status == status_)

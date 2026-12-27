@@ -4,11 +4,16 @@ import asyncio
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select
+import pytest
+from sqlalchemy import func, select, text
+from temporalio.service import RPCError
 
-from oryn.core.db import owner_session
+from oryn.core.db import owner_session, tenant_session
 from oryn.core.tenancy import Role
 from oryn.models import Agent, Approval, AuditLog, Event, Outcome, Run, RunStatus, SbMessage
+from oryn.services import rehearsals
+from oryn.services.recovery import recover
+from oryn.workflows.dsl import WorkflowDefinition
 from tests.agents.conftest import LEAD
 from tests.factories import auth_headers, make_member, make_tenant
 from tests.orchestration.wf_helpers import worker
@@ -218,3 +223,26 @@ async def test_the_example_never_shows_a_real_customer_until_somebody_picks_one(
     assert "campaign" in [f["path"] for f in out["fields"]]
     # Only events that would have started it, newest first, by name.
     assert [(e["label"], e["payload"]) for e in out["past_events"]] == [("Marta Quist", real)]
+
+
+async def test_a_rehearsal_cannot_be_turned_into_a_real_run(api, temporal_env, tenant, acts):
+    """ "Run again" and picking up after a crash both start real runs. Neither may start one from a rehearsal."""
+    h = await _admin(tenant)
+    wid = await make_workflow(tenant, LEADS)
+    async with worker(temporal_env.client, acts):
+        out = await _rehearse(api, h, {"example": LEAD}, f"/api/workflows/{wid}/rehearse")
+    seen = (await api.get(f"/api/runs/{out['run_id']}", headers=h)).json()
+    assert seen["rerunnable"] is False
+    assert (await api.post(f"/api/runs/{out['run_id']}/rerun", headers=h, json={})).status_code == 422
+    assert await _count(Run) == 1
+
+    async with tenant_session(tenant.id) as s:  # saved, and then the process died before starting it
+        lost = rehearsals.begin(s, tenant.id, None, WorkflowDefinition.model_validate(LEADS), LEAD, "approve", wid)
+    async with owner_session() as s:
+        await s.execute(text("update runs set created_at = created_at - interval '5 minutes'"))
+    await recover(temporal_env.client, tenant.id)
+    async with owner_session() as s:
+        run = await s.get(Run, lost.run_id)
+    assert run.status == RunStatus.failed and run.ended_at
+    with pytest.raises(RPCError):  # nothing by that id was ever started
+        await temporal_env.client.get_workflow_handle(run.temporal_workflow_id).describe()
