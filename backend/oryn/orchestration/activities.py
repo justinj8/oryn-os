@@ -513,6 +513,8 @@ class OrynActivities:
                 s.add(SbActionLog(tenant_id=inp.tenant_id, tool="channel_message", idempotency_key=key, result={}))
             if inp.said_by:
                 handovers.sign(s, inp.tenant_id, message_id, inp.said_by)
+            if inp.held_by:
+                await handovers.unread(s, inp.held_by, since=None if inp.said_by else clock.now())
             conv = await s.get(Conversation, inp.conversation_id)
             if conv:
                 conv.last_message_at = clock.now()

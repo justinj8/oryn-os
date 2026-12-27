@@ -5,7 +5,7 @@ chat back or closes it, and if the chat ends first the request closes itself wit
 
 import uuid
 from collections.abc import Iterable, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,6 +18,7 @@ from oryn.orchestration.models import EndHandOverInput, FlagForHumanInput, SaidB
 HAND_BACK, DONE = "hand_back", "done"
 QUOTED = 30  # how many of the messages exchanged meanwhile the agent is shown, the latest
 QUOTED_CHARS = 1000
+UNREAD_FOR = timedelta(seconds=5)  # a message this new can't have been read by the person closing the chat
 
 
 # ------------------------------------------------------------------ the request
@@ -91,6 +92,18 @@ async def close_request(s: AsyncSession, inp: EndHandOverInput, now: datetime) -
     if closed:
         return True, " ".join([*(f"{r.rstrip('.')}." for r in a.risk_reasons), inp.because or ""]).strip()
     return closed, f"{name or 'Someone'} took over and finished it.{f' {a.comment}' if a.comment else ''}"
+
+
+async def unread(s: AsyncSession, request_id: uuid.UUID, since: datetime | None) -> None:
+    """Note when the customer last wrote on this request; None once a person has answered them."""
+    a = await s.get(Approval, request_id)
+    if a is not None and a.status == ApprovalStatus.pending:
+        a.context = {**(a.context or {}), "unread_since": since.isoformat() if since else None}
+
+
+def has_just_written(a: Approval, now: datetime) -> bool:
+    since = (a.context or {}).get("unread_since")
+    return since is not None and now - datetime.fromisoformat(since) < UNREAD_FOR
 
 
 # ------------------------------------------------------------------ what was said, and by whom

@@ -2,13 +2,17 @@
 
 import asyncio
 import uuid
+from dataclasses import dataclass
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import select
+from temporalio import activity
 
 from oryn.core.db import owner_session
 from oryn.llm.replay.provider import ReplayProvider
 from oryn.models import AgentThread, Approval, Conversation, Outcome, RequestKind, Run, SbInvoice, SbMessage
+from oryn.orchestration.activities import OrynActivities
 from oryn.orchestration.client import get_task_queue
 from oryn.orchestration.conversation_workflow import (
     CONNECTING,
@@ -19,6 +23,7 @@ from oryn.orchestration.conversation_workflow import (
     ConversationWorkflow,
     UserMessage,
 )
+from oryn.orchestration.models import ChannelMessageInput
 from oryn.services.approvals import DecisionError, decide
 from oryn.services.conversations import get_or_create_conversation, send_message
 from oryn.services.replies import reply_to_customer
@@ -468,6 +473,77 @@ async def test_handed_back_offline(temporal_env, tenant, acts, priya) -> None:
         assert "within 30 days" in (await transcript())[-1]
 
 
+# ------------------------------------------------------------------ closing while the customer is writing
+@pytest.mark.parametrize("writes_first", [True, False])
+async def test_a_message_that_meets_the_chat_closing_is_answered_in_a_new_one(
+    temporal_env, tenant, acts, llm, priya, writes_first
+) -> None:
+    """The person's goodbye was still going out. What the customer wrote meanwhile was promised an answer from a
+    person who had closed the chat, or left a request behind that nobody could answer."""
+
+    @dataclass
+    class SendsSlowly(OrynActivities):
+        @activity.defn(name="channel_message")
+        async def channel_message(self, inp: ChannelMessageInput) -> None:
+            if inp.said_by and inp.body == "All sorted, bye":
+                sending.set()
+                await let_go.wait()
+            await OrynActivities.channel_message(self, inp)
+
+    sending, let_go = asyncio.Event(), asyncio.Event()
+    c = temporal_env.client
+    async with worker(c, SendsSlowly(llm, acts.memory, acts.bus, acts.registry, acts.settings)):
+        await say(temporal_env, tenant, "I want a person")
+        first = await request()
+        goodbye = asyncio.create_task(reply_to_customer(c, priya, first.id, "All sorted, bye", "m1"))
+        await sending.wait()
+        if writes_first:
+            late = asyncio.create_task(say(temporal_env, tenant, "one more: another person please"))
+            await asyncio.sleep(0.5)
+        await decide(c, priya, first.id, True, None, choice="done")
+        if not writes_first:
+            await asyncio.sleep(0.5)
+            late = asyncio.create_task(say(temporal_env, tenant, "one more: another person please"))
+        await asyncio.sleep(0.5)
+        let_go.set()
+        await goodbye
+        assert (await late).text == CONNECTING  # the agent read it, and asked for a person again
+        assert [a.status for a in await _customer_requests()] == ["approved", "pending"]
+        second = (await _customer_requests())[1]
+        await reply_to_customer(c, priya, second.id, "Priya here again", "m2")  # and it can be answered
+        assert (await transcript())[-1] == "out: Priya here again"
+
+
+async def test_a_person_closing_a_chat_is_told_that_the_customer_has_just_written(
+    temporal_env, tenant, acts, llm, priya
+) -> None:
+    """It landed just before the click, so they can't have read it, and nobody ever answered it."""
+    c = temporal_env.client
+    async with worker(c, with_llm(acts, llm)):
+        await say(temporal_env, tenant, "I want a person")
+        a = await request()
+        await reply_to_customer(c, priya, a.id, "All sorted, bye", "m1")
+        await say(temporal_env, tenant, "wait, one more question")
+        with pytest.raises(DecisionError, match="The customer has just written again") as e:
+            await decide(c, priya, a.id, True, None, choice="done")
+        assert e.value.status_code == 409 and (await request()).status == "pending"
+        await reply_to_customer(c, priya, a.id, "Yes, on Sundays too", "m2")
+        await decide(c, priya, a.id, True, None, choice="done")  # answered, so there's nothing more to read
+        assert await (await handle(temporal_env)).result() == "ended"
+
+
+async def test_a_message_the_person_had_time_to_read_does_not_keep_them_from_closing(
+    temporal_env, tenant, acts, llm, priya, monkeypatch
+) -> None:
+    monkeypatch.setattr("oryn.services.handovers.UNREAD_FOR", timedelta(0))
+    c = temporal_env.client
+    async with worker(c, with_llm(acts, llm)):
+        await say(temporal_env, tenant, "I want a person")
+        await say(temporal_env, tenant, "never mind")
+        await decide(c, priya, (await request()).id, True, None, choice="done")
+        assert await (await handle(temporal_env)).result() == "ended"
+
+
 # ------------------------------------------------------------------ replies that can't be delivered
 EMAIL = {"channel": "email", "ext": "ann@example.com", "address": "ann@example.com"}
 NOT_TAKEN = "The mail server wouldn't take email for ann@example.com."
@@ -499,7 +575,7 @@ async def _asks_to_tell_them(text: str, already: int = 0) -> Approval:
 
 
 async def test_a_decision_that_cannot_be_delivered_goes_to_a_person(
-    temporal_env, tenant, acts, invoice, mail, priya
+    temporal_env, tenant, acts, invoice, mail, priya, monkeypatch
 ) -> None:
     """The refund was made and nobody ever told the customer, or anyone else, that they hadn't heard."""
 
@@ -516,6 +592,7 @@ async def test_a_decision_that_cannot_be_delivered_goes_to_a_person(
         a = await _asks_to_tell_them("Your refund is on its way.")
         assert not any("on its way" in line for line in await transcript())  # it doesn't look as if it was sent
         assert (await say(temporal_env, tenant, "any news?", **EMAIL)).status == "with_person"
+        monkeypatch.setattr("oryn.services.handovers.UNREAD_FOR", timedelta(0))
         await decide(c, priya, a.id, True, "Called them", choice="done")
         h = await handle(temporal_env)
         assert await h.result() == "ended"

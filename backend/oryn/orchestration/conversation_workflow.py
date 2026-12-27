@@ -16,7 +16,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 from temporalio import workflow
-from temporalio.exceptions import ActivityError
+from temporalio.exceptions import ActivityError, ApplicationError
 from temporalio.exceptions import CancelledError as TemporalCancelledError
 
 with workflow.unsafe.imports_passed_through():
@@ -197,6 +197,7 @@ class ConversationWorkflow:
                 return self.replies[msg.message_id]
             if self.cancelled:  # it was waiting its turn when the chat was cancelled
                 return AgentReply(text=CLOSED, status="ended")
+            await self._meets_the_end()
             self.last_activity = workflow.now()
             reply = await (self._pass_on(msg) if self.person else self._turn(msg))
             self.replies[msg.message_id] = reply
@@ -221,7 +222,8 @@ class ConversationWorkflow:
         async with self.lock:
             if self.person is None or self.person.request_id != msg.approval_id or self.closed:
                 return False
-            await self._log("out", msg.text, f"person:{msg.message_id}", deliver=True, said_by=msg.said_by)
+            mid, request = f"person:{msg.message_id}", msg.approval_id
+            await self._log("out", msg.text, mid, deliver=True, said_by=msg.said_by, held_by=request)
             self.person = self.person.model_copy(
                 update={"unanswered": [], "owes_reply": False, "told": True, "tell_more_at": None}
             )
@@ -242,7 +244,13 @@ class ConversationWorkflow:
         )
 
     async def _log(
-        self, direction: str, body: str, mid: str, deliver: bool = False, said_by: SaidBy | None = None
+        self,
+        direction: str,
+        body: str,
+        mid: str,
+        deliver: bool = False,
+        said_by: SaidBy | None = None,
+        held_by: uuid.UUID | None = None,
     ) -> None:
         assert self.inp
         await self._quick(
@@ -257,6 +265,7 @@ class ConversationWorkflow:
                 message_id=mid,
                 deliver=deliver,
                 said_by=said_by,
+                held_by=held_by,
             ),
         )
 
@@ -419,10 +428,19 @@ class ConversationWorkflow:
             await self._hand_to_person(why)
             return False
 
+    async def _meets_the_end(self) -> None:
+        """A message whose turn comes after a person closed the chat isn't for them any more: it's refused like any
+        message to a closed chat, which opens a new one, and the agent answers it there."""
+        done = self._settled()
+        if done is not None and not _hands_back(done) and workflow.patched("closed-while-waiting"):
+            await self._carry_out(done)
+        if self.closed and workflow.patched("closed-while-waiting"):
+            raise ApplicationError("conversation is closed")
+
     async def _pass_on(self, msg: UserMessage) -> AgentReply:
         """A message for the person who has the chat: kept for them, and answered by them."""
         assert self.inp and self.person
-        await self._log("in", msg.text, msg.message_id)
+        await self._log("in", msg.text, msg.message_id, held_by=self.person.request_id)
         call = self.inp.channel == "voice"  # silence on the phone sounds like a dropped call
         text = PASSED_ON if call else "" if self.person.told else PERSON_WILL_REPLY
         if text:
@@ -476,29 +494,33 @@ class ConversationWorkflow:
     async def _person_settled(self, sig: ApprovalDecisionSignal) -> None:
         """They handed the chat back to the agent, or closed it as done."""
         async with self.lock:  # what they and the customer were just writing comes first
-            person = self.person
-            if person is None or person.request_id != sig.approval_id or self.cancelled:
-                return
-            self.person = None
-            self.last_activity = workflow.now()
-            if (sig.response or {}).get("choice") != HAND_BACK:
-                # Something else a person is deciding for this customer still gets carried out and told to them.
-                self.closed = not self._busy()
-                self.escalated = await self._end_hand_over(person, RunStatus.escalated)
-                return
-            self.handed_back = True
-            await self._end_hand_over(person, RunStatus.running)
-            if not person.unanswered and not sig.comment:
-                return  # nothing to say until the customer writes
-            who, text = self._speaker(), "\n\n".join(person.unanswered) or None
-            try:
-                out = await self._agent(who, text, handed_back=person.request_id)
-                reply = await self._settle(who, out, text, handed_back=person.request_id)
-            except ActivityError as e:
-                await self._hand_to_person(f"The agent couldn't pick this up again: {activity_message(e)}", text)
-                reply = AgentReply(text=SOMETHING_WRONG, status="escalated")
-            sent = await self._deliver(reply, f"back:{person.request_id}")
-            self._remember(text or "", reply.text if sent else "")
+            await self._carry_out(sig)
+
+    async def _carry_out(self, sig: ApprovalDecisionSignal) -> None:
+        """The caller holds the lock."""
+        person = self.person
+        if person is None or person.request_id != sig.approval_id or self.cancelled:
+            return
+        self.person = None
+        self.last_activity = workflow.now()
+        if not _hands_back(sig):
+            # Something else a person is deciding for this customer still gets carried out and told to them.
+            self.closed = not self._busy()
+            self.escalated = await self._end_hand_over(person, RunStatus.escalated)
+            return
+        self.handed_back = True
+        await self._end_hand_over(person, RunStatus.running)
+        if not person.unanswered and not sig.comment:
+            return  # nothing to say until the customer writes
+        who, text = self._speaker(), "\n\n".join(person.unanswered) or None
+        try:
+            out = await self._agent(who, text, handed_back=person.request_id)
+            reply = await self._settle(who, out, text, handed_back=person.request_id)
+        except ActivityError as e:
+            await self._hand_to_person(f"The agent couldn't pick this up again: {activity_message(e)}", text)
+            reply = AgentReply(text=SOMETHING_WRONG, status="escalated")
+        sent = await self._deliver(reply, f"back:{person.request_id}")
+        self._remember(text or "", reply.text if sent else "")
 
     def _add_pending(self, approval_id: Any, requested: dict[str, Any]) -> None:
         self.pending_approvals.append(approval_id)
@@ -718,6 +740,10 @@ class ConversationWorkflow:
         reply = await self._settle(who, await self._agent(who, msg.text), msg.text)
         await self._record_turn(msg, reply)
         return reply
+
+
+def _hands_back(sig: ApprovalDecisionSignal) -> bool:
+    return (sig.response or {}).get("choice") == HAND_BACK
 
 
 def _recap(said: str, reply: str, person: str = "") -> list[str]:
