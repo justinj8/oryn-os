@@ -10,7 +10,6 @@ from oryn.api.deps import TenantContext, require_role
 from oryn.core.db import tenant_session
 from oryn.core.tenancy import Role
 from oryn.models import Agent, Approval, ApprovalStatus, Run, Schedule, Workflow
-from oryn.services.inputs import Plain
 from oryn.services.run_search import run_matches, text_matches
 from oryn.services.schedules import describe_schedule
 
@@ -27,7 +26,7 @@ class SearchHit(BaseModel):
 
 @router.get("/search", response_model=list[SearchHit])
 async def search(
-    q: Annotated[str, Query(max_length=200), Plain] = "",
+    q: Annotated[str, Query(max_length=200)] = "",
     limit: int = Query(5, ge=1, le=20, description="Maximum hits per kind"),
     ctx: TenantContext = Depends(require_role(Role.viewer)),
 ) -> list[SearchHit]:

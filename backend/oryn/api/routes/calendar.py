@@ -8,7 +8,7 @@ an operator keeps agents from booking into it.
 
 import uuid
 from datetime import UTC, date, datetime, timedelta
-from typing import Annotated, Literal
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field, model_validator
@@ -21,7 +21,6 @@ from oryn.core.tenancy import Role
 from oryn.models import Approval, ApprovalStatus, Run, RunStatus, SbCalendarEvent, Schedule, Workflow
 from oryn.scheduling.cadence import CadenceError, zone
 from oryn.services import schedules as svc
-from oryn.services.inputs import Plain
 
 router = APIRouter(prefix="/api/calendar", tags=["calendar"])
 
@@ -222,9 +221,7 @@ async def calendar(
 
 
 @router.post("/blocks", response_model=BlockOut, status_code=201)
-async def block_time(
-    body: Annotated[BlockIn, Plain], ctx: TenantContext = Depends(require_role(Role.operator))
-) -> BlockOut:
+async def block_time(body: BlockIn, ctx: TenantContext = Depends(require_role(Role.operator))) -> BlockOut:
     async with tenant_session(ctx.tenant_id) as s:
         overlaps = (
             await s.execute(

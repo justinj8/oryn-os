@@ -14,7 +14,6 @@ from oryn.core.tenancy import Role
 from oryn.models import Approval, ApprovalStatus, Run
 from oryn.orchestration.client import temporal_client
 from oryn.services.approvals import DecisionError, decide
-from oryn.services.inputs import Plain
 from oryn.services.replies import NO_CUSTOMER, reply_to_customer
 from oryn.services.waiting_chat import WaitingChat, chat_of, waiting_chat
 
@@ -66,7 +65,7 @@ async def _one(ctx: TenantContext, approval_id: uuid.UUID) -> ApprovalOut:
 @router.post("/approvals/{approval_id}/decision", response_model=ApprovalOut)
 async def decide_route(
     approval_id: uuid.UUID,
-    body: Annotated[DecisionIn, Plain],
+    body: DecisionIn,
     ctx: TenantContext = Depends(require_role(Role.operator)),
     client: Client = Depends(temporal_client),
 ) -> ApprovalOut:
@@ -88,7 +87,7 @@ async def decide_route(
 
 # ------------------------------------------------------------------ a customer waiting for a person
 class ReplyIn(BaseModel):
-    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000), Plain]
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
     # Made by the page once per reply, so pressing send twice, or again after a lost connection, sends it once.
     message_id: str = Field(min_length=1, max_length=100)
 

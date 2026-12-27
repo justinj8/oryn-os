@@ -1,5 +1,6 @@
 """Operator features: period comparison, re-running a run, the activity feed and system status."""
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -126,6 +127,59 @@ async def test_rerun_is_idempotent_per_key(api, tenant, temporal_env, acts) -> N
         first = (await api.post(f"/api/runs/{rid}/rerun", headers=h)).json()["run_ids"]
         second = (await api.post(f"/api/runs/{rid}/rerun", headers=h)).json()["run_ids"]
         assert first == second and len(first) == 1
+
+
+async def _scheduled(api, tenant, acts, h: dict) -> tuple[str, str]:
+    """A schedule that asks an admin before each run, and a run of it that ended."""
+    wf = await make_workflow(tenant, GOLDEN)
+    body = {
+        "name": "Weekly price email",
+        "workflow_id": str(wf),
+        "payload": LEAD,
+        "cadence": {"kind": "daily", "times": ["09:00"]},
+        "require_approval": True,
+        "approval_role": "admin",
+    }
+    r = await api.post("/api/schedules", json=body, headers=h)
+    assert r.status_code == 201, r.text
+    sid = r.json()["id"]
+    rid = (await api.post(f"/api/schedules/{sid}/run-now", headers=h)).json()["run_id"]
+    async with owner_session() as s:
+        run = await s.get(Run, uuid.UUID(rid))
+        run.status, run.ended_at = RunStatus.failed, datetime.now(UTC)
+    return sid, rid
+
+
+async def test_running_a_scheduled_run_again_asks_again(api, tenant, temporal_env, acts) -> None:
+    op, admin = await make_member(tenant, Role.operator), await make_member(tenant, Role.admin)
+    _, rid = await _scheduled(api, tenant, acts, auth_headers(admin, tenant))
+    h = {**auth_headers(op, tenant), "Idempotency-Key": "click-1"}
+    clicks = await asyncio.gather(*(api.post(f"/api/runs/{rid}/rerun", headers=h) for _ in range(2)))
+    assert [r.status_code for r in clicks] == [202, 202], [r.text for r in clicks]
+    assert clicks[0].json()["run_ids"] == clicks[1].json()["run_ids"]
+    assert sorted(r.json()["created"] for r in clicks) == [False, True]
+    async with worker(temporal_env.client, acts):
+        waiting = await _until_asked(tenant)
+        assert "Go ahead with the scheduled" in waiting.description and waiting.min_role == Role.admin
+        await api.post(f"/api/runs/{waiting.run_id}/cancel", headers=auth_headers(admin, tenant))
+
+
+async def _until_asked(tenant) -> Approval:
+    for _ in range(100):
+        async with owner_session() as s:
+            q = select(Approval).join(Run).where(Approval.tenant_id == tenant.id, Run.title.like("Weekly%"))
+            for a in (await s.execute(q.where(Run.started_by_user_id.is_not(None), Run.status != "failed"))).scalars():
+                return a
+        await asyncio.sleep(0.1)
+    raise AssertionError("nobody was asked")
+
+
+async def test_a_run_whose_schedule_is_gone_cannot_be_run_again(api, tenant, temporal_env, acts) -> None:
+    h = auth_headers(await make_member(tenant, Role.admin), tenant)
+    sid, rid = await _scheduled(api, tenant, acts, h)
+    assert (await api.delete(f"/api/schedules/{sid}", headers=h)).status_code == 204
+    r = await api.post(f"/api/runs/{rid}/rerun", headers=h)
+    assert r.status_code == 409 and "schedule" in r.json()["detail"]
 
 
 async def test_rerun_refuses_runs_still_in_flight(api, tenant) -> None:

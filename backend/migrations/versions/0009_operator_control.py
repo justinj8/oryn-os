@@ -137,17 +137,17 @@ def _no_double_bookings() -> None:
     op.execute(
         """
         UPDATE sb_calendar_events a SET overlap_ok = true
-        WHERE a.kind = 'booking' AND a.status = 'confirmed' AND EXISTS (
+        WHERE a.kind = 'booking' AND a.status = 'confirmed' AND a.ends_at > a.starts_at AND EXISTS (
           SELECT 1 FROM sb_calendar_events b
           WHERE b.tenant_id = a.tenant_id AND b.id <> a.id AND b.kind = 'booking' AND b.status = 'confirmed'
-            AND tstzrange(a.starts_at, a.ends_at) && tstzrange(b.starts_at, b.ends_at))
+            AND b.ends_at > b.starts_at AND a.starts_at < b.ends_at AND b.starts_at < a.ends_at)
         """
     )
     op.execute(
         """
         ALTER TABLE sb_calendar_events ADD CONSTRAINT ex_sb_calendar_events_no_overlap
         EXCLUDE USING gist (tenant_id WITH =, tstzrange(starts_at, ends_at) WITH &&)
-        WHERE (status = 'confirmed' AND kind = 'booking' AND NOT overlap_ok)
+        WHERE (status = 'confirmed' AND kind = 'booking' AND ends_at > starts_at AND NOT overlap_ok)
         """
     )
 

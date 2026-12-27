@@ -327,6 +327,13 @@ async def test_an_address_that_does_not_exist_is_tried_once_and_holds_up_nobody(
     assert mail.tried == before
 
 
+async def test_a_mistyped_address_holds_up_nobody(mail, tenant, run_row, acts) -> None:
+    await make_member(tenant, Role.owner, "maria@acme..test")
+    zoe = await make_member(tenant, Role.owner, "zoe@acme.test")
+    await ActivityEnvironment().run(acts.request_approval, ask(tenant, run_row, min_role=Role.owner))
+    assert recipients(mail) == [zoe.email]
+
+
 async def test_a_mail_server_that_hangs_does_not_hold_up_the_work(
     mail, tenant, run_row, acts, team, monkeypatch
 ) -> None:

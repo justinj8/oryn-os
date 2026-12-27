@@ -322,7 +322,8 @@ class OrynActivities:
         decided it, nothing changes and their decision is returned (decisions win races)."""
         clock = OffsetClock(inp.time_offset_seconds)
         async with tenant_session(inp.tenant_id) as s:
-            a = await s.get(Approval, inp.approval_id)
+            # Locked, so a person deciding at this very moment is waited for rather than overwritten.
+            a = await s.get(Approval, inp.approval_id, with_for_update=True)
             if a is None:
                 return "missing"
             if a.status != ApprovalStatus.pending:

@@ -80,6 +80,8 @@ _WORDS: dict[str, Callable[[str, Facts, Facts], str]] = {
     "run.rerun": lambda n, b, a: f"ran {n} again",
     "schedule.created": lambda n, b, a: f"created the schedule {n}",
     "schedule.updated": lambda n, b, a: _changed(n, a),
+    "schedule.paused": lambda n, b, a: f"paused the schedule {n}",
+    "schedule.resumed": lambda n, b, a: f"resumed the schedule {n}",
     "schedule.deleted": lambda n, b, a: f"deleted the schedule {n}",
     "schedule.run_now": lambda n, b, a: f"ran {n} straight away",
     "schedule.skipped": lambda n, b, a: f"skipped one run of {n}",

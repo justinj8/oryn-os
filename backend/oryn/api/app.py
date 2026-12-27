@@ -4,7 +4,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from oryn import __version__
-from oryn.api.limits import BodyLimit
+from oryn.api.limits import RequestLimits
 from oryn.api.routes import (
     activity,
     admin,
@@ -37,7 +37,7 @@ def create_app() -> FastAPI:
     configure_logging()
     get_settings()  # refuses to start in production with the published secrets
     app = FastAPI(title="Oryn OS", version=__version__)
-    app.add_middleware(BodyLimit)
+    app.add_middleware(RequestLimits)
 
     @app.exception_handler(Exception)
     async def unplanned(request: Request, exc: Exception) -> JSONResponse:

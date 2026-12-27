@@ -1705,7 +1705,7 @@
           "runs"
         ],
         "summary": "Rerun",
-        "description": "Start the run's workflow again from the event that started it, on the workflow's current version.\n\nThe replay is a new event (source ``rerun``) under its own idempotency key, so a double click with\nthe same ``Idempotency-Key`` starts one run, and the person re-running it counts as its starter:\nthey can't approve its risky actions themselves.",
+        "description": "Start the run's workflow again from the event that started it, on the workflow's current version.\n\nThe replay is a new event (source ``rerun``) under its own idempotency key, so a double click with\nthe same ``Idempotency-Key`` starts one run, and the person re-running it counts as its starter:\nthey can't approve its risky actions themselves. A scheduled run goes back through its schedule, so if\nthat asks a person before each run, it asks again.",
         "operationId": "rerun_api_runs__run_id__rerun_post",
         "parameters": [
           {
@@ -2631,6 +2631,7 @@
             "required": true,
             "schema": {
               "type": "string",
+              "maxLength": 100,
               "title": "Session Id"
             }
           }
@@ -2690,6 +2691,7 @@
             "required": true,
             "schema": {
               "type": "string",
+              "maxLength": 100,
               "title": "Session Id"
             }
           }
@@ -4274,6 +4276,8 @@
             "required": true,
             "schema": {
               "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1,
               "title": "Version"
             }
           },
@@ -4360,7 +4364,9 @@
             "schema": {
               "anyOf": [
                 {
-                  "type": "integer"
+                  "type": "integer",
+                  "maximum": 2147483647,
+                  "minimum": 1
                 },
                 {
                   "type": "null"
@@ -4376,7 +4382,9 @@
             "schema": {
               "anyOf": [
                 {
-                  "type": "integer"
+                  "type": "integer",
+                  "maximum": 2147483647,
+                  "minimum": 1
                 },
                 {
                   "type": "null"
@@ -5616,6 +5624,8 @@
             "required": true,
             "schema": {
               "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1,
               "title": "Version"
             }
           },
@@ -5845,6 +5855,8 @@
             "required": false,
             "schema": {
               "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
               "default": 200,
               "title": "Limit"
             }
@@ -11854,7 +11866,7 @@
           "email": {
             "type": "string",
             "maxLength": 320,
-            "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$",
+            "pattern": "^[^@\\s,;<>]+@[^@\\s,;<>.]+(\\.[^@\\s,;<>.]+)+$",
             "title": "Email"
           },
           "role": {
@@ -13577,6 +13589,7 @@
         "properties": {
           "version": {
             "type": "integer",
+            "maximum": 2147483647.0,
             "minimum": 1.0,
             "title": "Version"
           }

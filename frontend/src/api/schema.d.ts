@@ -414,7 +414,8 @@ export interface paths {
          *
          *     The replay is a new event (source ``rerun``) under its own idempotency key, so a double click with
          *     the same ``Idempotency-Key`` starts one run, and the person re-running it counts as its starter:
-         *     they can't approve its risky actions themselves.
+         *     they can't approve its risky actions themselves. A scheduled run goes back through its schedule, so if
+         *     that asks a person before each run, it asks again.
          */
         post: operations["rerun_api_runs__run_id__rerun_post"];
         delete?: never;
