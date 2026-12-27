@@ -11,12 +11,14 @@ import { ago, num } from "@/lib/format";
 
 export default function Workflows() {
   const { can, tenant } = useAuth();
+  const toast = useToast();
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["workflows", tenant?.tenant_id], queryFn: () => api.get<S["WorkflowOut"][]>("/api/workflows") });
   const rows = q.data?.filter((w) => !w.archived_at);
   const toggle = useMutation({
     mutationFn: (w: S["WorkflowOut"]) => api.patch(`/api/workflows/${w.id}`, { enabled: !w.enabled }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["workflows"] }),
+    onError: (e) => toast((e as Error).message, "error"),
   });
   return (
     <>
@@ -31,7 +33,7 @@ export default function Workflows() {
           )
         }
       />
-      <ErrorNote error={q.error} />
+      <ErrorNote error={q.error} what="The workflows" onRetry={q.refetch} />
       {q.isLoading ? (
         <Skeleton className="h-40" />
       ) : rows?.length ? (
@@ -73,7 +75,7 @@ export default function Workflows() {
             </tbody>
           </table>
         </div>
-      ) : (
+      ) : q.error ? null : (
         <Empty title="No workflows yet">Create one by describing it — for example, “When a new lead arrives, have the sales agent qualify it.”</Empty>
       )}
       <Archived />
@@ -109,7 +111,7 @@ function Archived() {
           {open ? "Hide archived" : "Show archived"}
         </Button>
       </div>
-      <ErrorNote error={q.error} />
+      <ErrorNote error={q.error} what="The archived workflows" onRetry={q.refetch} />
       {open && q.data && !rows.length && <p className="on-scene mt-2 px-3 text-sm text-ink-3">Nothing is archived.</p>}
       {rows.length > 0 && (
         <ul className="card mt-2 divide-y divide-line/70" aria-label="Archived workflows">

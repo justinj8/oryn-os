@@ -103,14 +103,17 @@ function Settings({ agent, tools }: { agent: S["AgentOut"]; tools: S["ToolOut"][
 
 function Memories() {
   const { can, tenant } = useAuth();
+  const toast = useToast();
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["memories", tenant?.tenant_id], queryFn: () => api.get<S["MemoryOut"][]>("/api/memories", { limit: 100 }) });
   const del = useMutation({
     mutationFn: (id: string) => api.del(`/api/memories/${id}`),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["memories"] }),
+    onError: (e) => toast((e as Error).message, "error"),
   });
   return (
-    <Section title="What agents remember" aside={<span className="text-sm text-ink-3">{q.data?.length ?? 0} facts</span>}>
+    <Section title="What agents remember" aside={q.data && <span className="text-sm text-ink-3">{q.data.length === 1 ? "1 fact" : `${q.data.length} facts`}</span>}>
+      <ErrorNote error={q.error} what="The memories" onRetry={q.refetch} />
       {q.data?.length ? (
         <ul className="divide-y divide-line text-sm">
           {q.data.map((m) => (
@@ -129,7 +132,9 @@ function Memories() {
             </li>
           ))}
         </ul>
-      ) : (
+      ) : q.isLoading ? (
+        <Skeleton className="h-10" />
+      ) : q.error ? null : (
         <Empty title="No memories yet">Agents save durable facts — preferences, budgets — as they work.</Empty>
       )}
     </Section>
@@ -167,7 +172,7 @@ export default function Agents() {
           )
         }
       />
-      <ErrorNote error={agents.error} />
+      <ErrorNote error={agents.error} what="The agents" onRetry={agents.refetch} />
       {agents.isLoading || looking ? (
         <Skeleton className="h-64" />
       ) : (
