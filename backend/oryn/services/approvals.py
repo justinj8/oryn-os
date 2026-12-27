@@ -20,7 +20,7 @@ from oryn.orchestration.models import ApprovalDecisionSignal
 from oryn.policies.approval import ProposedAction, WorkflowPolicies, evaluate_approval
 from oryn.policies.edits import EditError, apply_edits
 from oryn.services.decision_rules import blocked_reason, deciders, is_own_sign_off
-from oryn.services.handovers import DONE, HAND_BACK
+from oryn.services.handovers import DONE, HAND_BACK, has_just_written
 from oryn.services.pausing import paused
 from oryn.tools.registry import ToolArgsError, default_registry
 
@@ -37,6 +37,13 @@ class DecisionError(Exception):
 
 def _unprocessable(detail: str) -> DecisionError:
     return DecisionError(422, detail)
+
+
+def _too_late(a: Approval) -> DecisionError:
+    if a.status != ApprovalStatus.cancelled:
+        return DecisionError(409, f"already {a.status.value}")
+    why = f" {a.comment[0].upper()}{a.comment[1:].rstrip('.')}." if a.comment else ""
+    return DecisionError(409, f"This was withdrawn, so there's nothing left to decide.{why}")
 
 
 def _only(kind: RequestKind, given: dict[str, Any], allowed: set[str]) -> None:
@@ -120,6 +127,11 @@ async def _resolve(
         _only(kind, given, {"choice"})
         if choice not in (a.options or []):
             raise _unprocessable("Hand the chat back to the agent, or close it as done. To answer the customer, reply.")
+        if choice == DONE and has_just_written(a, datetime.now(UTC)):
+            raise DecisionError(
+                409,
+                "The customer has just written again, so the chat is still open. Read it before you close the chat.",
+            )
         agent = a.requested_by_agent_id if choice == HAND_BACK else None
         if agent and (why := await paused(s, agent)):
             raise DecisionError(409, f"{why.rstrip('.')}. Resume it first, or answer the customer yourself.")
@@ -158,7 +170,7 @@ async def decide(
         # Only possible when nobody else could have decided (see decision_rules).
         own = is_own_sign_off(RequestKind(a.kind), run.started_by_user_id if run else None, ctx.user_id)
         if a.status != ApprovalStatus.pending:
-            raise DecisionError(409, f"already {a.status.value}")
+            raise _too_late(a)
         approved, response = await _resolve(s, a, run, ctx.role, approved, edited_args, answer, choice)
         # Atomic compare-and-set: exactly one decision can win, however many people click.
         new = ApprovalStatus.approved if approved else ApprovalStatus.rejected
@@ -177,7 +189,8 @@ async def decide(
             )
         ).scalar_one_or_none()
         if won is None:
-            raise DecisionError(409, f"already {a.status.value}")
+            await s.refresh(a)
+            raise _too_late(a)
         await record_audit(
             s,
             ctx,

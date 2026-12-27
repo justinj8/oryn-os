@@ -9,6 +9,8 @@ import type { Definition } from "./WorkflowGraph";
 
 export type Draft = {
   text: string;
+  /** The text the draft was built from: `text` can have changed since. */
+  built: string | null;
   /** What the builder made of the text. */
   result: S["DraftOut"] | null;
   /** The definition after changes made by hand, on top of the result or the saved version. */
@@ -20,7 +22,7 @@ export type Draft = {
   at: string;
 };
 
-const EMPTY: Draft = { text: "", result: null, edited: null, handled: [], base: null, at: "" };
+const EMPTY: Draft = { text: "", built: null, result: null, edited: null, handled: [], base: null, at: "" };
 export const hasWork = (d: Draft) => !!(d.text.trim() || d.result || d.edited);
 
 function read(key: string): Draft {
@@ -28,6 +30,7 @@ function read(key: string): Draft {
     const d = { ...EMPTY, ...(JSON.parse(load(key) ?? "{}") as Partial<Draft>) };
     // Anything that isn't shaped like a draft (an older build, a hand edit) is ignored, not shown broken.
     const steps = (x: unknown) => !x || Array.isArray((x as Definition).steps);
+    if (d.built === null && d.result?.definition) d.built = d.text; // kept before `built` was
     return typeof d.text === "string" && steps(d.edited) && steps(d.result?.definition) ? d : EMPTY;
   } catch {
     return EMPTY;

@@ -9,19 +9,23 @@ Supported phrases (``phrases.py`` reads the times, amounts, conditions and messa
   trigger    When a new lead|ticket|call|email|message arrives|comes in|is received · When a customer texts us
              When an invoice is overdue
              Every Monday [and Thursday]|day|weekday|week|month|2 hours [at 4pm] · On the first of the month
+             Every evening at 7                                           (19:00)
   agent      have|ask|let the sales|support|scheduling|reporting|ops agent <goal> · have sales <goal>
              have the sales agent and the support agent <goal>            (both at the same time)
   condition  If the lead is (not) qualified, <steps>[, otherwise <steps>] · Otherwise, <steps>
              If the customer is a VIP, … · If the budget|amount is over|under|at least $N, … · … and|or …
-             <step> if|unless <condition>
-  policy     Ask a manager|admin|owner before offering discounts [over N%]
-             Ask a manager|admin|owner before issuing refunds [over $N]
+             <step> if|unless <condition> · Unless <condition>, <steps>
+             … stop|end the run|do nothing                                (in an 'if': the run ends there)
+  policy     Ask a manager|admin|owner before discounts [over N%] · before refunds [over $N]
+             (any phrase in ``approvals.py`` that asks for a yes on refunds or discounts)
   approval   Get a manager's|admin's|owner's approval [before …] · get approval from the owner
   wait       Wait N minutes|hours|days|weeks · After N days, <steps>
   notify     Send|email|text them|the owner|name@example.com a follow up|thank you|nurture email|
              appointment reminder|payment reminder|summary · text them saying <your words>
+             email them to ask how it went · check in with them            (both send a follow up)
   failure    If the <role> agent|it fails|gets stuck|can't finish, ask a manager|try again [once|twice|N times]
              [, then ask a manager]|skip it|stop · If anything fails, … (the workflow-wide default)
+             If one of them fails, …                                      (agents at the same time)
   limit      Spend at most $N per run · Keep each run under $N
   model      … have the sales agent qualify the lead using grok-4.7 (any catalog model id)
 """
@@ -33,12 +37,29 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from oryn.builder.approvals import (
+    APPROVER,
+    Asked,
+    MoneyRule,
+    about_money,
+    advice,
+    advice_only,
+    already_does,
+    asked,
+    cannot_read,
+    is_work,
+    money_rules,
+    once_approved,
+    one_action,
+    one_person,
+)
 from oryn.builder.phrases import (
+    CHECK_IN,
     COUNT,
     DURATION,
     MAX_WAIT,
     MONEY,
-    QUOTE,
+    NAMED,
     condition,
     message,
     money,
@@ -62,6 +83,14 @@ EVENT_NAMES = {
     "schedule.monthly": "Monthly schedule",
     "schedule.interval": "Repeating schedule",
 }
+USUAL_AGENT = {  # who such work usually goes to; a schedule's goes to reporting
+    "lead.created": "sales",
+    "ticket.created": "support",
+    "invoice.overdue": "ops",
+    "call.received": "support",
+    "email.received": "support",
+    "message.received": "support",
+}
 NOUN_EVENTS = {
     "lead": "lead.created",
     "ticket": "ticket.created",
@@ -80,8 +109,6 @@ ROLES = {
     "operations": "ops",
     "billing": "ops",
 }
-APPROVER = {"manager": "operator", "operator": "operator", "admin": "admin", "owner": "owner"}
-
 _NOUN = r"(?P<noun>lead|ticket|call|email|message|text)(?:\s+message)?"
 _WHEN = r"^(?:when|whenever|every time|each time|any\s?time)\s+"
 R_TRIGGER = re.compile(
@@ -126,56 +153,6 @@ R_TOGETHER = re.compile(
 R_IF_NOT = re.compile(r",?\s*\b(?:otherwise|or else|else|if not)\b\s*,?\s*", re.I)
 R_ONLY_IF = re.compile(r"^(?P<head>.+?),?\s+(?P<kw>unless|but only if|only if|if|as long as)\s+(?P<cond>.+)$", re.I)
 
-_WHO = r"(?P<who>manager|admin|owner|operator)"
-_A = r"(?:a|an|the|our|any)\s+"
-_APPROVAL = r"(?:approval|sign[- ]?off|permission|go[- ]ahead|ok|okay)"
-_BEFORE = r"(?:\s+(?:first|(?P<link>before|to|for)\s+(?P<what>.+)))?$"
-R_APPROVAL = (
-    re.compile(
-        rf"^(?:get|require|request|obtain|need|wait for)\s+(?:{_A})?{_WHO}(?:'s?|s'?)?\s+{_APPROVAL}{_BEFORE}", re.I
-    ),
-    re.compile(
-        rf"^(?:get|require|request|obtain|need|wait for)\s+(?:an?\s+|the\s+)?{_APPROVAL}\s+from\s+{_A}{_WHO}{_BEFORE}",
-        re.I,
-    ),
-    re.compile(rf"^ask\s+{_A}{_WHO}\s+for\s+(?:an?\s+|their\s+)?{_APPROVAL}{_BEFORE}", re.I),
-    re.compile(
-        rf"^(?:have|let|ask|get)\s+{_A}{_WHO}\s+(?:to\s+)?(?:approve|sign off on|ok)(?:\s+(?P<what>.+))?$", re.I
-    ),
-    re.compile(
-        rf"^{_A}{_WHO}\s+(?:must|has to|needs to|should)\s+(?:approve|sign off on|ok)(?:\s+(?P<what>.+))?$", re.I
-    ),
-    re.compile(rf"^(?:get|require|request)\s+(?:an?\s+)?{_APPROVAL}{_BEFORE}", re.I),
-)
-R_APPROVAL_OTHER = re.compile(rf"^(?:get|require|request|wait for)\s+.*\b{_APPROVAL}\b", re.I)
-
-_OVER = r"(?:over|above|of more than|more than|greater than|bigger than)"
-_LINE = (  # "over 10%", "of at least $200", "$200 or more"
-    rf"(?:\s+{_OVER}\s+(?P<over>{{n}})"
-    r"|\s+(?:of\s+)?(?:at least\s+(?P<least>{n})|(?P<ormore>{n})\s+or\s+(?:more|over|above)))?"
-)
-_DISCOUNTS = r"(?:any\s+|a\s+|the\s+)?(?P<kind>discount)s?" + _LINE.format(n=r"\d+(?:\.\d+)?\s*%")
-_REFUNDS = r"(?:any\s+|a\s+|the\s+)?(?P<kind>refund)s?" + _LINE.format(
-    n=MONEY.replace("(", "(?:").replace("(?:?:", "(?:")
-)
-_GIVING = (
-    r"(?:offering|giving|applying|approving|making|issuing|processing|sending)\s+(?:them\s+|customers?\s+|anyone\s+)?"
-)
-_ASK_FIRST = (
-    rf"^(?:(?:ask|check with)\s+{_A}{_WHO}\s+(?:first\s+)?"
-    rf"|(?:get|require)\s+(?:{_A})?{_WHO.replace('who', 'who2')}(?:'s?|s'?)?\s+{_APPROVAL}\s+"
-    rf"|(?:get|require)\s+{_APPROVAL}\s+from\s+{_A}{_WHO.replace('who', 'who3')}\s+)before\s+{_GIVING}"
-)
-_NEVER = (
-    r"^(?:never|don'?t|do not)\s+(?:offer|give|apply|issue|approve|process|make)\s+(?:them\s+|customers?\s+|anyone\s+)?"
-)
-_WITHOUT = (
-    rf"\s+without\s+(?:(?:asking|checking with|(?:approval|permission) from)\s+{_A}{_WHO}"
-    rf"|{_A}{_WHO.replace('who', 'who2')}'?s'?\s+{_APPROVAL})$"
-)
-R_POLICY = tuple(
-    re.compile(p, re.I) for what in (_DISCOUNTS, _REFUNDS) for p in (_ASK_FIRST + what + "$", _NEVER + what + _WITHOUT)
-)
 R_WAIT = re.compile(rf"^(?:wait|pause|hold(?: off)?)\s+(?:for\s+)?(?P<time>{DURATION})$", re.I)
 R_AFTER = re.compile(
     rf"^(?:(?:after|in)\s+(?P<time>{DURATION})|(?P<later>{DURATION})\s+(?:later|after that))\b,?\s*(?P<rest>.*)$",
@@ -185,15 +162,21 @@ R_IN_A_WHILE = re.compile(
     rf"^(?P<head>.+?),?\s+(?:(?:after|in)\s+(?P<time>{DURATION})|(?P<later>{DURATION})\s+later)$", re.I | re.S
 )
 R_FAILURE = re.compile(
-    r"^if\s+(?:(?:the\s+)?(?P<role>" + AGENT_NAME + r")\s+agent|(?P<it>it|that|this step)|(?P<any>anything))\s+"
-    r"(?:fails|gets stuck|is stuck|can'?t finish|cannot finish|escalates|goes wrong)\s*,?\s*(?P<action>.+)$",
+    r"^if\s+(?:(?P<some>they|both(?:\s+of\s+them)?|(?:either|one|any)(?:\s+(?:agent|step)|\s+of\s+(?:them|those|the\s+\w+))?)"
+    r"|(?:the\s+)?(?P<role>" + AGENT_NAME + r")\s+agent|(?P<it>it|that|this step)|(?P<any>anything))\s+"
+    r"(?:fails?|gets? stuck|(?:is|are) stuck|can'?t finish|cannot finish|escalates?|goes wrong)\s*,?\s*(?P<action>.+)$",
     re.I | re.S,
 )
 R_USING = re.compile(r",?\s+(?:using|with|on)\s+(?P<model>(?:open/)?[a-z][\w.:-]*\d[\w.:-]*)$", re.I)
 R_RETRY = re.compile(r"^(?:try again|retry(?: it)?)(?:\s+(?P<count>once|twice|(?P<n>\d)\s+times))?$", re.I)
 R_ASK = re.compile(r"^ask\s+(?:a|an|the)\s+(?P<who>manager|admin|owner)(?:\s+what to do)?$", re.I)
 R_SKIP = re.compile(r"^(?:skip it|skip the step|skip that step|move on|carry on|continue)$", re.I)
-R_STOP = re.compile(r"^(?:stop|stop the run|end the run|give up)$", re.I)
+_HERE = r"(?:\s+it)?\s+(?:there|here|the (?:run|workflow))"
+R_STOP = re.compile(rf"^(?:stop(?:{_HERE})?|(?:end|finish){_HERE}|give up)$", re.I)
+R_NOTHING = re.compile(r"^(?:do nothing|don'?t do anything|do not do anything)(?:\s+(?:else|more))?$", re.I)
+R_AMOUNT = re.compile(
+    r"\b(?:over|above|under|below|more than|less than|at least|of|up to)\s+\$?\d[\d.]*\s*[k%]?.*$", re.I
+)
 R_LIMIT = re.compile(
     r"^(?:spend at most|spend no more than|don'?t spend more than|do not spend more than|"
     r"keep (?:each|every|the) run under|cap (?:each|every) run at)\s+"
@@ -202,9 +185,13 @@ R_LIMIT = re.compile(
     re.I,
 )
 
-R_LINK = re.compile(r"^(?:and then|and|also|next|after that|afterwards?|finally|lastly|first|then|please)\b,?\s+", re.I)
+R_LINK = re.compile(
+    r"^(?:and then|and|but|also|next|after that|afterwards?|finally|lastly|first|then|please)\b,?\s+", re.I
+)
 R_JOIN = re.compile(
-    r"(?P<then>,?\s+(?:and\s+)?then\s+|;\s*(?:and\s+)?(?:then\s+)?)|,\s*(?:and\s+)?|\s+(?:and|&)\s+", re.I
+    r"(?P<then>,?\s+(?:and\s+)?then\s+|;\s*(?:and\s+)?(?:then\s+)?)|,\s*(?:(?:and|but)\s+)?|\s+(?:and|but|&)\s+"
+    r"|(?P<bare>(?<=»)\s+)",  # 'text them "Thanks" wait 2 days'
+    re.I,
 )
 R_STARTS_STEP = re.compile(
     r"^(?:have|ask|let|get|require|request|wait|pause|send|e-?mail|text|notify|tell|alert|spend|if|(?:after|in)\s+"
@@ -221,9 +208,15 @@ R_MARKER = re.compile(r"^\s*(?:[-*•\u2013]|\(?\d{1,2}[.)]|step\s+\d+\s*[:.)-])
 R_SAYING = re.compile(
     r"(?:\b(?:saying|that says|with the (?:message|text|words)|which says)\s*:?\s*"
     r"|(?<=\w)\s*:\s*(?=[\"“])|(?<=\w)\s+(?=[\"“]))"
-    r"(?:[\"“](?P<quoted>[^\"”]+)[\"”]|(?P<plain>[^\n]+?)(?=(?<=[.!?])(?:\s|$)|,?\s+(?:and\s+)?then\s|\n|$))",
+    r"(?:[\"“](?P<quoted>[^\"”]+)[\"”]|['\u2018](?P<single>[^\n]+?)'(?!\w)"
+    r"|(?P<plain>[^\n]+?)(?=(?<=[.!?])(?:\s|$)|,?\s+(?:and\s+)?then\s|\n|$))",
     re.I,
 )
+R_WORDS_IF = re.compile(r",?\s+(?:unless|but only if|only if|if|as long as)\s+(?P<cond>.+)", re.I | re.S)
+R_TO_THEM = re.compile(r"\b(?:you|yours?|us|we|our)\b", re.I)  # talking to the customer, not to the builder
+R_PROMISE = re.compile(r"\b(?:\w+'ll|will|can|could|would|please|to)\b[^,.;]*$", re.I)  # "we'll check and …"
+R_IS_WHEN = re.compile(r"\b(?:is|are|'s|'re|be|due|you)$", re.I)  # "your visit is in 2 days"
+R_THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}\b)")
 
 SUGGESTIONS = (
     "have the sales agent qualify the lead",
@@ -257,7 +250,17 @@ STARTS = (
     "Every Monday at 9am",
     "Every weekday at 9am",
 )
+STOP = {"id": "end", "type": "stop"}  # not a step: it ends the branch it's in, and `_assemble` takes it out
 MAX_PARTS = 40  # "and"s and commas in one sentence, before it's asked to be split up
+AFTER_STOP = (
+    "This comes after 'stop', and the run has ended by then. Put it before 'stop', or in a sentence of its own if it's "
+    "for the runs that go on."
+)
+IN_AN_IF = "An 'if' inside an 'if' can't be drafted from words. Add it in the step editor."
+ONLY_IN_AN_IF = (
+    "The run goes on to the next step. To end some runs early, put it in an 'if', "
+    "like 'if the lead isn't qualified, stop'."
+)
 NO_TRIGGER = "Missing trigger — start with 'When …' (e.g. 'When a new lead arrives') or 'Every …'."
 CONDITIONS = "'if the lead is qualified', 'if the customer is a VIP' or 'if the budget is over $5,000'"
 
@@ -291,7 +294,8 @@ class _Read:
     text: str
     step: dict[str, Any] | None = None
     base: str = "step"  # the step's id, made unique when it's added
-    policy: tuple[str, str, float] | None = None  # (discount|refund, role, over)
+    ask: Asked | None = None  # an approval step, and what it is about
+    policies: list[MoneyRule] = field(default_factory=list)  # who approves which refunds and discounts
     limit: float | None = None
     problem: str | None = None  # understood, but can't be done as asked
     notes: list[tuple[str, str]] = field(default_factory=list)  # (words, reason) left out of a step that was added
@@ -306,6 +310,7 @@ class _Branch:
     then: list[dict[str, Any]]
     otherwise: list[dict[str, Any]] | None = None
     gate: bool = False
+    unless: bool = False  # said as 'unless': the steps it leads with are the ones in ``otherwise``
 
 
 @dataclass
@@ -323,13 +328,17 @@ class _State:
     warnings: list[str] = field(default_factory=list)
     left_out: list[LeftOut] = field(default_factory=list)
     quotes: list[str] = field(default_factory=list)  # message text, held as «0» while clauses are split
+    typed: list[str] = field(default_factory=list)  # the same, as it was typed: 'saying "Thanks!"'
     unguarded: list[int] = field(default_factory=list)  # left-out waits and approvals the next step ignores
+    stopped: str | None = None  # a 'stop' outside an 'if', until something follows it
     refunds: list[tuple[str, float]] = field(default_factory=list)
+    leads: bool = True  # whether the clause being read starts its sentence
+    more: bool = False  # whether the sentence goes on after it
     reads: dict[tuple[str, bool], "_Read | None"] = field(default_factory=dict)
     cuts: dict[tuple[str, bool], re.Match[str] | None] = field(default_factory=dict)
 
     def words(self, text: str) -> str:
-        return QUOTE.sub(lambda m: self.quotes[int(m[1])], text)
+        return re.sub(r"saying «(\d+)»", lambda m: self.typed[int(m[1])], text)
 
     def skip(self, text: str, reason: str) -> None:
         said = self.words(_clean(text))
@@ -385,6 +394,17 @@ def _suggest(text: str) -> str:
     return f" The closest I know is '{close[0]}'." if close else ""
 
 
+def _give_to_an_agent(st: _State, text: str) -> str:
+    """How to ask for work that didn't say who does it. The agent named is one the workspace has."""
+    if not is_work(text):
+        return ""
+    who = USUAL_AGENT.get(st.trigger or "", "reporting")
+    if st.agents and who not in st.agents.values():
+        who = next(iter(st.agents.values()))
+    name = "billing" if who == "ops" else who.replace("_", " ")
+    return f" If an agent should do it, say which: 'have the {name} agent {text[:1].lower()}{text[1:]}'."
+
+
 # ------------------------------------------------------------------ reading one clause
 def _read_agent(st: _State, t: str) -> _Read | None:
     m = R_AGENT.match(t) or R_AGENT_SHOULD.match(t)
@@ -432,36 +452,29 @@ def _read_together(st: _State, t: str) -> _Read | None:
 
 
 def _read_approval(t: str) -> _Read | None:
-    for pattern in R_APPROVAL:
-        if m := pattern.match(t):
-            got = m.groupdict()
-            who, what, link = (got.get("who") or "manager").lower(), _clean(got.get("what") or ""), got.get("link")
-            desc = f"{ {'operator': 'Manager'}.get(who, who.title()) } approval"
-            if what and what.lower() not in ("it", "this", "that"):
-                desc += f" {(link or 'for').lower()} {what}"
-            return _Read(
-                "approval", t, {"type": "approval", "description": desc, "min_role": APPROVER[who]}, base="approval"
-            )
-    if R_APPROVAL_OTHER.match(t):
-        return _Read(
-            "approval", t, problem="Requests go to a role, not one person. Say 'get an owner's approval', for example."
+    ask = asked(t)
+    if ask is None:
+        why = "Requests go to a role, not one person. Say 'get an owner's approval', for example."
+        return _Read("approval", t, problem=why) if one_person(t) else None
+    if about_money(ask.what):  # a rule every agent is held to, never a step
+        rules = money_rules(ask)
+        return _Read("policy", t, policies=rules or [], problem=None if rules else cannot_read(ask))
+    return _approval(t, ask)
+
+
+def _approval(t: str, ask: Asked) -> _Read:
+    desc = f"{ask.title} approval"
+    if ask.what and ask.what.lower() not in ("it", "this", "that"):
+        desc += f" {ask.link} {ask.what}"
+    step = {"type": "approval", "description": desc, "min_role": ask.role}
+    read = _Read("approval", t, step, base="approval", ask=ask)
+    if m := R_AMOUNT.search(ask.what):
+        reason = (
+            "An approval step asks every time: it can't look at an amount. To ask only for some, put it in an 'if', "
+            "like 'if the budget is over $5,000, get the owner's approval'."
         )
-    return None
-
-
-def _read_policy(t: str) -> _Read | None:
-    for pattern in R_POLICY:
-        if m := pattern.match(t):
-            got = m.groupdict()
-            who = next(w for k in ("who", "who2", "who3") if (w := got.get(k)))
-            over, least = got["over"], got["least"] or got["ormore"]
-            n = re.search(MONEY, over or least or "0")
-            assert n is not None
-            value = money(n[1], n[2])
-            if least:  # rules fire above their line, so "$200 or more" is "over $199.99"
-                value = round(value - 0.01, 2)
-            return _Read("policy", t, policy=(got["kind"].lower(), APPROVER[who.lower()], value))
-    return None
+        read.notes.append((m[0].strip(), reason))
+    return read
 
 
 def _read_wait(t: str, time: str) -> _Read:
@@ -483,8 +496,10 @@ def _read(st: _State, text: str) -> _Read | None:
 
 
 def _read_clause(st: _State, t: str) -> _Read | None:
-    if got := _read_together(st, t) or _read_policy(t) or _read_approval(t) or _read_agent(st, t):
+    if got := _read_together(st, t) or _read_approval(t) or _read_agent(st, t):
         return got
+    if R_STOP.match(t) or R_NOTHING.match(t):
+        return _Read("stop", t, dict(STOP))
     if m := R_WAIT.match(t):
         return _read_wait(t, m["time"])
     if m := R_LIMIT.match(t):
@@ -492,11 +507,13 @@ def _read_clause(st: _State, t: str) -> _Read | None:
         problem = None if value > 0 else "A spending limit has to be more than $0."
         return _Read("limit", t, limit=value, problem=problem)
     if msg := message(t, st.quotes, st.me, st.trigger, st.booked):
-        read = _Read("notify", t, msg.step, base=f"notify_{msg.step.get('channel')}", problem=msg.why)
+        why = msg.why + _give_to_an_agent(st, st.words(t)) if msg.unknown and msg.why else msg.why
+        read = _Read("notify", t, msg.step, base=f"notify_{msg.step.get('channel')}", problem=why)
         if msg.extra:
-            read.notes.append(
-                (st.words(msg.extra), "The ready-made message doesn't say that. Write it yourself with 'saying …'.")
-            )
+            reason = "The ready-made message doesn't say that. Write it yourself with 'saying …'."
+            if "message" in msg.step:
+                reason = "The message goes out once, just as you wrote it, so this changes nothing."
+            read.notes.append((st.words(msg.extra), reason))
         return read
     return None
 
@@ -520,18 +537,38 @@ def _find_cut(st: _State, text: str) -> re.Match[str] | None:
         head, tail = _clean(text[: m.start()]), text[m.end() :]
         if not _clean(tail) or not head:
             continue
-        if re.match(r"if\b", tail, re.I):
+        if m["bare"]:
+            if (got := _read(st, _first(st, tail))) and not got.problem:
+                return m
+            continue
+        if re.match(r"if\b", tail, re.I) or _asked_first(st, tail):
             return m
         first = _first(st, tail)
-        got = _read(st, first) or _read_when(st, first)
+        got = _read(st, first)
+        if got is None or got.problem:
+            got = _read_when(st, first) or got
         head_read = _read(st, head)
         if head_read is not None and head_read.rule in ("agent", "parallel"):
             # The rest stays in the agent's goal, word for word, unless it's clearly a step of its own.
+            if CHECK_IN.match(_clean(first)):
+                continue  # "call them and follow up with them" is all the agent's work
             if got is not None and (got.problem is None or got.rule != "notify"):
                 return m
         elif m["then"] or got is not None or R_STARTS_STEP.match(tail):
             return m
     return None
+
+
+def _asked_first(st: _State, text: str) -> str | None:
+    """'before booking, get a manager's approval' → "get a manager's approval before booking"."""
+    m = re.match(r"before\s+(?P<what>[^,]+),\s*(?P<ask>.+)$", text, re.I | re.S)
+    if m is None:
+        return None
+    ask = _clean(_first(st, m["ask"]))
+    said = f"{ask} before {m['what']}"
+    if ((alone := asked(ask)) and alone.what) or not asked(said):
+        return None
+    return said + m["ask"][len(ask) :]
 
 
 def _first(st: _State, text: str) -> str:
@@ -543,8 +580,12 @@ def _read_when(st: _State, text: str) -> _Read | None:
     """The step inside 'text them a follow up in 3 days' or 'after 2 days text them …'."""
     if m := R_AFTER.match(_clean(text)):
         return _Read("wait", text, {"type": "wait"}) if not m["rest"] or _read(st, m["rest"]) else None
-    if (m := R_IN_A_WHILE.match(_clean(text)) or R_ONLY_IF.match(_clean(text))) and (got := _read(st, m["head"])):
+    if (m := R_IN_A_WHILE.match(_clean(text))) and (got := _read(st, m["head"])):
         return got if got.rule != "agent" else None
+    if (m := R_ONLY_IF.match(_clean(text))) and (got := _read(st, m["head"])):
+        if got.rule == "agent" or (got.rule == "notify" and not condition(_clean(m["cond"]), st.trigger)):
+            return None  # an agent before it can weigh the words itself
+        return got
     return None
 
 
@@ -557,7 +598,7 @@ def _add(st: _State, read: _Read, into: list, *, inside: bool) -> None:
         st.clauses.append(ClauseMatch(text=said, rule=None))
         st.skip(read.text, read.problem)
         return
-    if read.policy or read.limit is not None:
+    if read.policies or read.limit is not None:
         if inside:
             st.clauses.append(ClauseMatch(text=said, rule=None))
             st.skip(
@@ -567,13 +608,32 @@ def _add(st: _State, read: _Read, into: list, *, inside: bool) -> None:
             return
         if read.limit is not None:
             st.limits["max_cost_usd"] = read.limit
-        elif not _policy(st, *read.policy):  # type: ignore[misc]
+        elif not all([_policy(st, r.kind, r.role, r.over) for r in read.policies]):
             st.clauses.append(ClauseMatch(text=said, rule=None))
-            st.skip(read.text, "The workflow already has a rule for that, and it can hold one line per role.")
+            kinds = " and ".join(dict.fromkeys(f"{r.kind}s" for r in read.policies))
+            reason = f"A workflow holds one rule for {kinds}. The first one stays, and this one isn't used."
+            st.skip(read.text, reason)
             return
         st.clauses.append(ClauseMatch(text=said, rule=read.rule))
         return
     assert read.step is not None
+    if read.rule == "stop":
+        st.clauses.append(ClauseMatch(text=said, rule="stop"))
+        if inside:
+            into.append(read.step)
+        else:
+            st.stopped = read.text
+        return
+    if st.stopped and not inside:
+        st.skip(st.stopped, ONLY_IN_AN_IF)
+        st.stopped = None
+    before: dict[str, Any] | None = None
+    if read.ask:
+        before, sure = _work_asked_about(st, read.ask, into)
+        if before is not None and not (sure and into and into[-1] is before and _is_one_action(before)):
+            st.clauses.append(ClauseMatch(text=said, rule=None))
+            st.skip(read.text, _too_late(st, before))
+            return
     step = {"id": st.uid(read.base), **read.step}
     if step["type"] == "parallel":
         step["branches"] = [{"id": st.uid(b["role"]), **b} for b in step["branches"]]
@@ -581,9 +641,43 @@ def _add(st: _State, read: _Read, into: list, *, inside: bool) -> None:
     for i in st.unguarded:
         st.left_out[i].reason += f" Without it, '{said}' happens straight away."
     st.unguarded.clear()
-    into.append(step)
+    into.insert(len(into) - 1 if before else len(into), step)
     for words, reason in read.notes:
         st.left_out.append(LeftOut(text=words, reason=reason))
+
+
+def _goal(step: dict[str, Any]) -> str:
+    if step["type"] == "notify":
+        return "email them" if step["channel"] == "email" else "text them"
+    return step.get("goal", "")
+
+
+def _is_one_action(step: dict[str, Any]) -> bool:
+    return step["type"] == "notify" or (step["type"] == "agent" and one_action(step["goal"]))
+
+
+def _work_asked_about(st: _State, ask: Asked, into: list) -> tuple[dict[str, Any] | None, bool]:
+    """The earlier step that already does what this yes is about, if there is one, and whether that's certain."""
+    if ask.link == "first":  # "Get a manager's approval first, then …" is about what comes next
+        return into[-1] if into and not isinstance(into[-1], _Branch) and not (st.leads and st.more) else None, True
+    if not ask.what:
+        return None, True
+    for step in reversed(_all_steps(st, into)):
+        goals = [b["goal"] for b in step["branches"]] if step["type"] == "parallel" else [_goal(step)]
+        found = [already_does(g, ask) for g in goals]
+        if found != [False] * len(found):
+            return step, True in found
+    return None, True
+
+
+def _too_late(st: _State, step: dict[str, Any]) -> str:
+    if step["type"] == "notify":
+        return "This yes would come too late: the message has gone out by then. Ask for it before the message."
+    names = [b["role"] for b in step["branches"]] if step["type"] == "parallel" else [step["role"]]
+    return (
+        f"This yes would come too late: by then the {' and '.join(names)} agent has been asked to do it. Split that "
+        "step: have the agent prepare the work, then ask for the yes, then have it do the rest."
+    )
 
 
 def _policy(st: _State, kind: str, role: str, over: float) -> bool:
@@ -626,6 +720,14 @@ def _clause(st: _State, text: str, into: list) -> None:
         if rest:
             _steps(st, rest, into)
         return
+    if (ask := once_approved(t)) and (head := _read(st, ask.what)) and head.step and not head.problem:
+        rules = money_rules(Asked(ask.who, "to", _goal(head.step)))
+        if rules or _is_one_action(head.step):  # "send a quote once the owner approves"
+            work = _goal(head.step)
+            yes = _approval(t, Asked(ask.who, "to", work[:1].lower() + work[1:]))
+            _add(st, _Read("policy", t, policies=rules) if rules else yes, into, inside=inside)
+            _add(st, head, into, inside=inside)
+            return
     if (
         (m := R_ONLY_IF.match(t))
         and (head := _read(st, m["head"]))
@@ -644,7 +746,8 @@ def _clause(st: _State, text: str, into: list) -> None:
         if head.rule not in ("agent", "parallel"):  # an agent can weigh the words itself; a message can't
             st.clauses.append(ClauseMatch(text=st.words(t), rule=None))
             said = st.words(_clean(m["cond"]))
-            st.skip(t, f"Didn't understand the condition '{said}', so the whole thing was left out. Try {CONDITIONS}.")
+            reason = f"Didn't understand the condition '{said}', so the whole thing was left out. Try {CONDITIONS}."
+            st.skip(t, IN_AN_IF if cond and inside else reason)
             return
     if (m := R_IN_A_WHILE.match(t)) and (head := _read(st, m["head"])) and head.rule == "notify":
         _wait_then(st, t[len(m["head"]) :], m["time"] or m["later"], into)
@@ -655,57 +758,86 @@ def _clause(st: _State, text: str, into: list) -> None:
         return
     said = st.words(t)
     st.clauses.append(ClauseMatch(text=said, rule=None))
-    st.skip(t, f"Didn't understand: '{said}' — it was not added.{_suggest(said)}")
+    st.skip(t, f"Didn't understand: '{said}' — it was not added.{_suggest(said) or _give_to_an_agent(st, said)}")
 
 
 def _steps(st: _State, text: str, into: list) -> None:
     """Every clause of a sentence, in order."""
-    rest = text
+    rest, rest_is_all = text, into is st.entries
     while rest := R_LINK.sub("", _clean(rest)):
-        if re.match(r"if\b", rest, re.I):
+        if into and into is not st.entries and into[-1]["type"] == "stop":
+            st.clauses.append(ClauseMatch(text=st.words(rest), rule=None))
+            st.skip(rest, AFTER_STOP)
+            return
+        if re.match(r"(?:if|unless)\b", rest, re.I):
             _if(st, rest, into)
             return
+        rest = _asked_first(st, rest) or rest
         cut = _next_cut(st, rest)
+        st.leads, st.more = rest_is_all, cut is not None
+        rest_is_all = False
         _clause(st, rest[: cut.start()] if cut else rest, into)
         rest = rest[cut.end() :] if cut else ""
 
 
 # ------------------------------------------------------------------ failures and conditions
-def _failure_action(action: str) -> dict[str, Any] | None:
-    """'try again twice, then ask a manager' → {"retries": 2, "then": "ask", ...}."""
-    policy: dict[str, Any] = {"then": "stop"}
-    for part in (p for p in re.split(r",?\s+(?:and\s+)?then\s+|,\s*", _clean(action)) if p):
-        part = _clean(part)
+def _failure_action(action: str) -> tuple[dict[str, Any], list[tuple[str, str]]] | None:
+    """'try again twice, then ask a manager' → {"retries": 2, "then": "ask", …}, and the words that don't fit in it."""
+    retries: dict[str, Any] = {}
+    unused: list[tuple[str, str]] = []
+    last: list[tuple[str, dict[str, Any]]] = []  # what to do in the end: only one of these can happen
+    for part in (_clean(p) for p in re.split(r",?\s+(?:and\s+)?then\s+|,\s*(?:and\s+)?|\s+and\s+", _clean(action))):
+        if not part:
+            continue
         if m := R_RETRY.match(part):
             count = m["count"].lower() if m["count"] else "once"
-            policy["retries"] = min(3, {"once": 1, "twice": 2}.get(count) or int(m["n"]))
+            n = {"once": 1, "twice": 2}.get(count) or int(m["n"])
+            retries["retries"] = min(3, n)
+            if n > 3:
+                unused.append((part, "3 is the most, so it's tried 3 more times."))
         elif m := R_ASK.match(part):
-            policy |= {"then": "ask", "ask_role": APPROVER[m["who"].lower()]}
+            last.append((part, {"then": "ask", "ask_role": APPROVER[m["who"].lower()]}))
         elif R_SKIP.match(part):
-            policy["then"] = "skip"
+            last.append((part, {"then": "skip"}))
         elif R_STOP.match(part):
-            policy["then"] = "stop"
+            last.append((part, {"then": "stop"}))
         else:
             return None
-    return policy
+    # Someone who is asked chooses what happens, so asking wins over the rest.
+    said, end = next((x for x in last if x[1]["then"] == "ask"), last[0] if last else ("", {"then": "stop"}))
+    why = f"Only one thing can happen in the end, and here that's '{said}'."
+    if end["then"] == "ask":
+        why += " The person asked chooses: try again, skip it or stop."
+    unused += [(other, why) for other, _ in last if other != said]
+    return {**end, **retries}, unused
 
 
-def _agent_steps(st: _State) -> list[dict]:
+def _all_steps(st: _State, into: list | None = None) -> list[dict]:
+    """Every step so far; with ``into``, only the ones that can have run before a step added there."""
     out: list[dict] = []
     for e in st.entries:
+        if isinstance(e, _Branch) and into is not None and (into is e.then or into is e.otherwise):
+            continue
         out += [e] if isinstance(e, dict) else [*e.then, *(e.otherwise or [])]
-    return [b for s in out for b in (s["branches"] if s["type"] == "parallel" else [s]) if b["type"] == "agent"]
+    if into is not None and into is not st.entries:  # a branch still being read
+        out += [s for s in into if not any(s is o for o in out)]
+    return out
 
 
-def _failure(st: _State, text: str) -> bool:
+def _agent_steps(st: _State, into: list | None = None) -> list[dict]:
+    each = [b for s in _all_steps(st, into) for b in (s["branches"] if s["type"] == "parallel" else [s])]
+    return [b for b in each if b["type"] == "agent"]
+
+
+def _failure(st: _State, text: str, into: list) -> bool:
     """'If the support agent gets stuck, ask a manager.' Returns True if the sentence was handled."""
     t = _clean(text)
     m = R_FAILURE.match(t)
     if not m:
         return False
-    policy = _failure_action(m["action"])
+    got = _failure_action(m["action"])
     said = st.words(t)
-    if policy is None:
+    if got is None:
         st.clauses.append(ClauseMatch(text=said, rule=None))
         st.skip(
             t,
@@ -713,11 +845,26 @@ def _failure(st: _State, text: str) -> bool:
             "'try again once', 'skip it' or 'stop'.",
         )
         return True
+    policy, unused = got
     if m["any"]:
         st.on_failure = policy
+        st.left_out += [LeftOut(text=words, reason=why) for words, why in unused]
         st.clauses.append(ClauseMatch(text=said, rule="on_failure"))
         return True
-    agents = _agent_steps(st)
+    agents = _agent_steps(st, into)
+    asked_of = [s for s in _all_steps(st, into) if s["type"] in ("agent", "parallel")]
+    if (m["some"] or "").lower().startswith("both"):
+        st.clauses.append(ClauseMatch(text=said, rule=None))
+        st.skip(t, "What to do is decided as soon as one of them fails. Say 'if one of them fails, …'.")
+        return True
+    if (m["some"] or m["it"]) and asked_of and asked_of[-1]["type"] == "parallel":
+        agents = [asked_of[-1]]
+    elif m["some"] and len(agents) > 1:
+        st.clauses.append(ClauseMatch(text=said, rule=None))
+        st.skip(
+            t, "I can't tell which steps this is about. Say 'if the sales agent fails, …' or 'if anything fails, …'."
+        )
+        return True
     if m["role"]:
         role, warning = st.agent(m["role"])
         st.warnings += [warning] if warning else []
@@ -729,6 +876,7 @@ def _failure(st: _State, text: str) -> bool:
         return True
     target = agents[-1]
     target["on_failure"] = policy
+    st.left_out += [LeftOut(text=words, reason=why) for words, why in unused]
     st.clauses.append(ClauseMatch(text=said, rule="on_failure", step_id=target["id"]))
     return True
 
@@ -743,16 +891,17 @@ def _branch(st: _State, cond: tuple[str, str], said: str) -> dict[str, Any]:
 def _if(st: _State, text: str, into: list) -> None:
     """'If the lead is qualified, <steps>, otherwise <steps>.' The whole sentence hangs on the condition."""
     t = _clean(text)
-    if _failure(st, t):
+    if _failure(st, t, into):
         return
+    unless = re.match(r"unless\b", t, re.I) is not None
     if into is not st.entries:
         st.clauses.append(ClauseMatch(text=st.words(t), rule=None))
-        st.skip(t, "An 'if' inside an 'if' can't be drafted from words. Add it in the step editor.")
+        st.skip(t, IN_AN_IF)
         return
-    body = re.sub(r"^(?:if|when|whenever)\s+", "", t, flags=re.I)
+    body = re.sub(r"^(?:if|unless|when|whenever)\s+", "", t, flags=re.I)
     cond = rest = None
     for m in re.finditer(
-        r",\s*(?:then\s+)?|\s+then\s+|:\s*|\s+(?=(?:have|ask|get|send|text|email|wait)\s)", body, re.I
+        r",\s*(?:then\s+)?|\s+then\s+|:\s*|\s+(?=(?:have|ask|get|send|text|email|wait|stop)\b)", body, re.I
     ):
         if cond := condition(_clean(body[: m.start()]), st.trigger):
             said, rest = body[: m.start()], body[m.end() :]
@@ -762,13 +911,18 @@ def _if(st: _State, text: str, into: list) -> None:
         st.clauses.append(ClauseMatch(text=st.words(t), rule=None))
         st.skip(t, f"Didn't understand the condition '{asked}' — try {CONDITIONS}.")
         return
-    branch = _Branch(_branch(st, cond, said), [])
+    branch = _Branch(_branch(st, cond, said), [], unless=unless)
     parts = R_IF_NOT.split(rest, maxsplit=1)
     before = len(st.left_out)
-    _steps(st, parts[0], branch.then)
-    if len(parts) > 1:
+    if unless:
         branch.otherwise = []
-        _steps(st, parts[1], branch.otherwise)
+        _steps(st, parts[0], branch.otherwise)
+        _steps(st, parts[1] if len(parts) > 1 else "", branch.then)
+    else:
+        _steps(st, parts[0], branch.then)
+        if len(parts) > 1:
+            branch.otherwise = []
+            _steps(st, parts[1], branch.otherwise)
     if branch.then or branch.otherwise or len(st.left_out) == before:
         st.entries.append(branch)
 
@@ -779,7 +933,9 @@ def _otherwise(st: _State, body: str) -> bool:
     if not m:
         return False
     last = st.entries[-1] if st.entries else None
-    if isinstance(last, _Branch) and last.otherwise is None and not last.gate and _clean(body[m.end() :]):
+    if isinstance(last, _Branch) and last.unless and not last.then and _clean(body[m.end() :]):
+        _steps(st, body[m.end() :], last.then)
+    elif isinstance(last, _Branch) and last.otherwise is None and not last.gate and _clean(body[m.end() :]):
         last.otherwise = []
         _steps(st, body[m.end() :], last.otherwise)
     else:
@@ -848,21 +1004,90 @@ def _no_trigger(st: _State, body: str) -> str:
     return NO_TRIGGER
 
 
-def _sentences(st: _State, text: str) -> list[str]:
-    def hold(m: re.Match[str]) -> str:
-        words = (m["quoted"] or m["plain"]).strip()
-        st.quotes.append(_capital(words))
-        return f" saying «{len(st.quotes) - 1}»"
+def _own_step(st: _State, text: str) -> bool:
+    """Whether the words after a message are a step of their own, not more of the message."""
+    if m := re.match(r"if\s+(?P<cond>.+)$", text, re.I | re.S):
+        return condition(_clean(_first(st, m["cond"])), st.trigger) is not None
+    first = _clean(_first(st, text))
+    if m := R_AFTER.match(first):
+        return not m["rest"] or _own_step(st, m["rest"])
+    got = _read(st, first)
+    if (got is None or got.problem) and (when := _read_when(st, first)):
+        got = when
+    if got is None:
+        return False
+    if got.problem is None:
+        return True
+    return not R_TO_THEM.search(first) and (got.rule != "notify" or re.search(NAMED, first, re.I) is not None)
 
+
+def _message_end(st: _State, words: str, n: int) -> int:
+    """Where a message without quotes stops: 'thanks for writing | and email the owner a summary'."""
+    doubts = []
+    end = len(words)
+    joints = [
+        *R_JOIN.finditer(words),
+        *(m for m in re.finditer(r"(?=,?\s+(?:but only |only )?(?:if|unless)\s)", words)),
+    ]
+    for m in sorted(joints, key=lambda m: m.start()):
+        if not _clean(words[: m.start()]) or m.start() >= end:
+            continue
+        tail = R_THOUSANDS.sub("", R_SAYING.sub(f" saying «{n}»", words[m.end() :]))
+        if cond := R_WORDS_IF.match(tail) if not m[0] else None:
+            if condition(_clean(_first(st, cond["cond"])), st.trigger):
+                end = m.start()
+        elif m[0] and _own_step(st, tail):
+            if R_PROMISE.search(words[: m.start()]) and re.search(r"\band\b|&", m[0], re.I):
+                doubts.append(_first(st, words[m.end() :]))  # "we'll look into it and email the owner"
+            else:
+                end = m.start()
+    own = _clean(words[:end])
+    if (late := R_IN_A_WHILE.match(own)) and not (R_PROMISE.search(late["head"]) or R_IS_WHEN.search(late["head"])):
+        doubts.append(own[len(late["head"]) :])
+    st.left_out += [
+        LeftOut(
+            text=_clean(x),
+            reason="This is sent as part of the message. If you meant a step or a time, put the message in quotes.",
+        )
+        for x in doubts
+    ]
+    return end
+
+
+def _hold(st: _State, line: str) -> str:
+    """The line with the words of each message swapped for «0», so nothing inside them is read as a step."""
+    out, at = "", 0
+    while m := R_SAYING.search(line, at):
+        n, end = len(st.quotes), m.end()
+        st.quotes.append("")
+        st.typed.append("")
+        words = m["quoted"] or m["single"]
+        stop = False
+        if words is None:
+            end = m.start("plain") + _message_end(st, m["plain"], n)
+            words = line[m.start("plain") : end]
+            stop = words[-1:] in ".!?"
+        elif words.strip()[-1:] in ".!?":  # '"Thanks!" Wait 2 days.': the full stop is inside the quotes
+            stop = re.match(r"\s*$|\s+[\"“]?[A-Z]", line[end:]) is not None
+        st.quotes[n], st.typed[n] = _capital(words.strip()), line[m.start() : end].strip()
+        out += f"{line[at : m.start()].rstrip()} saying «{n}»{'.' if stop else ''}"
+        at = end
+    return out + line[at:]
+
+
+def _sentences(st: _State, text: str) -> list[str]:
     text = re.sub(r"[«»]", '"', text)
     text = re.sub(r"\b([ap])\.\s?m\b\.?", r"\1m", text.replace("\u2019", "'"), flags=re.I)  # "9 a.m." isn't a full stop
     out: list[str] = []
-    for line in text.splitlines():
+    for i, line in enumerate(text.splitlines()):
         line = R_MARKER.sub("", line)
         line = re.sub(r"(?<=[:.;,])\s+\(?\d{1,2}[.)]\s+(?=[a-z])", " ", line, flags=re.I)  # "… arrives: 1) have …"
-        line = R_SAYING.sub(hold, line)
-        line = re.sub(r"(\d),(\d{3})\b", r"\1\2", line)  # 5,000 → 5000 so commas only separate clauses
+        if i == 0 and (got := _trigger_event(line)):
+            st.trigger = got[0]  # what "it" means in 'if it's over $500'
+        line = R_THOUSANDS.sub("", _hold(st, line))  # 5,000 → 5000 so commas only separate clauses
         out += [s for s in (p.strip() for p in re.split(r"(?<=[.!?;])\s+", line)) if _clean(s)]
+    st.reads.clear()  # read before every message was known
+    st.cuts.clear()
     return out
 
 
@@ -889,7 +1114,9 @@ def _assemble(st: _State) -> list[dict[str, Any]]:
         entry.step["else"] = entry.otherwise[0]["id"] if entry.otherwise else "end" if entry.gate else after
         steps.append(entry.step)
         for branch in (entry.then, entry.otherwise or []):
-            steps += [{**s, "next": after} if s is branch[-1] else s for s in branch]
+            if ends := bool(branch) and branch[-1]["type"] == "stop":
+                branch = branch[:-1]
+            steps += [{**s, "next": "end" if ends else after} if s is branch[-1] else s for s in branch]
     return steps
 
 
@@ -929,6 +1156,9 @@ def compile_offline(text: str, agents: list[tuple[str, str]] | None = None, me: 
         else:
             _steps(st, body, st.entries)
 
+    for step in _agent_steps(st):
+        if said := advice(step["goal"]):
+            st.left_out.append(LeftOut(text=said, reason=advice_only(step["goal"])))
     warnings = [*st.warnings, *(x.reason for x in st.left_out)]
     if st.trigger is None:
         return DraftResult(definition=None, clauses=st.clauses, warnings=warnings, errors=[error or NO_TRIGGER])

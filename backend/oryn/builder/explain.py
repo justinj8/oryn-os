@@ -5,6 +5,7 @@ got wrong shows up here as a sentence nobody asked for.
 """
 
 import re
+from dataclasses import dataclass, field
 
 from oryn.core.tenancy import Role
 from oryn.orchestration.templates import TEAM_TEMPLATES, TEMPLATES
@@ -45,6 +46,9 @@ EVERYONE = {
     Role.admin: "every admin",
     Role.owner: "every owner",
 }
+JOINED = re.compile(  # how a sentence starts when it already says what it follows from
+    r"then |otherwise, |unless |either way, |whether or not |if [^,]+ fails, |if the run is still going, |and so on"
+)
 MAX_SENTENCES = 60  # a hand-made graph can cross itself; a page of prose is already too much
 
 
@@ -68,8 +72,7 @@ def _lower_first(text: str) -> str:
 
 def _then(sentences: list[str]) -> list[str]:
     """What follows inside a branch: 'then' says it belongs to the sentence before it."""
-    joined = ("then ", "if ", "otherwise, ", "either way, ", "and so on")
-    return [x if x.startswith(joined) else f"then {x}" for x in sentences]
+    return [x if JOINED.match(x) else f"then {x}" for x in sentences]
 
 
 def _field(path: str) -> str:
@@ -126,6 +129,15 @@ def _failure(p: FailurePolicy) -> str:
     return tries + then
 
 
+@dataclass
+class _Told:
+    """Part of a workflow in sentences."""
+
+    sentences: list[str] = field(default_factory=list)
+    checks: bool = False  # whether there's an 'if' in it
+    ends: bool = False  # whether some runs end in it, before what comes next
+
+
 class _Reader:
     def __init__(self, d: WorkflowDefinition, names: dict[str, str]) -> None:
         self.d, self.names, self.left = d, names, MAX_SENTENCES
@@ -166,55 +178,83 @@ class _Reader:
             ]
         else:
             out = []
+        own = [b for b in s.branches if b.on_failure] if isinstance(s, ParallelStep) else []
+        out += [f"if {self.agent(b.role)} fails, {_failure(b.on_failure)}" for b in own if b.on_failure]
         policy = getattr(s, "on_failure", None)
         if policy:
-            out.append(f"if that fails, {_failure(policy)}")
+            it = "another of them" if own else "one of them" if isinstance(s, ParallelStep) else "that"
+            out.append(f"if {it} fails, {_failure(policy)}")
         return out
 
-    def reachable(self, start: str) -> list[str]:
+    def reachable(self, start: str, avoiding: str = END) -> list[str]:
+        """Every step a run can get to from ``start``, itself included, nearest first."""
         seen: list[str] = []
         todo = [start]
         while todo:
             sid = todo.pop(0)
-            if sid == END or sid in seen:
+            if sid in (END, avoiding) or sid in seen:
                 continue
             seen.append(sid)
             s = self.d.step(sid)
             todo += [s.then, s.else_] if isinstance(s, ConditionStep) else [self.d.next_of(sid)]
         return seen
 
-    def meets(self, a: str, b: str) -> str:
-        """Where two branches come back together: the first step on both, or the end."""
-        both = [x for x in self.reachable(a) if x in self.reachable(b)]
-        return next((x for x in both if all(y in self.reachable(x) for y in both)), END)
+    def meets(self, a: str, b: str, stop: str) -> str:
+        """Where two branches come back together, before ``stop``. ``stop`` when there's no such place."""
+        for x in self.reachable(a, stop):
+            if x not in self.reachable(b, stop):
+                continue
+            around = {*self.reachable(a, x), *self.reachable(b, x)}  # what a run can do without coming past x
+            if stop not in around and not around & set(self.reachable(x)):
+                return x
+        return stop
 
-    def path(self, start: str, stop: str) -> list[str]:
-        out: list[str] = []
+    def path(self, start: str, stop: str) -> _Told:
+        """What happens from ``start`` until ``stop``. A run that ends before it is said to end."""
+        out = _Told()
         current = start
-        while current not in (END, stop):
+        while current != stop:
             if self.left <= 0:
-                return [*out, "and so on; the diagram has the rest"]
+                out.sentences.append("and so on; the diagram has the rest")
+                return out
+            if current == END:
+                out.sentences.append("the run ends")
+                out.ends = True
+                return out
             self.left -= 1
             s = self.d.step(current)
             if not isinstance(s, ConditionStep):
-                out += self.step(s)
+                out.sentences += self.step(s)
                 current = self.d.next_of(s.id)
                 continue
-            join = self.meets(s.then, s.else_)
-            outer = join if join != END else stop
-            yes, no = self.path(s.then, outer), self.path(s.else_, outer)
+            join = self.meets(s.then, s.else_, stop)
+            yes, no = self.path(s.then, join), self.path(s.else_, join)
             when = condition_words(s.if_)
-            # When both branches meet again, "either way, …" says what happens to the one with no steps.
-            ends = ["the run ends"] if outer == END else ["it goes straight on"] if join == stop else []
-            if yes:
-                out += [f"if {when}, {yes[0]}", *_then(yes[1:])]
-                out += [f"otherwise, {x}" for x in (no or ends)[:1]] + _then(no[1:])
-            elif no:
-                out += [f"if {when}, {(ends or ['it goes straight on'])[0]}", f"otherwise, {no[0]}", *_then(no[1:])]
-            if join not in (END, stop):
-                rest = self.path(join, stop)
-                return [*out, f"either way, {rest[0]}", *_then(rest[1:])] if rest else out
-            current = join
+            nothing = "the run ends" if join == END else "it goes straight on"
+            # "Otherwise" and "either way" go with the nearest 'if'. Past another one, name the check again.
+            other = f"unless {when}" if yes.checks else "otherwise"
+            both = f"whether or not {when}" if yes.checks or no.checks else "either way"
+            if not yes.sentences and not no.sentences:  # it goes on the same either way
+                current = join
+                continue
+            if join == stop == END and yes.sentences and not yes.checks and not yes.ends and len(no.sentences) > 1:
+                yes.sentences.append("the run ends")  # or the 'then …' after 'otherwise' sounds like it's for everyone
+            did, didnt = yes.sentences or [nothing], no.sentences or ([nothing] if join == stop else [])
+            first = f"then {did[0]}" if did[0].startswith("if ") else did[0]
+            out.checks = True
+            out.sentences += [f"if {when}, {first}", *_then(did[1:])]
+            if didnt:  # or "either way, …" says it
+                out.sentences += [f"{other}, {didnt[0]}", *_then(didnt[1:])]
+            out.ends |= yes.ends or no.ends
+            if join == stop:
+                return out
+            rest = self.path(join, stop)
+            if yes.ends or no.ends:
+                both = "if the run is still going" if both == "either way" else f"{both}, if the run is still going"
+            if rest.sentences:
+                out.sentences += [f"{both}, {rest.sentences[0]}", *_then(rest.sentences[1:])]
+            out.ends |= rest.ends
+            return out
         return out
 
 
@@ -257,6 +297,15 @@ def _rules(d: WorkflowDefinition) -> list[str]:
 
 def explain(d: WorkflowDefinition, names: dict[str, str] | None = None, tz: str = "UTC") -> list[str]:
     """The workflow in sentences, in the order things happen. ``names`` is agent key → name. Assumes it validates."""
-    did = _Reader(d, names or {}).path(d.first, END)
+    reader = _Reader(d, names or {})
+    did = reader.path(d.first, END).sentences
     first = f"{_start(d, tz)}, {did[0]}" if did else _start(d, tz)
-    return [_sentence(x) for x in (first, *did[1:])] + _rules(d)
+    told = [first, *did[1:]]
+    usual = set(reader.reachable(d.first))
+    for s in d.steps:
+        policy = getattr(s, "on_failure", None)
+        if policy and policy.goto and policy.goto not in usual:
+            usual.update(reader.reachable(policy.goto))
+            after = reader.path(policy.goto, END).sentences
+            told += [f"after a jump to '{policy.goto}', {after[0]}", *_then(after[1:])]
+    return [_sentence(x) for x in told] + _rules(d)

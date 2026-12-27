@@ -72,7 +72,7 @@ from oryn.orchestration.models import (
 from oryn.orchestration.templates import TEAM_TEMPLATES, is_known, notification_scope, render
 from oryn.services import handovers, pausing
 from oryn.services.alerts import tell_soon
-from oryn.services.run_records import add_up, already_done
+from oryn.services.run_records import add_up, already_done, tell_withdrawn, withdraw_requests
 from oryn.tools.registry import ToolArgsError, ToolContext, ToolRegistry, default_registry
 from oryn.workflows.dsl import CUSTOMER, recipient_role
 from oryn.workflows.recipients import ROLE_WORDS, members_with, team_scope
@@ -169,7 +169,14 @@ class OrynActivities:
         if activity.in_activity():
             activity.heartbeat()
         sink = self._sink(inp.tenant_id, inp.run_id, inp.time_offset_seconds)
+        key = _attempt_key("agent_step")
         if sink.attempt > 1:
+            async with tenant_session(inp.tenant_id) as s:
+                saved = select(SbActionLog.result).where(SbActionLog.idempotency_key == key)
+                done = (await s.execute(saved)).scalar_one_or_none()
+            if done is not None:  # an earlier attempt finished, and only its answer got lost on the way back
+                await self._add_up_so_far(inp.tenant_id, inp.run_id)
+                return AgentStepOutput.model_validate(done)
             # A crashed earlier attempt left its spans 'running'; close them before redoing the step.
             await close_interrupted(inp.tenant_id, inp.run_id, inp.step_key, sink.attempt, sink.clock.now())
             await sink.event(
@@ -199,6 +206,11 @@ class OrynActivities:
                     heartbeat=activity.heartbeat if activity.in_activity() else (lambda: None),
                 )
                 out = await run_agent(inp, deps)
+                # Saved together with what the step did, so it can't be done twice: not by the next attempt, nor by
+                # a slow one that turns out to be still going. Practice does nothing, and leaves only its own trace.
+                if not inp.practice:
+                    answer = out.model_dump(mode="json")
+                    s.add(SbActionLog(tenant_id=inp.tenant_id, tool="agent_step", idempotency_key=key, result=answer))
         except ApplicationError:
             raise
         except Exception as e:
@@ -261,6 +273,10 @@ class OrynActivities:
             ).scalar_one_or_none()
             if existing:
                 return existing.id
+            # Its step can still be asking while a run ends. Tried again, as a chat may be about to open again.
+            run = await s.get(Run, inp.run_id, with_for_update={"read": True})
+            if run and run.ended_at is not None:
+                raise ApplicationError("This run has ended, so nobody is asked.", type="Retryable")
             now = clock.now()
             a = Approval(
                 tenant_id=inp.tenant_id,
@@ -429,11 +445,14 @@ class OrynActivities:
             connectors = await build_connector_set(
                 s, inp.tenant_id, self.settings, now=OffsetClock(inp.time_offset_seconds).now, run_id=inp.run_id
             )
-            for address, k in to:
-                if step.channel == "email":
-                    await connectors.messaging.send_email(address, subject, body, k)
-                else:
-                    await connectors.messaging.send_sms(address, body, k)
+            try:
+                for address, k in to:
+                    if step.channel == "email":
+                        await connectors.messaging.send_email(address, subject, body, k)
+                    else:
+                        await connectors.messaging.send_sms(address, body, k)
+            except Exception as e:
+                raise _to_application_error(e) from e
         await sink.event(
             SpanKind.notify,
             f"{step.channel} → {', '.join(a for a, _ in to)}"[:200],
@@ -467,12 +486,15 @@ class OrynActivities:
                 connectors = await build_connector_set(
                     s, inp.tenant_id, self.settings, now=clock.now, run_id=inp.run_id
                 )
-                if inp.channel == "sms":
-                    sent = await connectors.messaging.send_sms(inp.address, inp.body, key, inp.conversation_id)
-                else:
-                    sent = await connectors.messaging.send_email(
-                        inp.address, "Following up", inp.body, key, inp.conversation_id
-                    )
+                try:
+                    if inp.channel == "sms":
+                        sent = await connectors.messaging.send_sms(inp.address, inp.body, key, inp.conversation_id)
+                    else:
+                        sent = await connectors.messaging.send_email(
+                            inp.address, "Following up", inp.body, key, inp.conversation_id
+                        )
+                except Exception as e:  # an address refused for good isn't tried ten times
+                    raise _to_application_error(e) from e
                 message_id = sent.id
             else:
                 message_id = uuid.uuid4()
@@ -492,6 +514,8 @@ class OrynActivities:
                 s.add(SbActionLog(tenant_id=inp.tenant_id, tool="channel_message", idempotency_key=key, result={}))
             if inp.said_by:
                 handovers.sign(s, inp.tenant_id, message_id, inp.said_by)
+            if inp.held_by:
+                await handovers.unread(s, inp.held_by, since=None if inp.said_by else clock.now())
             conv = await s.get(Conversation, inp.conversation_id)
             if conv:
                 conv.last_message_at = clock.now()
@@ -626,8 +650,10 @@ class OrynActivities:
 
     @activity.defn(name="finalize_run")
     async def finalize_run(self, inp: FinalizeInput) -> None:
+        now = OffsetClock(inp.time_offset_seconds).now()
         async with tenant_session(inp.tenant_id) as s:
-            run = await s.get(Run, inp.run_id)
+            # Locked, so a request being made at this moment is either seen here or sees that the run has ended.
+            run = await s.get(Run, inp.run_id, with_for_update={"key_share": True})
             if run is None:
                 return
             await add_up(s, run)
@@ -636,5 +662,7 @@ class OrynActivities:
                 summary = f"{summary} {await already_done(s, inp.run_id)}".strip()
             run.status, run.outcome_summary, run.error, run.wake_at = inp.status, summary, inp.error, None
             run.blackboard = inp.blackboard
-            run.ended_at = OffsetClock(inp.time_offset_seconds).now()
+            run.ended_at = now
+            withdrawn = await withdraw_requests(s, inp.run_id, now)
+        await tell_withdrawn(self.bus, inp.tenant_id, inp.run_id, withdrawn)
         await self._publish("run.updated", inp.tenant_id, inp.run_id, {"status": inp.status.value, "summary": summary})

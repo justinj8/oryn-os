@@ -5,6 +5,7 @@ import json
 from oryn.builder.check import definition_errors
 from oryn.builder.examples import EXAMPLES
 from oryn.builder.grammar import DraftResult, LeftOut, compile_offline
+from oryn.builder.kept import gaps
 from oryn.core.config import get_settings
 from oryn.llm.replay.provider import ReplayProvider
 from oryn.llm.types import ChatMessage, LLMProvider
@@ -89,7 +90,15 @@ async def draft_workflow(
         return fallback
     definition = WorkflowDefinition.model_validate(answer.model_dump(by_alias=True, exclude={"not_covered"}))
     left_out = [LeftOut(text=x.strip(), reason=NOT_COVERED) for x in answer.not_covered if x.strip()]
-    return DraftResult(definition=definition, errors=definition_errors(definition), left_out=left_out)
+    errors = definition_errors(definition)
+    if not errors:
+        left_out += [g for g in gaps(definition, text, named, me) if not any(_same(g, x) for x in left_out)]
+    return DraftResult(definition=definition, errors=errors, left_out=left_out)
+
+
+def _same(a: LeftOut, b: LeftOut) -> bool:
+    one, other = a.text.casefold(), b.text.casefold()
+    return one in other or other in one
 
 
 def _system(agents: list[tuple[str, str, str]], me: str | None) -> str:

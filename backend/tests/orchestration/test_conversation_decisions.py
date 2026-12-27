@@ -150,6 +150,38 @@ async def test_continue_as_new_waits_for_the_approved_action(temporal_env, tenan
     assert await refunded() == (250, 1)
 
 
+async def test_a_request_made_while_the_chat_restarts_is_still_answered(temporal_env, tenant, acts, invoice) -> None:
+    """Two messages close together at the limit: the second asked for something after the restart was due."""
+
+    async def support(ctx, m):
+        said = next(x.content for x in reversed(m) if x.role == "user")
+        if m[-1].role == "user" and "refund" in said:
+            return ("billing.issue_refund", {"invoice_id": str(invoice), "amount_usd": 250})
+        await asyncio.sleep(0.5)  # long enough for the second message to be waiting its turn
+        return ("control.finish", {"summary": "s", "reply": "Refunded." if m[-1].role == "tool" else "Hi."})
+
+    conv, run, role = await get_or_create_conversation(tenant.id, "chat", "s1")
+    async with worker(temporal_env.client, with_llm(acts, PairedLLM(Roles({"support": support})))):
+        h = await temporal_env.client.start_workflow(
+            ConversationWorkflow.run,
+            ConversationInput(
+                tenant_id=tenant.id, conversation_id=conv.id, run_id=run.id, channel="chat", agent_role=role, turns=49
+            ),
+            id=conv.temporal_workflow_id,
+            task_queue=get_task_queue(),
+        )
+        first = (await h.describe()).run_id
+        last = asyncio.create_task(say(temporal_env, tenant, "hello"))
+        await asyncio.sleep(0.2)
+        held = await say(temporal_env, tenant, "refund me")
+        assert (await last).text == "Hi." and held.status == "pending_approval"
+        await decide(await handle(temporal_env), held.approval_id)
+        await hears("Refunded.")
+        await say(temporal_env, tenant, "thanks")
+        assert (await h.describe()).run_id != first  # it did restart, once that was done
+    assert await refunded() == (250, 1)
+
+
 async def test_a_chat_handed_to_a_person_ends_escalated(isolated_temporal_env, tenant, acts) -> None:
     env = isolated_temporal_env
     async with worker(env.client, acts):
