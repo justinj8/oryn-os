@@ -1,5 +1,5 @@
 import { fieldsOf } from "@/components/agents/form";
-import { draftAgent } from "@/demo/agents";
+import { draftAgent } from "@/demo/drafting";
 import { demoRequest } from "@/demo/server";
 import { omit } from "@/demo/world";
 import type { S } from "@/api/client";
