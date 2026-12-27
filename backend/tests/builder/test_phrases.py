@@ -278,6 +278,15 @@ def test_a_delay_said_another_way(words: str) -> None:
     assert steps(f"{LEAD}{words}.") == ["wait 172800", "sms customer: follow_up"]
 
 
+@pytest.mark.parametrize("words", ["email them to ask how it went", "email them asking how things are going"])
+def test_asking_how_it_went_is_a_follow_up(words: str) -> None:
+    assert steps(f"{TICKET}Then wait 1 day and {words}.")[1:] == ["wait 86400", "email customer: follow_up"]
+    assert steps(f"{TICKET}Then wait 1 day and {words.replace('email', 'text')}.")[2] == "sms customer: follow_up"
+    for other in ("check in with them", "follow up with them", "check in with the customer by email"):
+        assert steps(f"{TICKET}Wait 1 day, then {other}.")[1:] == ["wait 86400", "email customer: follow_up"]
+    assert steps(f"{TICKET}Wait 1 day and check in with them by text.")[2] == "sms customer: follow_up"
+
+
 def test_no_limit_of_zero_dollars() -> None:
     assert left_out(LEAD + "have the sales agent qualify it. Spend at most $0 per run.") == ["Spend at most $0 per run"]
 
@@ -303,6 +312,95 @@ def test_who_decides_a_discount_or_refund_is_kept(words: str, policy: dict) -> N
     defaults = {"discount_pct_over": 10, "refund_usd_over": 200, "admin_refund_usd_over": 500}
     got = r.definition.policies.approval.model_dump(mode="json")
     assert {k: v for k, v in got.items() if v != defaults.get(k, 5000)} == policy
+
+
+ROLE_KEY = {"manager": None, "admin": "admin", "owner": "owner"}
+
+
+@pytest.mark.parametrize("who", ["manager", "admin", "owner"])
+@pytest.mark.parametrize(
+    ("kind", "line"),
+    [("refunds", "over $50"), ("discounts", "over 5%"), ("refunds", "of $50.01 or more"), ("discounts", "above 5%")],
+)
+def test_every_way_of_asking_for_a_yes_on_money_is_the_rule(who: str, kind: str, line: str) -> None:
+    giving = "issuing" if kind == "refunds" else "offering"
+    a = "an" if who != "manager" else "a"
+    said = (
+        f"Ask {a} {who} before {kind} {line}",
+        f"Ask {a} {who} before {giving} {kind} {line}",
+        f"Check with the {who} before giving anyone {kind} {line}",
+        f"The {who} must approve {kind} {line}",
+        f"Have {a} {who} approve any {kind} {line}",
+        f"Get the {who}'s approval for {kind} {line}",
+        f"Get approval from the {who} for {kind} {line}",
+        f"Ask the {who} for permission to give {kind} {line}",
+        f"{kind.title()} {line} need the {who}'s approval",
+        f"{kind.title()} {line} must be approved by {a} {who}",
+        f"Don't offer {kind} {line} without asking the {who}",
+        f"Only give {kind} {line} with the {who}'s approval",
+        f"No {kind} {line} without the {who}'s approval",
+        f"Before giving {kind} {line}, ask the {who}",
+    )
+    for words in said:
+        r = draft(f"{TICKET}{words}. Email the owner a summary.")
+        assert r.definition is not None and r.left_out == [], (words, r.left_out)
+        assert [s.type for s in r.definition.steps] == ["agent", "notify"], words
+        got = r.definition.policies.approval
+        over, role = (got.refund_usd_over, got.refund_role)
+        if kind == "discounts":
+            over, role = got.discount_pct_over, got.discount_role
+        assert (over, role) == (50 if kind == "refunds" else 5, ROLE_KEY[who]), words
+
+
+@pytest.mark.parametrize(
+    ("words", "policy"),
+    [
+        ("Ask the owner before refunding more than $100", {"refund_usd_over": 100, "refund_role": "owner"}),
+        ("The owner must approve any refund", {"refund_usd_over": 0, "refund_role": "owner"}),
+        ("Ask an admin before refunding anyone", {"refund_usd_over": 0, "refund_role": "admin"}),
+        ("Get approval before issuing refunds over $75", {"refund_usd_over": 75}),
+        (
+            "Ask the owner before issuing refunds over $50 or discounts over 5%",
+            {"refund_usd_over": 50, "refund_role": "owner", "discount_pct_over": 5, "discount_role": "owner"},
+        ),
+    ],
+)
+def test_other_ways_of_saying_which_refunds(words: str, policy: dict) -> None:
+    test_who_decides_a_discount_or_refund_is_kept(words, policy)
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Ask the owner before issuing refunds to new customers",
+        "Ask the owner before issuing refunds under $50",
+        "The owner must approve refunds between $50 and $100",
+        "Get the owner's approval for a 20% discount",
+        "Ask a manager before offering discounts over 10% and the owner over 25%",
+    ],
+)
+def test_a_rule_on_money_it_cannot_read_is_never_a_step(words: str) -> None:
+    r = draft(f"{TICKET}{words}.")
+    assert r.definition is not None and [s.type for s in r.definition.steps] == ["agent"]
+    assert [x.text for x in r.left_out] == [words]
+    assert "Say it like 'ask" in r.left_out[0].reason and "Without it" in r.left_out[0].reason
+
+
+def test_a_rule_on_money_inside_a_goal_is_the_rule_too() -> None:
+    lead = "When a new ticket comes in, have the support agent "
+    for goal in (
+        "answer and never issue refunds over $50 without asking the owner",
+        "answer, but ask the owner before issuing refunds over $50",
+    ):
+        r = draft(f"{lead}{goal}.")
+        assert r.definition is not None and r.left_out == []
+        assert [s.goal for s in r.definition.steps] == ["Answer"]
+        assert (r.definition.policies.approval.refund_usd_over, r.definition.policies.approval.refund_role) == (
+            50,
+            "owner",
+        )
+    r = draft(f"{lead}issue refunds over $50 only if the owner approves.")
+    assert r.definition is not None and r.definition.policies.approval.refund_role == "owner" and r.left_out == []
 
 
 def test_a_rule_inside_an_if_is_left_out_rather_than_applied_to_everyone() -> None:

@@ -311,6 +311,14 @@ _TEAM_WORDS = re.compile(
     r"\b(?:summary|update|heads[- ]?up|recap|notification|notice|alert|details|know|note|about (?:it|this)|copy)\b",
     re.I,
 )
+_HOW = (  # "how it went"
+    r"how (?:it|things|everything|that|they|(?:the|their) \w+)(?:'s|'re)?"
+    r"(?: (?:is|are|was|were|went|has been|have been))?(?: (?:going|doing|feeling))?"
+)
+CHECK_IN = re.compile(  # "check in with them", "ask them how it went"
+    rf"^(?:(?:check in|follow up|touch base)\s+with\s+(?P<who>.+)|ask\s+(?P<them>{_CUSTOMER})\s+{_HOW}(?P<more>.*))$",
+    re.I,
+)
 _READY_MADE = (
     ("appointment_reminder", r"appointment reminder|reminder (?:about|of|for) (?:the|their|an|your) (?:upcoming )?"
                              r"(?:appointment|visit|booking)"),
@@ -319,7 +327,7 @@ _READY_MADE = (
         r"(?:invoice|payment|balance|bill))"),
     ("nurture", r"nurture|nurturing|welcome|(?:helpful )?resources"),
     ("thank_you", r"thank[- ]?you|thanks"),
-    ("follow_up", r"follow[- ]?ups?|check[- ]?in"),
+    ("follow_up", rf"follow[- ]?ups?|check[- ]?in|ask(?:ing)? {_HOW}"),
 )  # fmt: skip
 _FILLER = re.compile(
     r"\b(?:a|an|the|our|your|their|my|this|quick|short|friendly|polite|nice|warm|gentle|kind|personal|another|second|"
@@ -370,6 +378,8 @@ def message(text: str, quotes: list[str], me: str | None, event: str | None, boo
     """'text them a follow up', 'email the owner a summary', 'text them saying «0»'. None: not a message at all.
 
     ``me`` is the address of the person writing; ``booked`` says an agent has booked something earlier."""
+    if m := CHECK_IN.match(text):
+        text = f"send a follow up to {m['who'] or m['them'] + m['more']}"
     m = _NOTIFY.match(text)
     if not m:
         return None

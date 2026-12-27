@@ -14,12 +14,13 @@ Supported phrases (``phrases.py`` reads the times, amounts, conditions and messa
   condition  If the lead is (not) qualified, <steps>[, otherwise <steps>] · Otherwise, <steps>
              If the customer is a VIP, … · If the budget|amount is over|under|at least $N, … · … and|or …
              <step> if|unless <condition>
-  policy     Ask a manager|admin|owner before offering discounts [over N%]
-             Ask a manager|admin|owner before issuing refunds [over $N]
+  policy     Ask a manager|admin|owner before discounts [over N%] · before refunds [over $N]
+             (any phrase in ``approvals.py`` that asks for a yes on refunds or discounts)
   approval   Get a manager's|admin's|owner's approval [before …] · get approval from the owner
   wait       Wait N minutes|hours|days|weeks · After N days, <steps>
   notify     Send|email|text them|the owner|name@example.com a follow up|thank you|nurture email|
              appointment reminder|payment reminder|summary · text them saying <your words>
+             email them to ask how it went · check in with them            (both send a follow up)
   failure    If the <role> agent|it fails|gets stuck|can't finish, ask a manager|try again [once|twice|N times]
              [, then ask a manager]|skip it|stop · If anything fails, … (the workflow-wide default)
   limit      Spend at most $N per run · Keep each run under $N
@@ -33,7 +34,19 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from oryn.builder.approvals import (
+    APPROVER,
+    Asked,
+    MoneyRule,
+    about_money,
+    asked,
+    cannot_read,
+    money_rules,
+    once_approved,
+    one_person,
+)
 from oryn.builder.phrases import (
+    CHECK_IN,
     COUNT,
     DURATION,
     MAX_WAIT,
@@ -80,8 +93,6 @@ ROLES = {
     "operations": "ops",
     "billing": "ops",
 }
-APPROVER = {"manager": "operator", "operator": "operator", "admin": "admin", "owner": "owner"}
-
 _NOUN = r"(?P<noun>lead|ticket|call|email|message|text)(?:\s+message)?"
 _WHEN = r"^(?:when|whenever|every time|each time|any\s?time)\s+"
 R_TRIGGER = re.compile(
@@ -126,56 +137,6 @@ R_TOGETHER = re.compile(
 R_IF_NOT = re.compile(r",?\s*\b(?:otherwise|or else|else|if not)\b\s*,?\s*", re.I)
 R_ONLY_IF = re.compile(r"^(?P<head>.+?),?\s+(?P<kw>unless|but only if|only if|if|as long as)\s+(?P<cond>.+)$", re.I)
 
-_WHO = r"(?P<who>manager|admin|owner|operator)"
-_A = r"(?:a|an|the|our|any)\s+"
-_APPROVAL = r"(?:approval|sign[- ]?off|permission|go[- ]ahead|ok|okay)"
-_BEFORE = r"(?:\s+(?:first|(?P<link>before|to|for)\s+(?P<what>.+)))?$"
-R_APPROVAL = (
-    re.compile(
-        rf"^(?:get|require|request|obtain|need|wait for)\s+(?:{_A})?{_WHO}(?:'s?|s'?)?\s+{_APPROVAL}{_BEFORE}", re.I
-    ),
-    re.compile(
-        rf"^(?:get|require|request|obtain|need|wait for)\s+(?:an?\s+|the\s+)?{_APPROVAL}\s+from\s+{_A}{_WHO}{_BEFORE}",
-        re.I,
-    ),
-    re.compile(rf"^ask\s+{_A}{_WHO}\s+for\s+(?:an?\s+|their\s+)?{_APPROVAL}{_BEFORE}", re.I),
-    re.compile(
-        rf"^(?:have|let|ask|get)\s+{_A}{_WHO}\s+(?:to\s+)?(?:approve|sign off on|ok)(?:\s+(?P<what>.+))?$", re.I
-    ),
-    re.compile(
-        rf"^{_A}{_WHO}\s+(?:must|has to|needs to|should)\s+(?:approve|sign off on|ok)(?:\s+(?P<what>.+))?$", re.I
-    ),
-    re.compile(rf"^(?:get|require|request)\s+(?:an?\s+)?{_APPROVAL}{_BEFORE}", re.I),
-)
-R_APPROVAL_OTHER = re.compile(rf"^(?:get|require|request|wait for)\s+.*\b{_APPROVAL}\b", re.I)
-
-_OVER = r"(?:over|above|of more than|more than|greater than|bigger than)"
-_LINE = (  # "over 10%", "of at least $200", "$200 or more"
-    rf"(?:\s+{_OVER}\s+(?P<over>{{n}})"
-    r"|\s+(?:of\s+)?(?:at least\s+(?P<least>{n})|(?P<ormore>{n})\s+or\s+(?:more|over|above)))?"
-)
-_DISCOUNTS = r"(?:any\s+|a\s+|the\s+)?(?P<kind>discount)s?" + _LINE.format(n=r"\d+(?:\.\d+)?\s*%")
-_REFUNDS = r"(?:any\s+|a\s+|the\s+)?(?P<kind>refund)s?" + _LINE.format(
-    n=MONEY.replace("(", "(?:").replace("(?:?:", "(?:")
-)
-_GIVING = (
-    r"(?:offering|giving|applying|approving|making|issuing|processing|sending)\s+(?:them\s+|customers?\s+|anyone\s+)?"
-)
-_ASK_FIRST = (
-    rf"^(?:(?:ask|check with)\s+{_A}{_WHO}\s+(?:first\s+)?"
-    rf"|(?:get|require)\s+(?:{_A})?{_WHO.replace('who', 'who2')}(?:'s?|s'?)?\s+{_APPROVAL}\s+"
-    rf"|(?:get|require)\s+{_APPROVAL}\s+from\s+{_A}{_WHO.replace('who', 'who3')}\s+)before\s+{_GIVING}"
-)
-_NEVER = (
-    r"^(?:never|don'?t|do not)\s+(?:offer|give|apply|issue|approve|process|make)\s+(?:them\s+|customers?\s+|anyone\s+)?"
-)
-_WITHOUT = (
-    rf"\s+without\s+(?:(?:asking|checking with|(?:approval|permission) from)\s+{_A}{_WHO}"
-    rf"|{_A}{_WHO.replace('who', 'who2')}'?s'?\s+{_APPROVAL})$"
-)
-R_POLICY = tuple(
-    re.compile(p, re.I) for what in (_DISCOUNTS, _REFUNDS) for p in (_ASK_FIRST + what + "$", _NEVER + what + _WITHOUT)
-)
 R_WAIT = re.compile(rf"^(?:wait|pause|hold(?: off)?)\s+(?:for\s+)?(?P<time>{DURATION})$", re.I)
 R_AFTER = re.compile(
     rf"^(?:(?:after|in)\s+(?P<time>{DURATION})|(?P<later>{DURATION})\s+(?:later|after that))\b,?\s*(?P<rest>.*)$",
@@ -202,9 +163,11 @@ R_LIMIT = re.compile(
     re.I,
 )
 
-R_LINK = re.compile(r"^(?:and then|and|also|next|after that|afterwards?|finally|lastly|first|then|please)\b,?\s+", re.I)
+R_LINK = re.compile(
+    r"^(?:and then|and|but|also|next|after that|afterwards?|finally|lastly|first|then|please)\b,?\s+", re.I
+)
 R_JOIN = re.compile(
-    r"(?P<then>,?\s+(?:and\s+)?then\s+|;\s*(?:and\s+)?(?:then\s+)?)|,\s*(?:and\s+)?|\s+(?:and|&)\s+"
+    r"(?P<then>,?\s+(?:and\s+)?then\s+|;\s*(?:and\s+)?(?:then\s+)?)|,\s*(?:(?:and|but)\s+)?|\s+(?:and|but|&)\s+"
     r"|(?P<bare>(?<=»)\s+)",  # 'text them "Thanks" wait 2 days'
     re.I,
 )
@@ -299,7 +262,7 @@ class _Read:
     text: str
     step: dict[str, Any] | None = None
     base: str = "step"  # the step's id, made unique when it's added
-    policy: tuple[str, str, float] | None = None  # (discount|refund, role, over)
+    policies: list[MoneyRule] = field(default_factory=list)  # who approves which refunds and discounts
     limit: float | None = None
     problem: str | None = None  # understood, but can't be done as asked
     notes: list[tuple[str, str]] = field(default_factory=list)  # (words, reason) left out of a step that was added
@@ -441,36 +404,17 @@ def _read_together(st: _State, t: str) -> _Read | None:
 
 
 def _read_approval(t: str) -> _Read | None:
-    for pattern in R_APPROVAL:
-        if m := pattern.match(t):
-            got = m.groupdict()
-            who, what, link = (got.get("who") or "manager").lower(), _clean(got.get("what") or ""), got.get("link")
-            desc = f"{ {'operator': 'Manager'}.get(who, who.title()) } approval"
-            if what and what.lower() not in ("it", "this", "that"):
-                desc += f" {(link or 'for').lower()} {what}"
-            return _Read(
-                "approval", t, {"type": "approval", "description": desc, "min_role": APPROVER[who]}, base="approval"
-            )
-    if R_APPROVAL_OTHER.match(t):
-        return _Read(
-            "approval", t, problem="Requests go to a role, not one person. Say 'get an owner's approval', for example."
-        )
-    return None
-
-
-def _read_policy(t: str) -> _Read | None:
-    for pattern in R_POLICY:
-        if m := pattern.match(t):
-            got = m.groupdict()
-            who = next(w for k in ("who", "who2", "who3") if (w := got.get(k)))
-            over, least = got["over"], got["least"] or got["ormore"]
-            n = re.search(MONEY, over or least or "0")
-            assert n is not None
-            value = money(n[1], n[2])
-            if least:  # rules fire above their line, so "$200 or more" is "over $199.99"
-                value = round(value - 0.01, 2)
-            return _Read("policy", t, policy=(got["kind"].lower(), APPROVER[who.lower()], value))
-    return None
+    ask = asked(t)
+    if ask is None:
+        why = "Requests go to a role, not one person. Say 'get an owner's approval', for example."
+        return _Read("approval", t, problem=why) if one_person(t) else None
+    if about_money(ask.what):  # a rule every agent is held to, never a step
+        rules = money_rules(ask)
+        return _Read("policy", t, policies=rules or [], problem=None if rules else cannot_read(ask))
+    desc = f"{ask.title} approval"
+    if ask.what and ask.what.lower() not in ("it", "this", "that"):
+        desc += f" {ask.link} {ask.what}"
+    return _Read("approval", t, {"type": "approval", "description": desc, "min_role": ask.role}, base="approval")
 
 
 def _read_wait(t: str, time: str) -> _Read:
@@ -492,7 +436,7 @@ def _read(st: _State, text: str) -> _Read | None:
 
 
 def _read_clause(st: _State, t: str) -> _Read | None:
-    if got := _read_together(st, t) or _read_policy(t) or _read_approval(t) or _read_agent(st, t):
+    if got := _read_together(st, t) or _read_approval(t) or _read_agent(st, t):
         return got
     if m := R_WAIT.match(t):
         return _read_wait(t, m["time"])
@@ -534,7 +478,7 @@ def _find_cut(st: _State, text: str) -> re.Match[str] | None:
             if (got := _read(st, _first(st, tail))) and not got.problem:
                 return m
             continue
-        if re.match(r"if\b", tail, re.I):
+        if re.match(r"if\b", tail, re.I) or _asked_first(st, tail):
             return m
         first = _first(st, tail)
         got = _read(st, first)
@@ -543,11 +487,25 @@ def _find_cut(st: _State, text: str) -> re.Match[str] | None:
         head_read = _read(st, head)
         if head_read is not None and head_read.rule in ("agent", "parallel"):
             # The rest stays in the agent's goal, word for word, unless it's clearly a step of its own.
+            if CHECK_IN.match(_clean(first)):
+                continue  # "call them and follow up with them" is all the agent's work
             if got is not None and (got.problem is None or got.rule != "notify"):
                 return m
         elif m["then"] or got is not None or R_STARTS_STEP.match(tail):
             return m
     return None
+
+
+def _asked_first(st: _State, text: str) -> str | None:
+    """'before booking, get a manager's approval' → "get a manager's approval before booking"."""
+    m = re.match(r"before\s+(?P<what>[^,]+),\s*(?P<ask>.+)$", text, re.I | re.S)
+    if m is None:
+        return None
+    ask = _clean(_first(st, m["ask"]))
+    said = f"{ask} before {m['what']}"
+    if ((alone := asked(ask)) and alone.what) or not asked(said):
+        return None
+    return said + m["ask"][len(ask) :]
 
 
 def _first(st: _State, text: str) -> str:
@@ -577,7 +535,7 @@ def _add(st: _State, read: _Read, into: list, *, inside: bool) -> None:
         st.clauses.append(ClauseMatch(text=said, rule=None))
         st.skip(read.text, read.problem)
         return
-    if read.policy or read.limit is not None:
+    if read.policies or read.limit is not None:
         if inside:
             st.clauses.append(ClauseMatch(text=said, rule=None))
             st.skip(
@@ -587,9 +545,11 @@ def _add(st: _State, read: _Read, into: list, *, inside: bool) -> None:
             return
         if read.limit is not None:
             st.limits["max_cost_usd"] = read.limit
-        elif not _policy(st, *read.policy):  # type: ignore[misc]
+        elif not all([_policy(st, r.kind, r.role, r.over) for r in read.policies]):
             st.clauses.append(ClauseMatch(text=said, rule=None))
-            st.skip(read.text, "The workflow already has a rule for that, and it can hold one line per role.")
+            kinds = " and ".join(dict.fromkeys(f"{r.kind}s" for r in read.policies))
+            reason = f"A workflow holds one rule for {kinds}. The first one stays, and this one isn't used."
+            st.skip(read.text, reason)
             return
         st.clauses.append(ClauseMatch(text=said, rule=read.rule))
         return
@@ -646,6 +606,13 @@ def _clause(st: _State, text: str, into: list) -> None:
         if rest:
             _steps(st, rest, into)
         return
+    if (ask := once_approved(t)) and (head := _read(st, ask.what)) and head.rule == "agent":
+        assert head.step is not None
+        rules = money_rules(Asked(ask.who, "to", head.step["goal"]))
+        if rules:  # "issue refunds over $50 only if the owner approves"
+            _add(st, _Read("policy", t, policies=rules), into, inside=inside)
+            _add(st, head, into, inside=inside)
+            return
     if (
         (m := R_ONLY_IF.match(t))
         and (head := _read(st, m["head"]))
@@ -685,6 +652,7 @@ def _steps(st: _State, text: str, into: list) -> None:
         if re.match(r"if\b", rest, re.I):
             _if(st, rest, into)
             return
+        rest = _asked_first(st, rest) or rest
         cut = _next_cut(st, rest)
         _clause(st, rest[: cut.start()] if cut else rest, into)
         rest = rest[cut.end() :] if cut else ""
