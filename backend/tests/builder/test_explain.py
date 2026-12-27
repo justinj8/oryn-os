@@ -1,10 +1,15 @@
 """The read-back: what a workflow will do, said in sentences made from the definition alone."""
 
+import itertools
+import random
+import re
+
 import pytest
 
 from oryn.builder.examples import EXAMPLES
 from oryn.builder.explain import MAX_SENTENCES, condition_words, explain
 from oryn.builder.grammar import compile_offline
+from oryn.builder.preview import Sample, preview_paths
 from oryn.workflows.dsl import WorkflowDefinition
 
 NAMES = {"sales": "Sales", "support": "Support", "scheduler": "Scheduler", "ops": "Billing ops"}
@@ -122,3 +127,124 @@ def test_a_tangled_graph_stays_short() -> None:
     waits = [{"id": f"w{i}", "type": "wait", "seconds": 60, "next": f"c{i + 1}"} for i in range(12)]
     d = flow(*steps, *waits, {"id": "c12", "type": "wait", "seconds": 60})
     assert len(explain(d)) < 3 * MAX_SENTENCES
+
+
+# ---------------------------------------------------------------- the words against the path a run takes
+
+
+def anything(rng: random.Random) -> WorkflowDefinition:
+    """Checks and messages wired together at random, always forwards."""
+    n = rng.randint(2, 8)
+    steps: list[dict] = []
+    for i in range(n):
+        onwards = [*(f"s{j}" for j in range(i + 1, n)[:4]), "end"]
+        if rng.random() < 0.5:
+            then, other = rng.choice(onwards), rng.choice(onwards)
+            steps.append(
+                {"id": f"s{i}", "type": "condition", "if": f"trigger.c{i} == true", "then": then, "else": other}
+            )
+        else:
+            steps.append(
+                {"id": f"s{i}", "type": "notify", "channel": "email", "message": f"m{i}", "next": rng.choice(onwards)}
+            )
+    return flow(*steps)
+
+
+def followed(sentences: list[str], facts: dict[str, bool]) -> list[str]:
+    """The messages a person who follows the sentences to the letter would send."""
+    sent: list[str] = []
+    checks: list[list] = []  # [what is checked, whether this run gets there, the side being read]
+    ended = False
+
+    def here() -> bool:
+        return not checks or (checks[-1][1] and facts[checks[-1][0]] == checks[-1][2])
+
+    def back_to(name: str) -> None:
+        while checks[-1][0] != name:
+            checks.pop()
+
+    for said in sentences:
+        rest, for_all, still_going = said.removeprefix("When a new lead comes in, "), False, False
+        while m := re.match(
+            r"(?i)(then |otherwise, |either way, |if the run is still going, )"
+            r"|(if|unless|whether or not) the event's (c\d) is yes, ",
+            rest,
+        ):
+            rest, word = rest[m.end() :], (m[1] or m[2]).lower().strip(" ,")
+            if word == "otherwise" or word == "unless":
+                if m[3]:
+                    back_to(m[3])
+                assert checks[-1][2] is True, (said, "an 'otherwise' with no 'if'")
+                checks[-1][2] = False
+            elif word == "either way" or word == "whether or not":
+                if m[3]:
+                    back_to(m[3])
+                checks.pop()
+                for_all = True
+            elif word == "if the run is still going":
+                still_going = True
+            elif word == "if":
+                checks.append([m[3], here(), True])
+        if for_all and not still_going:
+            assert not (ended and here()), (said, "not either way: this run has ended")
+        if not here() or ended:
+            continue
+        if rest.lower().startswith("the run ends"):
+            ended = True
+        elif sending := re.search(r"“(m\d)”", rest):
+            sent.append(sending[1])
+        else:
+            assert rest.lower().startswith("it goes straight on"), said
+    return sent
+
+
+def test_the_sentences_agree_with_the_path_every_run_takes() -> None:
+    rng = random.Random(7)
+    for _ in range(1500):
+        d = anything(rng)
+        checks = [s.id.replace("s", "c") for s in d.steps if s.type == "condition"]
+        sentences = [x for x in explain(d) if x != "When a new lead comes in."]
+        assert not any("and so on" in x for x in sentences)
+        for values in itertools.product([True, False], repeat=len(checks)):
+            facts = dict(zip(checks, values, strict=True))
+            path = preview_paths(d, [Sample(trigger=facts)]).paths[0].steps
+            runs = [d.step(x).message for x in path if d.step(x).type == "notify"]
+            assert followed(sentences, facts) == runs, (sentences, facts)
+
+
+def test_a_check_inside_a_check_says_which_one_otherwise_means() -> None:
+    vip, budget = "blackboard.vip == true", "trigger.budget_usd > 5000"
+    d = flow(
+        {"id": "a", "type": "condition", "if": budget, "then": "b", "else": "m3"},
+        {"id": "b", "type": "condition", "if": vip, "then": "m1", "else": "m2"},
+        {"id": "m1", "type": "notify", "channel": "email", "message": "one", "next": "end"},
+        {"id": "m2", "type": "notify", "channel": "email", "message": "two", "next": "last"},
+        {"id": "m3", "type": "notify", "channel": "email", "message": "three"},
+        {"id": "last", "type": "wait", "seconds": 60},
+    )
+    assert explain(d) == [
+        "When a new lead comes in, if the budget is over $5,000, then if the customer is a VIP, "
+        "the customer is emailed: “one”.",
+        "Then the run ends.",
+        "Otherwise, the customer is emailed: “two”.",
+        "Unless the budget is over $5,000, the customer is emailed: “three”.",
+        "Whether or not the budget is over $5,000, if the run is still going, the run waits 1 minute.",
+    ]
+
+
+def test_steps_only_a_failure_leads_to_are_described() -> None:
+    d = flow(
+        {
+            "id": "call",
+            "type": "agent",
+            "role": "sales",
+            "goal": "Call them",
+            "next": "end",
+            "on_failure": {"then": "goto", "goto": "sorry"},
+        },
+        {"id": "sorry", "type": "notify", "channel": "email", "message": "Sorry"},
+    )
+    assert explain(d, NAMES)[1:3] == [
+        "If that fails, the run jumps to 'sorry'.",
+        "After a jump to 'sorry', the customer is emailed: “Sorry”.",
+    ]
