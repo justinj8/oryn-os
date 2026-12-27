@@ -278,10 +278,16 @@ class _Reader:
                 self.notify(sp)
             elif sp.kind == "decision":
                 self.decision(sp)
-        for sp in self.spans:  # an agent's last word goes after everything it did
+        # An agent's last word goes after everything it did, and in quotes: it believes it did it ("Booked for Monday").
+        for sp in self.spans:
             if sp.kind == "agent" and sp.output.get("status") == "finished":
                 key, branch, who = self.place(sp)
-                self.add(key, _full_stop(f"Finished: {sp.output.get('summary') or 'done'}"), branch=branch, who=who)
+                self.add(
+                    key,
+                    _full_stop(f"Would report back: {_quoted(sp.output.get('summary') or 'Done')}"),
+                    branch=branch,
+                    who=who,
+                )
 
     def agent_turn(self, sp: Heard) -> None:
         key, branch, who = self.place(sp)

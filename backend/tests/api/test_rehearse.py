@@ -63,7 +63,7 @@ async def test_a_draft_can_be_rehearsed_and_read_back_step_by_step(api, temporal
     said = [x["text"] for x in out["steps"][0]["lines"]]
     assert any(x.startswith("Would first ask a manager whether to take ") for x in said), said
     assert any(x.startswith("Would book “") for x in said), said
-    assert any("Finished: " in x for x in said), said
+    assert any("Would report back: " in x for x in said), said
     # No operator works here, only an admin, who can say yes to what a manager can.
     assert out["problems"] == []
     assert float(out["cost_usd"]) > 0 and out["simulated_cost"] is True

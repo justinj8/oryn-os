@@ -96,7 +96,7 @@ def test_every_kind_of_step_in_plain_words():
         "Would take 15% off the deal.",
         "Took over from Maya: Book a visit.",
         "Would book “Visit” for Tue Dec 29, 9:00 AM.",
-        "Finished: Booked it.",
+        "Would report back: “Booked it”.",
     ]
     assert [x.who for x in qualify.lines][-1] == "Sam"
     assert big.title == "Check whether the budget is over $5,000"
@@ -224,7 +224,7 @@ def test_questions_messages_and_memories():
         "Would remember about the customer: “Likes mornings”.",
         "Would text +1555.",
         "Searched your documents: that didn't work (timeout).",
-        "Finished: Done.",
+        "Would report back: “Done”.",
     ]
     assert r.steps[0].lines[2].message.body == "Hello"
     assert r.steps[0].lines[2].would is True and r.steps[0].lines[3].would is False

@@ -24,7 +24,9 @@ export function Rehearsal({ definition, workflowId, unsaved, onClose }: { defini
   const [picked, setPicked] = useState("");
   const [answer, setAnswer] = useState<Answer>("approve");
   const [going, setGoing] = useState<{ runId: string; of: string } | null>(null);
-  useEffect(() => box.current?.scrollIntoView?.({ behavior: "smooth", block: "start" }), []);
+  useEffect(() => {
+    box.current?.scrollIntoView?.({ behavior: "smooth", block: "start" }); // may answer with a promise, so not returned
+  }, []);
 
   const made = useQuery({
     queryKey: ["rehearsal-example", JSON.stringify([definition.trigger, definition.steps])],
@@ -64,7 +66,7 @@ export function Rehearsal({ definition, workflowId, unsaved, onClose }: { defini
   };
 
   return (
-    <section ref={box} aria-label="Rehearse this workflow" className="card mb-4 scroll-mt-4">
+    <section ref={box} aria-label="Rehearse this workflow" className="card mb-4 scroll-mt-20">
       <div className="flex items-start justify-between gap-3 px-5 pt-4 pb-1">
         <div>
           <h2 className="text-[14px] font-semibold tracking-[-0.01em]">Rehearse this workflow</h2>

@@ -210,3 +210,17 @@ test("only admins are offered it, and not for an archived workflow", async () =>
   await screen.findByText(/This workflow is archived/);
   expect(screen.queryByRole("button", { name: "Rehearse" })).not.toBeInTheDocument();
 });
+
+test("it scrolls into view and closes, in browsers where scrolling answers with a promise", async () => {
+  Element.prototype.scrollIntoView = vi.fn(() => Promise.resolve()) as unknown as () => void;
+  serve();
+  const { unmount } = open("/workflows/w1");
+  await click("Rehearse");
+  await panel();
+  expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
+  await click("Close the rehearsal");
+  expect(screen.queryByRole("region", { name: "Rehearse this workflow" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Rehearse" })).toBeInTheDocument();
+  unmount();
+  delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+});

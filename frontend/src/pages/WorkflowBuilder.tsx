@@ -132,12 +132,12 @@ function Builder({ workflowId, draftKey }: { workflowId?: string; draftKey: stri
           <>
             {canRehearse && !rehearsing && (
               <Button size="sm" onClick={() => setRehearsing(true)}>
-                <FlaskConical size={14} aria-hidden /> Rehearse
+                <FlaskConical size={14} className="max-sm:hidden" aria-hidden /> Rehearse
               </Button>
             )}
             {existing.data && canEdit && (
               <Button size="sm" variant="ghost" onClick={() => setAsking("archive")}>
-                <Archive size={14} aria-hidden /> Archive
+                <Archive size={14} aria-hidden /> <span className="max-sm:sr-only">Archive</span>
               </Button>
             )}
           </>
