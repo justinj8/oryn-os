@@ -1,5 +1,6 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { api, DEMO, setAuth, setUnauthorizedHandler, type S } from "@/api/client";
+import { api, DEMO, getAuth, setAuth, setUnauthorizedHandler, type S } from "@/api/client";
 import { load, save } from "./storage";
 
 type Membership = S["MembershipOut"];
@@ -38,38 +39,59 @@ function savedSession(): Saved | null {
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const qc = useQueryClient();
   const [token, setToken] = useState<string | null>(() => load(K.token));
   const [session, setSession] = useState<Saved | null>(savedSession);
   const [tenantId, setTenantId] = useState<string | null>(() => load(K.tenant));
   setAuth({ token, tenantId });
 
-  const logout = useCallback(() => {
+  // Nothing one person loaded may be there for the next one, so whatever is cached goes with them.
+  const leave = useCallback(() => {
+    setAuth({ token: null, tenantId: null });
+    qc.clear();
     setToken(null);
     setSession(null);
     setTenantId(null);
-    setAuth({ token: null, tenantId: null });
+  }, [qc]);
+
+  const logout = useCallback(() => {
+    leave();
     [K.token, K.tenant, K.session].forEach((k) => save(k, null));
-  }, []);
+  }, [leave]);
 
   useEffect(() => {
-    setUnauthorizedHandler(() => {
+    // Another tab signed out, signed in again or changed the password: carry on from there.
+    const follow = () => {
       const newer = load(K.token);
-      if (!newer || newer === token) return logout();
-      // Another tab signed in again, or changed the password, since this one loaded: carry on from there.
+      if (newer === token) return;
+      if (!newer) return leave();
+      const saved = savedSession();
+      // The other tab may be in another workspace; this one stays where it is if it can.
+      const stays = saved?.memberships.some((m) => m.tenant_id === tenantId);
+      const place = stays ? tenantId : load(K.tenant);
+      setAuth({ token: newer, tenantId: place });
+      if (saved?.user.id !== session?.user.id || place !== tenantId) qc.clear();
       setToken(newer);
-      setSession(savedSession());
-      setTenantId(load(K.tenant));
-    });
-    return () => setUnauthorizedHandler(null);
-  }, [logout, token]);
+      setSession(saved);
+      setTenantId(place);
+    };
+    const onStorage = (e: StorageEvent) => (e.key === K.token || e.key === null) && follow();
+    setUnauthorizedHandler(() => (load(K.token) === token ? logout() : follow()));
+    window.addEventListener("storage", onStorage);
+    return () => {
+      setUnauthorizedHandler(null);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [leave, logout, qc, token, session, tenantId]);
 
   // Roles and workspaces may have changed since this browser last signed in.
   useEffect(() => {
-    if (!load(K.token) || DEMO) return;
+    const asked = load(K.token);
+    if (!asked || DEMO) return;
     api
       .get<Session>("/api/auth/me")
       .then(({ user, memberships }) => {
-        if (!user || !memberships) return;
+        if (!user || !memberships || getAuth().token !== asked) return;
         setSession({ user, memberships });
         save(K.session, JSON.stringify({ user, memberships }));
         setTenantId((now) => (memberships.some((m) => m.tenant_id === now) ? now : (memberships[0]?.tenant_id ?? null)));
@@ -81,13 +103,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const wanted = tenantId ?? load(K.tenant);
     const keep = s.memberships.some((m) => m.tenant_id === wanted) ? wanted : (s.memberships[0]?.tenant_id ?? null);
     setAuth({ token: s.access_token, tenantId: keep });
+    qc.clear();
     setToken(s.access_token);
     setSession({ user: s.user, memberships: s.memberships });
     setTenantId(keep);
-    save(K.token, s.access_token);
     save(K.session, JSON.stringify({ user: s.user, memberships: s.memberships }));
     save(K.tenant, keep);
-  }, []);
+    save(K.token, s.access_token); // last: other tabs read the rest when they hear of it
+  }, [qc]);
 
   const login = useCallback(
     async (email: string, password: string) => begin(await api.post<Session>("/api/auth/login", { email, password })),

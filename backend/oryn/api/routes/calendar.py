@@ -20,6 +20,7 @@ from oryn.core.db import tenant_session
 from oryn.core.tenancy import Role
 from oryn.models import Approval, ApprovalStatus, Run, RunStatus, SbCalendarEvent, Schedule, Workflow
 from oryn.scheduling.cadence import CadenceError, zone
+from oryn.services import agents
 from oryn.services import schedules as svc
 
 router = APIRouter(prefix="/api/calendar", tags=["calendar"])
@@ -114,14 +115,18 @@ async def calendar(
                 .outerjoin(Workflow, Workflow.id == Schedule.workflow_id)
                 .where(Schedule.enabled.is_(True), or_(Schedule.workflow_id.is_(None), on))
             )
+            paused = await agents.paused_users(s)
             for sched in (await s.execute(due)).scalars():
+                about = svc.describe_schedule(sched)
+                if names := paused.get(sched.workflow_id or sched.id):
+                    about += f" · {' and '.join(names)} {'is' if len(names) == 1 else 'are'} paused"
                 for at, skipped in svc.upcoming(sched, max(start, now), end, limit=200, now=now):
                     items.append(
                         CalendarItem(
                             id=f"scheduled:{sched.id}:{at.isoformat()}",
                             kind="scheduled",
                             title=sched.name,
-                            subtitle=svc.describe_schedule(sched),
+                            subtitle=about,
                             starts_at=at,
                             status="skipped" if skipped else "upcoming",
                             href=f"/schedules/{sched.id}",

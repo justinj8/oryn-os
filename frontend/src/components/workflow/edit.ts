@@ -30,6 +30,10 @@ export function uniqueId(d: Definition, base: string): string {
   return id;
 }
 
+/** The agents a workflow calls, side by side steps included. */
+export const agentsIn = (d: Definition): string[] =>
+  d.steps.flatMap((s) => [s, ...((s.branches as Step[] | undefined) ?? [])]).flatMap((s) => (s.type === "agent" ? [String(s.role)] : []));
+
 export function updateStep(d: Definition, id: string, patch: Partial<Step>): Definition {
   const out = clone(d);
   out.steps = out.steps.map((s) => (s.id === id ? ({ ...s, ...patch } as Step) : s));

@@ -52,7 +52,7 @@ export function AuditLog() {
           ))}
         </select>
       </div>
-      <ErrorNote error={log.error} />
+      <ErrorNote error={log.error} what="The log" onRetry={log.refetch} />
       {log.isSuccess && !items.length && <p className="text-sm text-ink-3">Nothing here yet.</p>}
       <ul aria-label="Audit log entries" className="text-sm">
         {items.map((a) => (

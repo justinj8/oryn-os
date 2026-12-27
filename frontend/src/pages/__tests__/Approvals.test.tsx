@@ -1,4 +1,4 @@
-import { act, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { setAuth } from "@/api/client";
 import Approvals from "@/pages/Approvals";
@@ -38,13 +38,16 @@ test("an operator sees who can decide an admin-level approval, not dead buttons"
   expect(screen.getByText("a refund over $500 needs an admin")).toBeInTheDocument();
 });
 
-test("a 409 tells the user someone else already decided", async () => {
+test.each([
+  ["already approved", "This one has already been decided."],
+  ["already expired", "Time ran out before this was decided."],
+])("deciding too late says what became of it: %s", async (detail, words) => {
   signInAs("admin");
-  respond((_url, init) => (init?.method === "POST" ? [409, { detail: "already approved" }] : [200, [approval]]));
+  respond((_url, init) => (init?.method === "POST" ? [409, { detail }] : [200, [approval]]));
   renderWithApp(<Approvals />);
   const btn = await screen.findByRole("button", { name: "Approve" });
   await act(() => userEvent.click(btn));
-  expect(await screen.findByText("Someone else already decided this one.")).toBeInTheDocument();
+  expect(await screen.findByText(words)).toBeInTheDocument();
 });
 
 test("a 409 about a withdrawn request says what happened to it", async () => {
@@ -104,6 +107,34 @@ test("approve with edits sends only changed values, with identifiers locked", as
   await act(() => userEvent.click(screen.getByRole("button", { name: "Approve with changes" })));
   expect(posted(spy)).toEqual({ approved: true, comment: null, edited_args: { deal_id: "d1", discount_pct: 10 } });
 });
+
+test("an amount left empty can't be approved, by button or by key", async () => {
+  signInAs("admin");
+  const refund = { ...approval, editable_fields: ["amount_usd"] };
+  const spy = respond((_u, init) => (init?.method === "POST" ? decided({}) : [200, [refund]]));
+  renderWithApp(<Approvals />);
+  const edit = await screen.findByRole("button", { name: "Edit" });
+  await act(() => userEvent.click(edit));
+  const amount = screen.getByLabelText("Amount usd");
+  await act(() => userEvent.clear(amount));
+  expect(amount).toBeInvalid();
+  expect(amount).toHaveAccessibleDescription("Enter a number.");
+  expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+  await act(async () => void fireEvent.keyDown(document.body, { key: "a" }));
+  expect(posted(spy)).toBeNull();
+  expect(screen.getByRole("button", { name: "Reject" })).toBeEnabled();
+  await act(() => userEvent.type(amount, "500"));
+  await act(() => userEvent.click(screen.getByRole("button", { name: "Approve with changes" })));
+  expect(posted(spy).edited_args).toEqual({ invoice_id: "i1", amount_usd: 500 });
+});
+
+test("more requests than the page loads are never counted as all of them", async () => {
+  signInAs("admin");
+  const spy = respond((url) => [200, url.includes("/approvals/") ? approval : Array.from({ length: 500 }, (_, i) => ({ ...approval, id: `a${i}` }))]);
+  renderWithApp(<Approvals />);
+  expect(await screen.findByRole("radio", { name: "Waiting 500+" })).toBeInTheDocument();
+  expect(String(spy.mock.calls[0][0])).toContain("limit=500");
+}, 15_000);
 
 test("a failed step offers retry with a note, skip and stop", async () => {
   signInAs("operator");

@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
-import { Button, cx, PageHeader, Section, Segmented } from "@/components/ui";
+import { Button, cx, ErrorNote, PageHeader, Section, Segmented } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 import { useScenery, type Sky } from "@/hooks/useScenery";
 import { useTheme, type Theme } from "@/hooks/useTheme";
@@ -107,7 +107,11 @@ function ApiKeys() {
     },
     onError: (e) => toast((e as Error).message, "error"),
   });
-  const revoke = useMutation({ mutationFn: (id: string) => api.del(`/api/api-keys/${id}`), onSuccess: () => qc.invalidateQueries({ queryKey: ["api-keys"] }) });
+  const revoke = useMutation({
+    mutationFn: (id: string) => api.del(`/api/api-keys/${id}`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["api-keys"] }),
+    onError: (e) => toast((e as Error).message, "error"),
+  });
   return (
     <Section title="API keys">
       <p className="mb-3 text-sm text-ink-3">For your own systems, webhooks, the public agent API (/v1) and the MCP server.</p>
@@ -117,6 +121,7 @@ function ApiKeys() {
           <code className="mt-1 block break-all">{created}</code>
         </div>
       )}
+      <ErrorNote error={q.error} what="The API keys" onRetry={q.refetch} />
       <ul className="text-sm">
         {q.data?.map((k) => (
           <li key={k.id} className="flex items-center justify-between border-b border-line py-2 last:border-0">

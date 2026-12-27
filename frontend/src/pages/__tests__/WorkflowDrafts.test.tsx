@@ -67,9 +67,16 @@ function serve(over: Record<string, unknown> = {}) {
       "POST /api/schedules/preview": { description: "Every Friday at 16:00", next_runs: [], errors: [] },
       ...over,
     };
-    return Promise.resolve(new Response(JSON.stringify(answers[`${method} ${url.pathname}`] ?? []), { status: 200, headers: { "content-type": "application/json" } }));
+    const answer = answers[`${method} ${url.pathname}`] ?? [];
+    return typeof answer === "function" ? (answer as () => Promise<Response>)() : Promise.resolve(json(answer));
   });
   return sent;
+}
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+/** An answer that comes when it's told to. */
+function slowly(body: unknown) {
+  let done: () => void = () => {};
+  return { answer: () => new Promise<Response>((r) => (done = () => r(json(body)))), arrives: () => act(async () => done()) };
 }
 
 const open = (path: string) =>
@@ -285,4 +292,115 @@ test("archiving asks first, then puts the workflow away; it can be brought back"
   expect(await screen.findByText(/This workflow is archived/)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Edit step/ })).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Bring it back" })).toBeInTheDocument();
+});
+
+const rename = async (name: string) => {
+  const field = await screen.findByLabelText("Name");
+  act(() => void fireEvent.change(field, { target: { value: name } }));
+};
+
+test("what is typed while a save is on its way is kept, on top of the version it made", async () => {
+  const save = slowly({ ...WORKFLOW, name: "Leads", current_version: 2 });
+  let saved = false;
+  const sent = serve({ "POST /api/workflows/w1/versions": save.answer, "GET /api/workflows/w1": async () => json(saved ? { ...WORKFLOW, name: "Leads", current_version: 2 } : WORKFLOW) });
+  open("/workflows/w1");
+  await rename("Leads");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save as new version" })).toBeEnabled());
+  await click("Save as new version");
+  await rename("Leads from the website");
+  saved = true;
+  await save.arrives();
+  expect(sent.find((s) => s.path.endsWith("/versions"))!.body!.definition).toMatchObject({ name: "Leads" });
+  expect(await screen.findByText(/^Version 2,/)).toBeInTheDocument();
+  expect(screen.getByLabelText("Name")).toHaveValue("Leads from the website");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save as new version" })).toBeEnabled());
+});
+
+test("what is typed while a new workflow is being made goes on to its own page", async () => {
+  const save = slowly(WORKFLOW);
+  serve({ "POST /api/workflows": save.answer });
+  open("/workflows/new");
+  await build("When a new lead arrives, have sales qualify it.");
+  await click(/^Save/);
+  await rename("Leads from the website");
+  await save.arrives();
+  expect(await screen.findByText(/^Version 1,/)).toBeInTheDocument();
+  expect(screen.getByLabelText("Name")).toHaveValue("Leads from the website");
+  expect(localStorage.getItem("oryn.workflow-draft.u.t1.new")).toBeNull();
+});
+
+test("leaving while a save is on its way isn't undone when it arrives", async () => {
+  const save = slowly({ ...WORKFLOW, current_version: 2 });
+  serve({ "POST /api/workflows/w1/versions": save.answer, "GET /api/workflows": [WORKFLOW] });
+  open("/workflows/w1");
+  await rename("Leads");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save as new version" })).toBeEnabled());
+  await click("Save as new version");
+  await act(() => userEvent.click(screen.getByRole("link", { name: "All workflows" })));
+  await save.arrives();
+  expect(await screen.findByText("Saved version 2")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Workflows" })).toBeInTheDocument();
+  expect(localStorage.getItem("oryn.workflow-draft.u.t1.w1")).toBeNull();
+});
+
+test("the steps can't be changed while they are being built again", async () => {
+  const draft = slowly(DRAFT);
+  serve({ "POST /api/workflows/draft": draft.answer });
+  open("/workflows/w1");
+  await screen.findByLabelText("Name");
+  await build("When a new lead arrives, have sales qualify it.");
+  expect(screen.getByLabelText("Name")).toBeDisabled();
+  await draft.arrives();
+  expect(await screen.findByLabelText("Name")).toBeEnabled();
+});
+
+test("words the builder can't read leave the draft as it was, ready to save", async () => {
+  let n = 0;
+  const lost = { ...DRAFT, definition: null, errors: ["Missing trigger."], explanation: [], left_out: [], clauses: [{ text: "Make it nicer", rule: null }], warnings: [] };
+  const sent = serve({ "POST /api/workflows/draft": async () => json(n++ ? lost : { ...DRAFT, left_out: [], warnings: [] }) });
+  open("/workflows/new");
+  await build("When a new lead arrives, have sales qualify it.");
+  await screen.findByRole("region", { name: "What it will do" });
+  await build("Make it nicer");
+  expect(await screen.findByText("Missing trigger.")).toBeInTheDocument();
+  expect(screen.getByText("When a new lead comes in, Sales is asked to qualify the lead.")).toBeInTheDocument();
+  await click("Save workflow");
+  // Saved with the words it was made from, not the ones that made nothing.
+  await waitFor(() => expect(sent.find((s) => s.method === "POST" && s.path === "/api/workflows")?.body).toMatchObject({ source_text: "When a new lead arrives, have sales qualify it." }));
+});
+
+test("a check that can't be made says so and can be tried again", async () => {
+  let up = false;
+  serve({ "POST /api/workflows/check": async () => (up ? json({ errors: [], findings: [], explanation: ["Checked sentence."] }) : json({ detail: "The server couldn't be reached." }, 502)) });
+  open("/workflows/w1");
+  await rename("Leads");
+  expect(await screen.findByText("Your changes couldn't be checked, so they can't be saved yet")).toBeInTheDocument();
+  expect(screen.queryByText("Checking your changes…")).not.toBeInTheDocument();
+  up = true;
+  await click("Try again");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save as new version" })).toBeEnabled());
+});
+
+test("a description that was typed but never built is still there after steps changed by hand are saved", async () => {
+  const sent = serve();
+  open("/workflows/w1");
+  await rename("Leads");
+  retype("Also text the owner.");
+  expect(screen.getByText(/saving doesn't use it\. It stays in the box\./)).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save as new version" })).toBeEnabled());
+  await click("Save as new version");
+  await screen.findByText("Saved version 2");
+  expect(sent.find((s) => s.path.endsWith("/versions"))!.body!.source_text).toBe(WORKFLOW.source_text);
+  expect(screen.getByLabelText("Workflow description")).toHaveValue("Also text the owner.");
+});
+
+test("new words typed over a built draft are still there after the draft is saved", async () => {
+  serve({ "POST /api/workflows/draft": { ...DRAFT, left_out: [], warnings: [] } });
+  open("/workflows/new");
+  await build(BUILT);
+  await screen.findByRole("region", { name: "What it will do" });
+  retype("Something else");
+  await click("Save workflow");
+  expect(await screen.findByText(/^Version 1,/)).toBeInTheDocument();
+  expect(screen.getByLabelText("Workflow description")).toHaveValue("Something else");
 });

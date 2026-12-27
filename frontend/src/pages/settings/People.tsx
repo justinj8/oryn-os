@@ -92,6 +92,7 @@ function Invites() {
       <p className="mt-2 text-[12px] text-ink-3">{ROLES.find((r) => r.value === role)?.can}.</p>
       <ErrorNote error={create.error} />
       {made && <NewLink invite={made} onDone={() => setMade(null)} />}
+      <ErrorNote error={open.error} what="The open invites" onRetry={open.refetch} />
       {!!open.data?.length && (
         <ul aria-label="Open invites" className="mt-4 text-sm">
           {open.data.map((i) => (
@@ -150,7 +151,7 @@ export function People() {
     window.confirm(`Remove ${m.name} from ${tenant?.name ?? "this workspace"}? They lose access at once. Any API keys they made keep working until an owner revokes them.`);
   return (
     <Section title="People">
-      <ErrorNote error={q.error} />
+      <ErrorNote error={q.error} what="The people here" onRetry={q.refetch} />
       <ul aria-label="People in this workspace" className="text-sm">
         {q.data?.map((m) => {
           // You can only act on other people, and only up to your own role.
