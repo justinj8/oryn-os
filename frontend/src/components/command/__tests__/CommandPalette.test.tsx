@@ -85,3 +85,24 @@ test("a simulated lead fits the workspace it is fired in", async () => {
   expect(sent.type).toBe("lead.created");
   expect(sent.payload.need).toBe("invisalign consult");
 });
+
+test("every page is in the menu, and an admin can start a new agent from it", async () => {
+  signIn();
+  mockApi({ "/api/search": [] });
+  renderPalette();
+  for (const name of ["Calendar", "Schedules"]) expect(screen.getByRole("option", { name: new RegExp(`^${name}`) })).toBeInTheDocument();
+  await act(() => userEvent.type(screen.getByRole("combobox"), "new agent"));
+  await act(() => userEvent.keyboard("{Enter}"));
+  expect(screen.getByTestId("where").textContent).toBe("/agents/new");
+});
+
+test("a schedule found by name opens that schedule", async () => {
+  signIn();
+  mockApi({ "/api/search": [{ kind: "schedule", id: "s1", title: "Morning invoice sweep", subtitle: "Every day at 08:30", href: "/schedules/s1" }] });
+  renderPalette();
+  await act(() => userEvent.type(screen.getByRole("combobox"), "sweep"));
+  await screen.findByRole("option", { name: /Morning invoice sweep/ });
+  expect(screen.getByRole("group", { name: "Schedules" })).toBeInTheDocument();
+  await act(() => userEvent.keyboard("{Enter}"));
+  expect(screen.getByTestId("where").textContent).toBe("/schedules/s1");
+});

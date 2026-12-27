@@ -28,10 +28,13 @@ import {
   Kbd,
   PANE,
   Segmented,
+  Skeleton,
   Toolbar,
 } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
-import { humanize } from "@/lib/format";
+import { humanize, sameClock } from "@/lib/format";
+import { isPageKey } from "@/lib/keys";
+import { usePageTitle } from "@/lib/title";
 
 type Item = S["CalendarItem"];
 type View = "week" | "month" | "agenda";
@@ -115,7 +118,7 @@ function loadLayers(): Set<Layer> {
 }
 
 // ------------------------------------------------------------------ popovers
-type Pop = { x: number; y: number } & ({ item: Item } | { slot: Date });
+type Pop = { x: number; y: number } & ({ item: Item } | { slot: Date } | { more: Item[] });
 
 function ItemActions({ item, close }: { item: Item; close: () => void }) {
   const { can } = useAuth();
@@ -264,7 +267,15 @@ function SlotActions({ slot, close }: { slot: Date; close: () => void }) {
   );
 }
 
-function Popover({ pop, close }: { pop: Pop; close: () => void }) {
+function Popover({
+  pop,
+  close,
+  onItem,
+}: {
+  pop: Pop;
+  close: () => void;
+  onItem: (e: React.MouseEvent, i: Item) => void;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
@@ -282,60 +293,71 @@ function Popover({ pop, close }: { pop: Pop; close: () => void }) {
     top: Math.min(pop.y, window.innerHeight - 260),
   };
   const item = "item" in pop ? pop.item : null;
+  const more = "more" in pop ? pop.more : null;
   const Icon = item ? KIND_ICON[item.kind] : Plus;
   // On <body>, so the calendar's glass pane doesn't become its frame.
   return createPortal(
     <div
       ref={ref}
       role="dialog"
-      aria-label={item ? item.title : "This time"}
+      aria-label={item ? item.title : more ? `${more.length} more` : "This time"}
       className="material fixed z-40 w-[280px] rounded-2xl p-4 shadow-[var(--pop-shadow)]"
       style={style}
     >
-      <div className="flex items-start gap-2">
-        <Icon
-          size={15}
-          className="mt-0.5 shrink-0"
-          style={{ color: item ? color(item) : "var(--accent)" }}
-          aria-hidden
-        />
-        <div className="min-w-0">
-          <p
-            className={cx(
-              "text-[14px] font-semibold",
-              item?.skipped && "line-through",
-            )}
-          >
-            {item
-              ? item.title
-              : fmt((pop as { slot: Date }).slot, {
-                  weekday: "long",
-                  hour: "numeric",
-                  minute: "2-digit",
-                })}
-          </p>
-          {item && (
-            <p className="text-[12.5px] text-ink-3">
-              {fmt(new Date(item.starts_at), {
-                weekday: "short",
-                month: "short",
-                day: "numeric",
-              })}
-              , {time(item.starts_at)}
-              {item.ends_at ? `–${time(item.ends_at)}` : ""}
-              {item.status && item.kind !== "booking" && item.kind !== "block"
-                ? ` · ${humanize(item.status)}`
-                : ""}
+      {more ? (
+        <ul className="max-h-[220px] space-y-1 overflow-y-auto">
+          {more.map((i) => (
+            <li key={i.id}>
+              <Chip item={i} onOpen={onItem} />
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <div className="flex items-start gap-2">
+          <Icon
+            size={15}
+            className="mt-0.5 shrink-0"
+            style={{ color: item ? color(item) : "var(--accent)" }}
+            aria-hidden
+          />
+          <div className="min-w-0">
+            <p
+              className={cx(
+                "text-[14px] font-semibold",
+                item?.skipped && "line-through",
+              )}
+            >
+              {item
+                ? item.title
+                : fmt((pop as { slot: Date }).slot, {
+                    weekday: "long",
+                    hour: "numeric",
+                    minute: "2-digit",
+                  })}
             </p>
-          )}
-          {item?.subtitle && (
-            <p className="mt-1 text-[12.5px] text-ink-2">{item.subtitle}</p>
-          )}
+            {item && (
+              <p className="text-[12.5px] text-ink-3">
+                {fmt(new Date(item.starts_at), {
+                  weekday: "short",
+                  month: "short",
+                  day: "numeric",
+                })}
+                , {time(item.starts_at)}
+                {item.ends_at ? `–${time(item.ends_at)}` : ""}
+                {item.status && item.kind !== "booking" && item.kind !== "block"
+                  ? ` · ${humanize(item.status)}`
+                  : ""}
+              </p>
+            )}
+            {item?.subtitle && (
+              <p className="mt-1 text-[12.5px] text-ink-2">{item.subtitle}</p>
+            )}
+          </div>
         </div>
-      </div>
+      )}
       {item ? (
         <ItemActions item={item} close={close} />
-      ) : (
+      ) : more ? null : (
         <SlotActions slot={(pop as { slot: Date }).slot} close={close} />
       )}
     </div>,
@@ -434,9 +456,11 @@ function Chip({
   );
 }
 
-/** Lay out a day's timed items side by side where they overlap. */
-function lanes(items: Item[]): { item: Item; lane: number; of: number }[] {
-  const out: { item: Item; lane: number; of: number; end: number }[] = [];
+type Placed = { item: Item; lane: number; of: number; end: number; more?: Item[] };
+
+/** Lay out a day's timed items side by side where they overlap: two at most, the rest behind "+N more". */
+function lanes(items: Item[]): Placed[] {
+  const out: Placed[] = [];
   let group: typeof out = [];
   let groupEnd = 0;
   for (const item of items) {
@@ -458,49 +482,71 @@ function lanes(items: Item[]): { item: Item; lane: number; of: number }[] {
     groupEnd = Math.max(groupEnd, e);
   }
   group.forEach((g) => (g.of = Math.max(...group.map((x) => x.lane)) + 1));
-  return out;
+
+  const shown: Placed[] = [];
+  let gathered: Placed | null = null; // the crowd on the right that later overlapping items join
+  for (const p of out) {
+    if (p.of <= 2 || p.lane === 0) {
+      shown.push({ ...p, of: Math.min(p.of, 2) });
+    } else if (gathered && new Date(p.item.starts_at).getTime() < gathered.end) {
+      gathered.more = [...(gathered.more ?? [gathered.item]), p.item];
+      gathered.end = Math.max(gathered.end, p.end);
+    } else {
+      shown.push((gathered = { ...p, lane: 1, of: 2 }));
+    }
+  }
+  return shown;
 }
 
 function WeekView({
   start,
   items,
   onItem,
+  onMore,
   onSlot,
 }: {
   start: Date;
   items: Item[];
   onItem: (e: React.MouseEvent, i: Item) => void;
+  onMore: (e: React.MouseEvent, more: Item[]) => void;
   onSlot: (e: React.MouseEvent, d: Date) => void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (scroller.current) scroller.current.scrollTop = 7 * HOUR;
+    if (scroller.current) scroller.current.scrollTop = 7 * HOUR - 10;
   }, []);
+  // On a phone the week is wider than the screen: start at today, and move the day names along with the days.
+  const head = useRef<HTMLDivElement>(null);
+  const sideways = useRef<HTMLDivElement>(null);
+  const first = start.getTime();
+  useEffect(() => {
+    const day = Math.floor((Date.now() - first) / 86_400_000);
+    const el = sideways.current;
+    if (el) el.scrollLeft = day > 0 && day < 7 ? (el.scrollWidth / 7) * day : 0;
+  }, [first]);
   const days = Array.from({ length: 7 }, (_, i) => addDays(start, i));
   const now = new Date();
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="grid grid-cols-[48px_repeat(7,minmax(0,1fr))] border-b border-line/70 text-[12px]">
-        <span />
-        {days.map((d) => (
-          <div
-            key={dayKey(d)}
-            className={cx(
-              "px-2 py-1.5 text-center",
-              sameDay(d, now) && "font-semibold text-accent",
-            )}
-          >
-            {fmt(d, { weekday: "short" })}{" "}
-            <span className="tabular-nums">{d.getDate()}</span>
-          </div>
-        ))}
+      <div ref={head} className="overflow-hidden border-b border-line/70 pl-12 text-[12px]">
+        <div className="grid min-w-[852px] grid-cols-7">
+          {days.map((d) => (
+            <div
+              key={dayKey(d)}
+              className={cx(
+                "px-2 py-1.5 text-center",
+                sameDay(d, now) && "font-semibold text-accent",
+              )}
+            >
+              {fmt(d, { weekday: "short" })}{" "}
+              <span className="tabular-nums">{d.getDate()}</span>
+            </div>
+          ))}
+        </div>
       </div>
       <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
-        <div
-          className="relative grid grid-cols-[48px_repeat(7,minmax(0,1fr))]"
-          style={{ height: 24 * HOUR }}
-        >
-          <div className="relative">
+        <div className="flex" style={{ height: 24 * HOUR }}>
+          <div className="relative w-12 shrink-0">
             {Array.from({ length: 24 }, (_, h) => (
               <span
                 key={h}
@@ -511,80 +557,106 @@ function WeekView({
               </span>
             ))}
           </div>
-          {days.map((d) => {
-            const today = items
-              .filter((i) => sameDay(new Date(i.starts_at), d))
-              .sort((a, b) => a.starts_at.localeCompare(b.starts_at));
-            return (
-              <div
-                key={dayKey(d)}
-                role="gridcell"
-                aria-label={fmt(d, {
-                  weekday: "long",
-                  month: "long",
-                  day: "numeric",
-                })}
-                className="relative border-l border-line/60"
-                style={{
-                  backgroundImage: `repeating-linear-gradient(to bottom, transparent 0, transparent ${HOUR - 1}px, var(--line) ${HOUR - 1}px, var(--line) ${HOUR}px)`,
-                }}
-                onClick={(e) => {
-                  const y =
-                    e.clientY - e.currentTarget.getBoundingClientRect().top;
-                  const minutes = Math.floor((y / HOUR) * 2) * 30;
-                  onSlot(
-                    e,
-                    new Date(
-                      d.getFullYear(),
-                      d.getMonth(),
-                      d.getDate(),
-                      0,
-                      minutes,
-                    ),
-                  );
-                }}
-              >
-                {sameDay(d, now) && (
+          <div
+            ref={sideways}
+            className="min-w-0 flex-1 overflow-x-auto overflow-y-hidden"
+            onScroll={(e) => {
+              if (head.current) head.current.scrollLeft = e.currentTarget.scrollLeft;
+            }}
+          >
+            <div className="grid h-full min-w-[852px] grid-cols-7">
+              {days.map((d) => {
+                const today = items
+                  .filter((i) => sameDay(new Date(i.starts_at), d))
+                  .sort((a, b) => a.starts_at.localeCompare(b.starts_at));
+                return (
                   <div
-                    className="pointer-events-none absolute inset-x-0 z-10 h-px bg-fail"
+                    key={dayKey(d)}
+                    role="gridcell"
+                    aria-label={fmt(d, {
+                      weekday: "long",
+                      month: "long",
+                      day: "numeric",
+                    })}
+                    className="relative border-l border-line/60"
                     style={{
-                      top:
-                        ((now.getHours() * 60 + now.getMinutes()) / 60) * HOUR,
+                      backgroundImage: `repeating-linear-gradient(to bottom, transparent 0, transparent ${HOUR - 1}px, var(--line) ${HOUR - 1}px, var(--line) ${HOUR}px)`,
                     }}
-                  />
-                )}
-                {lanes(today).map(({ item, lane, of }) => {
-                  const s = new Date(item.starts_at);
-                  const top =
-                    ((s.getHours() * 60 + s.getMinutes()) / 60) * HOUR;
-                  const mins = item.ends_at
-                    ? (new Date(item.ends_at).getTime() - s.getTime()) / 60_000
-                    : 0;
-                  const height = Math.max(
-                    20,
-                    Math.min((mins / 60) * HOUR, 24 * HOUR - top),
-                  );
-                  return (
-                    <Chip
-                      key={item.id}
-                      item={item}
-                      onOpen={onItem}
-                      compact={height < 30}
-                      tall={height >= 36}
-                      style={{
-                        position: "absolute",
-                        top,
-                        height,
-                        left: `calc(${(lane / of) * 100}% + 2px)`,
-                        width: `calc(${100 / of}% - 4px)`,
-                        alignItems: "flex-start",
-                      }}
-                    />
-                  );
-                })}
-              </div>
-            );
-          })}
+                    onClick={(e) => {
+                      const y =
+                        e.clientY - e.currentTarget.getBoundingClientRect().top;
+                      const minutes = Math.floor((y / HOUR) * 2) * 30;
+                      onSlot(
+                        e,
+                        new Date(
+                          d.getFullYear(),
+                          d.getMonth(),
+                          d.getDate(),
+                          0,
+                          minutes,
+                        ),
+                      );
+                    }}
+                  >
+                    {sameDay(d, now) && (
+                      <div
+                        className="pointer-events-none absolute inset-x-0 z-10 h-px bg-fail"
+                        style={{
+                          top:
+                            ((now.getHours() * 60 + now.getMinutes()) / 60) * HOUR,
+                        }}
+                      />
+                    )}
+                    {lanes(today).map(({ item, lane, of, more }) => {
+                      const s = new Date(item.starts_at);
+                      const top =
+                        ((s.getHours() * 60 + s.getMinutes()) / 60) * HOUR;
+                      const mins = item.ends_at
+                        ? (new Date(item.ends_at).getTime() - s.getTime()) / 60_000
+                        : 0;
+                      const height = Math.max(
+                        20,
+                        Math.min((mins / 60) * HOUR, 24 * HOUR - top),
+                      );
+                      if (more)
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            aria-label={`${more.length} more`}
+                            className="absolute truncate rounded-md bg-fill-2 px-1.5 text-left text-[11.5px] leading-[20px] font-medium text-ink hover:brightness-95"
+                            style={{ top, left: "calc(50% + 2px)", width: "calc(50% - 4px)" }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onMore(e, more);
+                            }}
+                          >
+                            +{more.length} more
+                          </button>
+                        );
+                      return (
+                        <Chip
+                          key={item.id}
+                          item={item}
+                          onOpen={onItem}
+                          compact={height < 30}
+                          tall={height >= 36}
+                          style={{
+                            position: "absolute",
+                            top,
+                            height,
+                            left: `calc(${(lane / of) * 100}% + 2px)`,
+                            width: `calc(${100 / of}% - 4px)`,
+                            alignItems: "flex-start",
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -608,7 +680,7 @@ function MonthView({
 }) {
   const summary = new Map(days.map((d) => [d.date, d]));
   return (
-    <div className="grid min-h-0 flex-1 grid-cols-7 grid-rows-[auto_repeat(6,minmax(0,1fr))] overflow-y-auto">
+    <div className="grid min-h-0 flex-1 grid-cols-[repeat(7,minmax(104px,1fr))] grid-rows-[auto_repeat(6,minmax(0,1fr))] overflow-auto">
       {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => (
         <div
           key={d}
@@ -673,9 +745,11 @@ function MonthView({
 
 function AgendaView({
   items,
+  loading,
   onItem,
 }: {
   items: Item[];
+  loading: boolean;
   onItem: (e: React.MouseEvent, i: Item) => void;
 }) {
   const byDay = new Map<string, Item[]>();
@@ -684,6 +758,7 @@ function AgendaView({
       ...(byDay.get(dayKey(new Date(i.starts_at))) ?? []),
       i,
     ]);
+  if (loading) return <Skeleton className="m-4 h-40" />;
   if (!items.length)
     return (
       <p className="p-8 text-center text-[13px] text-ink-3">
@@ -746,10 +821,12 @@ export default function Calendar() {
     refetchInterval: 60_000,
   });
   const items = layers.size ? (q.data?.items ?? []) : [];
+  const workspace = useQuery({
+    queryKey: ["schedule-defaults", tenant?.tenant_id],
+    queryFn: () => api.get<S["DefaultsOut"]>("/api/schedules/defaults"),
+  }).data?.timezone;
 
-  useEffect(() => {
-    document.title = "Calendar · Oryn OS";
-  }, []);
+  usePageTitle("Calendar");
   useEffect(() => {
     try {
       localStorage.setItem(STORE, JSON.stringify([...layers]));
@@ -765,15 +842,7 @@ export default function Calendar() {
     );
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement;
-      if (
-        e.metaKey ||
-        e.ctrlKey ||
-        e.altKey ||
-        ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName) ||
-        document.querySelector('[aria-modal="true"]')
-      )
-        return;
+      if (!isPageKey(e)) return;
       if (e.key === "ArrowLeft") step(-1);
       if (e.key === "ArrowRight") step(1);
       if (e.key === "t") setAnchor(new Date());
@@ -795,39 +864,44 @@ export default function Calendar() {
     );
   const openItem = (e: React.MouseEvent, item: Item) =>
     setPop({ x: e.clientX + 8, y: e.clientY + 8, item });
+  const dates = (
+    <>
+      <Button size="sm" onClick={() => setAnchor(new Date())}>
+        Today
+      </Button>
+      <button
+        type="button"
+        aria-label="Previous"
+        className="rounded-md p-1 hover:bg-fill"
+        onClick={() => step(-1)}
+      >
+        <ChevronLeft size={16} />
+      </button>
+      <button
+        type="button"
+        aria-label="Next"
+        className="rounded-md p-1 hover:bg-fill"
+        onClick={() => step(1)}
+      >
+        <ChevronRight size={16} />
+      </button>
+      <span
+        className="min-w-0 truncate text-[13px] font-medium"
+        aria-live="polite"
+      >
+        {title}
+      </span>
+    </>
+  );
 
   return (
     <section aria-label="Calendar" className={cx(PANE, "min-w-0 flex-1")}>
       <Toolbar title="Calendar">
-        <div className="flex items-center gap-1.5">
-          <Button size="sm" onClick={() => setAnchor(new Date())}>
-            Today
-          </Button>
-          <button
-            type="button"
-            aria-label="Previous"
-            className="rounded-md p-1 hover:bg-fill"
-            onClick={() => step(-1)}
-          >
-            <ChevronLeft size={16} />
-          </button>
-          <button
-            type="button"
-            aria-label="Next"
-            className="rounded-md p-1 hover:bg-fill"
-            onClick={() => step(1)}
-          >
-            <ChevronRight size={16} />
-          </button>
-          <span
-            className="min-w-0 truncate text-[13px] font-medium"
-            aria-live="polite"
-          >
-            {title}
-          </span>
-        </div>
+        <div className="hidden items-center gap-1.5 md:flex">{dates}</div>
       </Toolbar>
       <div className="flex flex-wrap items-center gap-2 border-b border-line/70 px-4 py-2">
+        {/* No room beside the app's own buttons on a phone. */}
+        <div className="flex w-full items-center gap-1.5 md:hidden">{dates}</div>
         <Segmented
           label="View"
           value={view}
@@ -865,6 +939,11 @@ export default function Calendar() {
             </button>
           ))}
         </div>
+        {workspace && !sameClock(workspace, tz) && (
+          <p className="text-[12px] text-ink-3">
+            Times are in your own time zone. The workspace runs on {workspace.split("/").pop()!.replaceAll("_", " ")} time.
+          </p>
+        )}
         <span className="ml-auto hidden items-center gap-1 text-[11.5px] text-ink-3 xl:flex">
           <Kbd>←</Kbd>
           <Kbd>→</Kbd> move <Kbd>T</Kbd> today <Kbd>W</Kbd>
@@ -882,12 +961,19 @@ export default function Calendar() {
         )}
       </div>
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-        <ErrorNote error={q.error} />
+        {q.error && (
+          <div className="px-4 py-3">
+            <ErrorNote error={q.error} what="The calendar" onRetry={q.refetch} />
+          </div>
+        )}
         {view === "week" && (
           <WeekView
             start={start}
             items={items}
             onItem={openItem}
+            onMore={(e, more) =>
+              setPop({ x: e.clientX + 8, y: e.clientY + 8, more })
+            }
             onSlot={(e, d) =>
               setPop({ x: e.clientX + 8, y: e.clientY + 8, slot: d })
             }
@@ -906,9 +992,13 @@ export default function Calendar() {
             }}
           />
         )}
-        {view === "agenda" && <AgendaView items={items} onItem={openItem} />}
+        {view === "agenda" && !(q.error && !items.length) && (
+          <AgendaView items={items} loading={q.isLoading} onItem={openItem} />
+        )}
       </div>
-      {pop && <Popover pop={pop} close={() => setPop(null)} />}
+      {pop && (
+        <Popover pop={pop} close={() => setPop(null)} onItem={openItem} />
+      )}
     </section>
   );
 }

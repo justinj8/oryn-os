@@ -7,7 +7,7 @@ import { renderWithApp } from "@/test/render";
 const approval = {
   id: "a1", run_id: "r1", run_title: "New lead workflow · Dana Reyes", step_id: "qualify", action_tool: "billing.issue_refund",
   action_args: { invoice_id: "i1", amount_usd: 750 }, description: "Refund $750.00",
-  risk_reasons: ["billing.issue_refund is a high-risk action", "refund $750 exceeds $500 admin threshold"],
+  risk_reasons: ["an action like this always needs a person", "a refund over $500 needs an admin"],
   min_role: "admin", status: "pending", requested_at: new Date().toISOString(), expires_at: null, decided_by: null,
   decided_at: null, comment: null, escalation_level: 0,
 };
@@ -29,14 +29,13 @@ function respond(handler: (url: string, init?: RequestInit) => [number, unknown]
   });
 }
 
-test("approve is disabled for an operator on an admin-level approval", async () => {
+test("an operator sees who can decide an admin-level approval, not dead buttons", async () => {
   signInAs("operator");
   respond(() => [200, [approval]]);
   renderWithApp(<Approvals />);
-  const btn = await screen.findByRole("button", { name: "Approve" });
-  expect(btn).toBeDisabled();
-  expect(screen.getByText(/Needs an admin or owner/)).toBeInTheDocument();
-  expect(screen.getByText("refund $750 exceeds $500 admin threshold")).toBeInTheDocument();
+  expect(await screen.findByText(/Needs an admin or owner/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+  expect(screen.getByText("a refund over $500 needs an admin")).toBeInTheDocument();
 });
 
 test("a 409 tells the user someone else already decided", async () => {

@@ -24,10 +24,10 @@ class _Req:
 async def test_sse_streams_tenant_events() -> None:
     t = await make_tenant("acme")
     gen = stream_events(get_event_bus(), t.id, _Req())
-    first = asyncio.ensure_future(gen.__anext__())
-    await asyncio.sleep(0.2)
+    # The stream says it is listening at once, and nothing published after that is missed.
+    assert (await asyncio.wait_for(anext(gen), 5))["event"] == "ready"
     await get_event_bus().publish(LiveEvent(type="run.updated", tenant_id=t.id, run_id=None, data={"n": 1}))
-    item = await asyncio.wait_for(first, 5)
+    item = await asyncio.wait_for(anext(gen), 5)
     assert item["event"] == "run.updated" and '"n": 1' in item["data"]
     await gen.aclose()
 

@@ -146,7 +146,9 @@ export default function Agents() {
   const current = agents.data?.find((a) => a.id === agentId);
   // A practice run saved as a test opens the test form, on that agent only.
   const [prefill, setPrefill] = useState<{ agentId: string; test: TestPrefill } | null>(null);
-  if (agents.data?.length && agentId && !current) return <Navigate to="/agents" replace />;
+  // An agent made a moment ago isn't in the list until it reloads.
+  const looking = !!agentId && !current && agents.isFetching;
+  if (agents.data?.length && agentId && !current && !looking) return <Navigate to="/agents" replace />;
   const shown = current ?? agents.data?.[0];
   return (
     <>
@@ -162,7 +164,7 @@ export default function Agents() {
         }
       />
       <ErrorNote error={agents.error} />
-      {agents.isLoading ? (
+      {agents.isLoading || looking ? (
         <Skeleton className="h-64" />
       ) : (
         <div className="grid gap-6 lg:grid-cols-[220px_1fr]">

@@ -193,7 +193,7 @@ export function History({ agent }: { agent: S["AgentOut"] }) {
     onError: (e) => toast((e as Error).message, "error"),
   });
   return (
-    <Section title="History" aside={q.data ? `${q.data.length} versions` : undefined}>
+    <Section title="History" aside={q.data ? `${q.data.length} version${q.data.length === 1 ? "" : "s"}` : undefined}>
       <ErrorNote error={q.error} />
       {q.isLoading ? (
         <Skeleton className="h-16" />

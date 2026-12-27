@@ -1,10 +1,5 @@
 import { useEffect, useRef } from "react";
-
-const typing = (t: EventTarget | null) => {
-  const el = t as HTMLElement | null;
-  if (!el) return false;
-  return el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName);
-};
+import { isPageKey } from "@/lib/keys";
 
 /**
  * App-wide keyboard shortcuts.
@@ -29,25 +24,14 @@ export function useShortcuts({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const { onPalette, onHelp, go } = latest.current;
+      const { onPalette, onHelp } = latest.current;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         onPalette();
         return;
       }
-      if (e.metaKey || e.ctrlKey || e.altKey || typing(e.target) || e.defaultPrevented) return;
-      if (document.querySelector('[aria-modal="true"]')) return;
-      const k = e.key.toLowerCase();
-      if (pendingG.current !== null) {
-        window.clearTimeout(pendingG.current);
-        pendingG.current = null;
-        if (go[k]) {
-          e.preventDefault();
-          go[k]();
-        }
-        return;
-      }
-      if (k === "g") {
+      if (!isPageKey(e)) return;
+      if (e.key.toLowerCase() === "g") {
         pendingG.current = window.setTimeout(() => (pendingG.current = null), 1000);
       } else if (e.key === "/") {
         e.preventDefault();
@@ -57,7 +41,19 @@ export function useShortcuts({
         onHelp();
       }
     };
+    // The letter after G is taken before the page sees it: G then R opens Runs, and must not reject a request.
+    const onChord = (e: KeyboardEvent) => {
+      if (pendingG.current === null || !isPageKey(e)) return;
+      window.clearTimeout(pendingG.current);
+      pendingG.current = null;
+      e.preventDefault();
+      latest.current.go[e.key.toLowerCase()]?.();
+    };
+    window.addEventListener("keydown", onChord, { capture: true });
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onChord, { capture: true });
+      window.removeEventListener("keydown", onKey);
+    };
   }, []);
 }

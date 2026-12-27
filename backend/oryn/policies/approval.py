@@ -106,36 +106,32 @@ def evaluate_approval(action: ProposedAction, autonomy: Autonomy, policies: Work
             role = minimum
 
     if autonomy is Autonomy.suggest:
-        need(Role.operator, "agent autonomy is 'suggest'")
+        need(Role.operator, "this agent asks before everything it does")
     elif autonomy is Autonomy.act_with_approval and action.risk is not RiskLevel.low:
-        need(Role.operator, f"agent autonomy requires approval for {action.risk.value}-risk actions")
+        need(Role.operator, "this agent asks before changes like this one")
 
     if action.risk is RiskLevel.high:
-        need(Role.operator, f"{action.tool} is a high-risk action")
+        need(Role.operator, "an action like this always needs a person")
 
     if action.percent is not None and action.percent > policies.discount_pct_over:
         need(
             _stricter(Role.operator, policies.discount_role),
-            f"discount {action.percent:g}% exceeds {policies.discount_pct_over:g}% policy",
+            f"a discount of {action.percent:g}% is over the {policies.discount_pct_over:g}% limit",
         )
 
     if action.amount_usd is not None and "refund" in action.tool:
         if action.amount_usd > policies.admin_refund_usd_over:
-            need(
-                _stricter(Role.admin, policies.refund_role),
-                f"refund ${_fmt(action.amount_usd)} exceeds ${_fmt(policies.admin_refund_usd_over)} admin threshold",
-            )
+            who = _stricter(Role.admin, policies.refund_role)
+            limit = _fmt(policies.admin_refund_usd_over)
+            need(who, f"a refund over ${limit} needs {'an owner' if who is Role.owner else 'an admin'}")
         elif action.amount_usd > policies.refund_usd_over:
             need(
                 _stricter(Role.operator, policies.refund_role),
-                f"refund ${_fmt(action.amount_usd)} exceeds ${_fmt(policies.refund_usd_over)} policy",
+                f"a refund of ${_fmt(action.amount_usd)} is over the ${_fmt(policies.refund_usd_over)} limit",
             )
 
     if action.amount_usd is not None and action.amount_usd > policies.owner_amount_usd_over:
-        need(
-            Role.owner,
-            f"amount ${_fmt(action.amount_usd)} exceeds ${_fmt(policies.owner_amount_usd_over)} owner threshold",
-        )
+        need(Role.owner, f"anything over ${_fmt(policies.owner_amount_usd_over)} needs an owner")
 
     if role is None:
         return NOT_REQUIRED
