@@ -38,8 +38,8 @@ export function useAgentTests(agentId: string) {
   });
 }
 
-function StatusIcon({ status }: { status?: string }) {
-  if (status === "passed") return <Check size={15} className="text-clear" aria-label="passed" />;
+function StatusIcon({ status, old }: { status?: string; old?: boolean }) {
+  if (status === "passed") return <Check size={15} className={old ? "text-ink-3" : "text-clear"} aria-label={old ? "passed before the agent changed" : "passed"} />;
   if (status === "failed" || status === "error") return <X size={15} className="text-fail" aria-label={status} />;
   if (status === "running") return <Loader2 size={15} className="animate-spin text-ink-3" aria-label="running" />;
   return <CircleDashed size={15} className="text-ink-3" aria-label="not run yet" />;
@@ -227,6 +227,7 @@ export function TestsPanel({ agent, prefill, onPrefillUsed }: { agent: S["AgentO
   const del = useMutation({
     mutationFn: (id: string) => api.del(`/api/agents/${agent.id}/tests/${id}`),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["agent-tests", agent.id] }),
+    onError: (e) => toast((e as Error).message, "error"),
   });
   const tests = q.data?.tests ?? [];
   const latest = q.data?.latest;
@@ -274,7 +275,7 @@ export function TestsPanel({ agent, prefill, onPrefillUsed }: { agent: S["AgentO
               <li key={t.id} className="py-3">
                 <div className="flex items-start gap-2.5">
                   <span className="mt-0.5">
-                    <StatusIcon status={t.last?.status} />
+                    <StatusIcon status={t.last?.status} old={t.agent_changed} />
                   </span>
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-medium">{t.name}</p>
@@ -299,6 +300,8 @@ export function TestsPanel({ agent, prefill, onPrefillUsed }: { agent: S["AgentO
                     </ul>
                     {t.last && t.last.status !== "running" && (
                       <p className="mt-1 text-[12px] text-ink-3">
+                        {t.last.status === "error" && <span className="text-fail">{t.last.summary} </span>}
+                        {t.agent_changed && "The agent has changed since. Run it again to be sure. "}
                         {Number(t.last.cost_usd) > 0 && `${cost(t.last.cost_usd)} · `}
                         {t.last.run_id && (
                           <Link className="text-accent hover:underline" to={`/runs/${t.last.run_id}`}>

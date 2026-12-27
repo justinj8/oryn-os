@@ -70,7 +70,8 @@ class TestOut(BaseModel):
     details: dict[str, Any]
     expectations: list[Expectation]
     labels: list[str]
-    last: ResultOut | None  # its latest result against the saved settings
+    last: ResultOut | None  # its latest result against the saved settings, since the test itself last changed
+    agent_changed: bool = False  # the agent's settings have changed since that result
 
 
 class TestsOut(BaseModel):
@@ -118,7 +119,7 @@ def _result(r: AgentTestResult, names: dict[uuid.UUID, str]) -> ResultOut:
     )
 
 
-def _test_out(t: AgentTest, last: ResultOut | None) -> TestOut:
+def _test_out(t: AgentTest, last: ResultOut | None, agent_changed: bool = False) -> TestOut:
     exp = [Expectation.model_validate(e) for e in t.expectations or []]
     return TestOut(
         id=t.id,
@@ -128,6 +129,7 @@ def _test_out(t: AgentTest, last: ResultOut | None) -> TestOut:
         expectations=exp,
         labels=[e.describe() for e in exp],
         last=last,
+        agent_changed=agent_changed,
     )
 
 
@@ -173,21 +175,27 @@ async def list_tests(agent_id: uuid.UUID, ctx: TenantContext = Depends(require_r
         ).scalar_one_or_none()
         latest_out = await _suite_out(s, latest, names) if latest else None
         # Each test's latest result against the saved settings (draft runs don't change a test's status).
-        last: dict[uuid.UUID, ResultOut] = {}
+        last: dict[uuid.UUID, tuple[ResultOut, bool]] = {}
         if tests:
-            rows = (
+            seen = (
                 await s.execute(
-                    select(AgentTestResult)
+                    select(AgentTestResult, AgentTestSuite.version)
                     .join(AgentTestSuite, AgentTestSuite.id == AgentTestResult.suite_id)
-                    .where(AgentTestResult.test_id.in_(names), AgentTestSuite.draft.is_(False))
+                    .join(AgentTest, AgentTest.id == AgentTestResult.test_id)
+                    .where(
+                        AgentTestResult.test_id.in_(names),
+                        AgentTestSuite.draft.is_(False),
+                        AgentTestResult.created_at > AgentTest.updated_at,
+                    )
                     .distinct(AgentTestResult.test_id)
                     .order_by(AgentTestResult.test_id, AgentTestResult.created_at.desc())
                 )
-            ).scalars()
-            seen = list(rows)
-            await svc.refresh(s, seen)
-            last = {r.test_id: _result(r, names) for r in seen}
-        return TestsOut(tests=[_test_out(t, last.get(t.id)) for t in tests], latest=latest_out)
+            ).tuples()
+            results = list(seen)
+            await svc.refresh(s, [r for r, _ in results])
+            now = await svc.latest_version(s, agent_id)
+            last = {r.test_id: (_result(r, names), version != now) for r, version in results}
+        return TestsOut(tests=[_test_out(t, *last.get(t.id, (None, False))) for t in tests], latest=latest_out)
 
 
 @router.post("", response_model=TestOut, status_code=201)

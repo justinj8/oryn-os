@@ -87,3 +87,23 @@ implement them with intention."
 - **One migration (0009)** carries every schema change. 33 overlapping bookings in the demo data are kept and exempted, not
   cancelled: they stand for real appointments.
 - **Everything works offline** with the replay model, and in the hosted demo.
+
+## What the review after the build found
+
+Four reviewers who hadn't built it went over the finished work (access, runs and chats, building, the screens), each
+finding shown with a test that fails. A walk through the running app came after. All of it is about things that looked
+right and weren't:
+
+- **A yes or a no could still miss.** A decision made as its time ran out was overwritten. One made around a chat's 50th
+  message was accepted and then lost. "Run again" on a scheduled task skipped the approval the task asks for.
+- **A customer could still be left without an answer.** Someone who wrote a ticket was never told of a no. A reply that
+  couldn't be delivered went nowhere, and nobody was asked to call.
+- **Things could still happen twice.** Two refunds on one invoice at the same moment both went through, a note left when
+  handing a chat back was acted on again fifteen messages later, and a third attempt wasn't told what the first had done.
+- **The builder still dropped words quietly.** What followed a quoted message, and rules about refunds said in other ways.
+- **A test could pass because nothing ran.** An agent's test that says "never sends a text" was ticked when its practice
+  run broke, and an old tick stayed after the test or the agent had changed.
+- **The screens kept too much and said too little.** The next person to sign in on a browser could see what the last one
+  had open, and several failures showed nothing.
+
+What each fix does is in its commit and its test.
