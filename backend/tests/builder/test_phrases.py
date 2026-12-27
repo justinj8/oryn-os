@@ -57,6 +57,21 @@ def left_out(text: str) -> list[str]:
         ("Every Monday morning", "Every Monday at 09:00"),
         ("On Mondays at 9:30", "Every Monday at 09:30"),
         ("Every weekday", "Weekdays at 08:00"),
+        ("Every Friday afternoon at 4:30", "Every Friday at 16:30"),
+        ("Every evening at 7", "Every day at 19:00"),
+        ("Every evening at 6:30", "Every day at 18:30"),
+        ("Every morning at 6:30", "Every day at 06:30"),
+        ("Every morning at 7", "Every day at 07:00"),
+        ("Every night at 11", "Every day at 23:00"),
+        ("Every night at 12", "Every day at 00:00"),
+        ("Every night at 2", "Every day at 02:00"),
+        ("Every day at 7 in the evening", "Every day at 19:00"),
+        ("Every day at 9 at night", "Every day at 21:00"),
+        ("Every Monday afternoon at 12:15", "Every Monday at 12:15"),
+        ("At 7 every evening", "Every day at 19:00"),
+        ("Every evening at 21:00", "Every day at 21:00"),
+        ("Every day at 04:30", "Every day at 04:30"),
+        ("Every night at 7am", "Every day at 07:00"),
         ("Every weekday at 7:30am", "Weekdays at 07:30"),
         ("Every weekend at noon", "Weekends at 12:00"),
         ("Every morning", "Every day at 08:00"),
@@ -78,10 +93,21 @@ def test_a_timetable_runs_when_it_says(words: str, means: str) -> None:
     assert r.definition.trigger.cadence is not None and describe(r.definition.trigger.cadence) == means
 
 
-@pytest.mark.parametrize("said", ["at 4", "at 25:00"])
+@pytest.mark.parametrize("said", ["at 4", "at 4:30", "at 25:00", "at 9 and 5pm"])
 def test_a_time_it_cannot_read_is_left_out_and_said(said: str) -> None:
     r = draft(f"Every Friday {said}, have the reporting agent send the report.")
     assert [x.text for x in r.left_out] == [said] and "at 4pm" in r.left_out[0].reason
+    assert "it runs at 09:00" in r.left_out[0].reason
+
+
+def test_a_time_that_does_not_fit_the_part_of_the_day_is_left_out() -> None:
+    r = draft("Every Friday evening at 2, have the reporting agent send the report.")
+    assert [x.text for x in r.left_out] == ["at 2"] and "it runs at 18:00" in r.left_out[0].reason
+
+
+def test_a_time_on_a_repeat_is_left_out_in_your_words() -> None:
+    r = draft("Every other day at 8, have the reporting agent send the report.")
+    assert [x.text for x in r.left_out] == ["at 8"] and "counts from when you save it" in r.left_out[0].reason
 
 
 @pytest.mark.parametrize(

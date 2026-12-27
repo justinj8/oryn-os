@@ -53,6 +53,12 @@ _DAY_LIST = re.compile(rf"(?:on\s+)?(?P<days>{_DAY}(?:{_AND}(?:every\s+|on\s+)?{
 _CLOCK = r"(?:noon|midnight|\d{1,2}(?::\d{2})?\s*[ap]m|\d{1,2}(?::\d{2})?)\b"
 _TIMES = re.compile(rf"(?:at|@)\s+(?P<times>{_CLOCK}(?:{_AND}(?:at\s+)?{_CLOCK})*)", re.I)
 _PART = {"morning": None, "afternoon": "15:00", "evening": "18:00", "night": "21:00"}
+_HOURS = {  # what a bare hour means in each part of the day: 'evening at 7' is 19:00
+    "morning": {h: h for h in range(1, 12)},
+    "afternoon": {12: 12} | {h: h + 12 for h in range(1, 8)},
+    "evening": {h: h + 12 for h in range(4, 12)},
+    "night": {12: 0} | {h: h for h in range(1, 6)} | {h: h + 12 for h in range(6, 12)},
+}
 _ORDINALS = {
     "first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "tenth": 10, "fifteenth": 15,
     "twentieth": 20, "last": -1,
@@ -82,8 +88,8 @@ class Timetable:
         return EVENT_FOR[self.cadence.kind]
 
 
-def _clock(word: str) -> str | None:
-    """'4pm' → '16:00'. None when it isn't a time, or could be morning or evening ('4')."""
+def _clock(word: str, part: str | None = None) -> str | None:
+    """'4pm' → '16:00'. None when it isn't a time, or could be morning or evening ('4', '4:30')."""
     w = word.lower().replace(" ", "")
     if w in ("noon", "midnight"):
         return "12:00" if w == "noon" else "00:00"
@@ -94,14 +100,17 @@ def _clock(word: str) -> str | None:
         if not 1 <= h <= 12:
             return None
         h = h % 12 + (12 if half == "pm" else 0)
-    elif not minute and h <= 12:
-        return None
+    elif 1 <= h <= 12 and not hour.startswith("0"):
+        if part in _HOURS:
+            h = _HOURS[part].get(h, 24)
+        elif not minute or h < 7:  # '9:30' is a time of day; '4:30' is nearly always in the afternoon
+            return None
     return f"{h:02d}:{mm:02d}" if h < 24 and mm < 60 else None
 
 
 def timetable(text: str) -> Timetable | None:
     """'Every Tuesday and Thursday at 4pm, have …' → the cadence, and the words after it."""
-    s, times, problems = text, None, []
+    s, said_times, part, problems = text, None, None, []
 
     def take(pattern: re.Pattern[str]) -> re.Match[str] | None:
         nonlocal s
@@ -111,22 +120,19 @@ def timetable(text: str) -> Timetable | None:
         return m
 
     def read_times() -> None:
-        nonlocal times
-        m = take(_TIMES)
-        if not m:
-            return
-        found = [_clock(w) for w in re.findall(_CLOCK, m["times"], re.I)]
-        if None in found:
-            said = m[0].strip()
-            problems.append((said, f"I couldn't read '{said}' as a time. Say it like 'at 4pm' or 'at 16:00'."))
-        else:
-            times = [t for t in found if t]
+        nonlocal said_times
+        said_times = take(_TIMES)
+
+    def read_part() -> None:
+        nonlocal part
+        if m := take(re.compile(r"(?:(?:in the|at)\s+)?(morning|afternoon|evening|night)s?\b", re.I)):
+            part = m[1].lower()
 
     read_times()
     kind: str | None = None
     days: list[int] = []
     nth: list[int] = []
-    every, unit, part = None, "hours", None
+    every, unit = None, "hours"
 
     def read_days() -> bool:
         nonlocal days
@@ -175,18 +181,23 @@ def timetable(text: str) -> Timetable | None:
         read_days()
     if kind == "monthly" and not nth:
         read_nth(of_month=False)
-    if m := take(re.compile(r"(?:in the\s+)?(morning|afternoon|evening|night)s?\b", re.I)):
-        part = m[1].lower()
-    if times is None:
+    read_part()
+    if said_times is None:
         read_times()
+        read_part()
     if every == 0:
         return None
-    at = times or [_PART.get(part or "") or ("08:00" if kind == "daily" else "09:00")]
+    at = [_PART.get(part or "") or ("08:00" if kind == "daily" else "09:00")]
+    if said_times:
+        said, found = said_times[0].strip(), [_clock(w, part) for w in re.findall(_CLOCK, said_times["times"], re.I)]
+        if kind == "interval":
+            problems.append((said, "A repeat like this counts from when you save it, not from a set time."))
+        elif None in found:
+            why = f"I can't tell what time '{said}' means, so it runs at {at[0]}. Say it like 'at 4pm' or 'at 16:00'."
+            problems.append((said, why))
+        else:
+            at = [t for t in found if t]
     if kind == "interval":
-        if times:
-            problems.append(
-                (f"at {' and '.join(times)}", "A repeat like this counts from when you save it, not from a set time.")
-            )
         cadence = Cadence(kind="interval", every=every, unit=unit)
     elif kind == "weekly":
         cadence = Cadence(kind="weekly", weekdays=days or [0], times=at)
