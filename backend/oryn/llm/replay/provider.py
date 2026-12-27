@@ -27,12 +27,17 @@ SCRIPTS = {
     "reporting": reporting.next_move,
     "ops": ops.next_move,
 }
-# A person handed the chat back and nothing the customer wrote is waiting for an answer.
+# A person handed the chat back, and there's nothing the scripts can answer: don't ask for a person all over again.
 PICKED_UP = move(
     "control.finish",
     summary="Picked the conversation up again after a person helped.",
     reply="Thanks for waiting. I'm back with you now. What else can I help with?",
 )
+
+
+def _just_handed_back(thread: list[ChatMessage]) -> bool:
+    latest = max((i for i, m in enumerate(thread) if m.role == "user"), default=0)
+    return latest > 0 and from_the_team(thread[latest - 1])
 
 
 class ReplayProvider:
@@ -63,9 +68,11 @@ class ReplayProvider:
             ReplayMove("control.escalate_to_human", {"reason": f"{failing} kept failing; needs a human"})
             if failing
             else PICKED_UP
-            if thread and from_the_team(thread[-1])
+            if from_the_team(thread[-1])
             else script(state)
         )
+        if mv.tool == "control.escalate_to_human" and _just_handed_back(thread):
+            mv = PICKED_UP
         call = ToolCall(id=f"replay_{len(messages)}", name=mv.tool, arguments=mv.args)
         prompt = system + "".join(m.content + json.dumps([c.arguments for c in m.tool_calls]) for m in messages)
         usage = Usage(
