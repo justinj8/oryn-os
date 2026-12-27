@@ -66,6 +66,11 @@ SEGMENT_TURNS = 15
 RECAP_EXCHANGES = 6
 HOLD_MESSAGE = "Thanks — I've asked a manager to approve that, and I'll follow up here as soon as they do."
 HOLD_QUESTION = "Good question — let me check that with the team. I'll follow up here as soon as I know."
+# A caller hangs up long before anyone decides, so nothing can follow "here".
+CALL_ONCE_APPROVED = (
+    "Thanks. I've asked a manager to approve that, and someone from our team will call you back on this number."
+)
+CALL_ONCE_KNOWN = "Good question. I'll check that with the team, and someone will call you back on this number."
 CONNECTING = "Let me connect you with someone from our team — they'll reply here shortly."
 PERSON_WILL_REPLY = "Thanks, I've passed that on. A person from our team will reply here."
 WILL_CALL_BACK = "I've asked someone from our team to call you back on this number."
@@ -369,7 +374,11 @@ class ConversationWorkflow:
             task = asyncio.create_task(self._await_approval(who, out, requested))
             self.background.append(task)
             await workflow.wait_condition(lambda: "id" in requested or task.done())
-            hold = HOLD_QUESTION if out.pending_action.kind == "question" else HOLD_MESSAGE
+            question, call = out.pending_action.kind == "question", self.inp is not None and self.inp.channel == "voice"
+            if call:
+                hold = CALL_ONCE_KNOWN if question else CALL_ONCE_APPROVED
+            else:
+                hold = HOLD_QUESTION if question else HOLD_MESSAGE
             return AgentReply(text=hold, status="pending_approval", approval_id=requested.get("id"))
         # Escalated or failed: hand the conversation to a person, visibly (run status, conversation
         # status, a decision span and a live event), not just a promise to the customer.
@@ -422,11 +431,21 @@ class ConversationWorkflow:
             if isinstance(e.cause, TemporalCancelledError) or not workflow.patched("undelivered-goes-to-a-person"):
                 raise
             unsent = f"The customer was about to be told: “{reply.text}” It couldn't be delivered, so contact them"
-            why = f"{unsent} another way. {activity_message(e)}"
-            if reply.status == "escalated" and self.escalated:  # it's theirs for another reason too
-                why = f"{self.escalated.rstrip('.')}. {why}"
-            await self._hand_to_person(why)
+            await self._ask_to_tell(reply, f"{unsent} another way. {activity_message(e)}")
             return False
+
+    async def _ask_to_tell(self, reply: AgentReply, why: str) -> None:
+        """Ask a person to give the customer a reply that can't reach them from here."""
+        if reply.status == "escalated" and self.escalated:  # the chat is theirs for another reason too
+            why = f"{self.escalated.rstrip('.')}. {why}"
+        await self._hand_to_person(why)
+
+    async def _call_back(self, reply: AgentReply) -> None:
+        """The team decided, and the caller was promised a call about it. A reply that says no more than that someone
+        will be in touch, or that the team is being asked something else, is nothing to call about yet."""
+        if reply.status in ("ok", "escalated") and reply.text not in (WILL_CALL_BACK, CONNECTING, SOMETHING_WRONG):
+            why = f"They were promised a call about what the team decided. Tell them: “{reply.text}”"
+            await self._ask_to_tell(reply, why)
 
     async def _meets_the_end(self) -> None:
         """A message whose turn comes after a person closed the chat isn't for them any more: it's refused like any
@@ -614,7 +633,9 @@ class ConversationWorkflow:
                     f"The agent couldn't pass on a decision: {activity_message(e)}", agent_id=p.agent_id
                 )
                 follow = AgentReply(text=_told_plainly(outcome), status="escalated")
-            if await self._deliver(follow, f"followup-{result.approval_id}"):
+            if self.inp.channel == "voice" and workflow.patched("callers-get-called-back"):
+                await self._call_back(follow)
+            elif await self._deliver(follow, f"followup-{result.approval_id}"):
                 self._remember("", follow.text)
 
     # ------------------------------------------------------------------ main

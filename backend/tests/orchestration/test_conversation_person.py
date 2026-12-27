@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import select
 from temporalio import activity
 
+from oryn.connectors.errors import NonRetryableConnectorError
 from oryn.core.db import owner_session
 from oryn.llm.replay.provider import ReplayProvider
 from oryn.models import AgentThread, Approval, Conversation, Outcome, RequestKind, Run, SbInvoice, SbMessage
@@ -642,3 +643,82 @@ async def test_a_person_is_still_told_why_the_chat_is_theirs_when_the_customer_w
         await say(temporal_env, tenant, "a person please", **EMAIL)
         a = await _asks_to_tell_them(CONNECTING)
     assert a.risk_reasons[0].startswith("They asked: a person please. The customer was about")
+
+
+# ------------------------------------------------------------------ what a caller is told once they've hung up
+CALL = {"channel": "voice", "ext": "CA1", "address": "+15550199", "agent_role": "support"}
+
+
+def _on_the_phone(invoice, then: tuple[str, dict]):
+    """Refunds or asks the team, whichever the caller wants, and does ``then`` with the answer."""
+
+    def support(ctx, m):
+        if m[-1].role == "tool":
+            return then
+        if "refund" in m[-1].content:
+            return "billing.issue_refund", {"invoice_id": str(invoice), "amount_usd": 250}
+        return "control.ask_human", {"question": "Are we open on Sunday?"}
+
+    return PairedLLM(Roles({"support": support}))
+
+
+@pytest.mark.parametrize(
+    ("asks", "decision", "answer"),
+    [
+        ("refund me", {}, "Your refund is on its way."),
+        ("are you open on Sunday?", {"answer": "Yes, from ten"}, "We open at ten."),
+    ],
+)
+async def test_a_caller_who_waits_for_the_team_is_called_back(
+    temporal_env, tenant, acts, invoice, priya, asks, decision, answer
+) -> None:
+    """They were told "I'll follow up here", and the answer was only ever written in the log of a call that was over."""
+    c = temporal_env.client
+    llm = _on_the_phone(invoice, ("control.finish", {"summary": "done", "reply": answer}))
+    async with worker(c, with_llm(acts, llm)):
+        held = await say(temporal_env, tenant, asks, **CALL)
+        assert held.status == "pending_approval"
+        assert "call you back on this number" in held.text and "here" not in held.text
+        await decide(c, priya, held.approval_id, True, None, **decision)
+        await until(_customer_requests)
+    a = (await _customer_requests())[0]
+    assert a.description == "Call +15550199 back" and a.options == ["done"]
+    assert a.risk_reasons == [f"They were promised a call about what the team decided. Tell them: “{answer}”"]
+    assert not any(answer in line for line in await transcript())  # nobody has said it to them yet
+
+
+async def test_a_caller_the_agent_could_not_help_after_all_is_called_back_with_the_reason(
+    temporal_env, tenant, acts, invoice, priya
+) -> None:
+    c = temporal_env.client
+    llm = _on_the_phone(invoice, ("control.escalate_to_human", {"reason": "They also want to change the booking"}))
+    async with worker(c, with_llm(acts, llm)):
+        held = await say(temporal_env, tenant, "refund me", **CALL)
+        await decide(c, priya, held.approval_id, True, None)
+        await until(_customer_requests)
+        await (await handle(temporal_env)).query(ConversationWorkflow.state)
+    assert [a.risk_reasons for a in await _customer_requests()] == [["They also want to change the booking"]]
+
+
+async def test_a_caller_is_told_the_decision_even_if_the_agent_cannot_pass_it_on(
+    temporal_env, tenant, acts, invoice, priya
+) -> None:
+    c = temporal_env.client
+    script = _on_the_phone(invoice, ("control.finish", {"summary": "done"}))
+
+    class DiesOnDecision:
+        async def complete(self, **kw):
+            if any('"approved": true' in m.content for m in kw["messages"]):
+                raise NonRetryableConnectorError("model retired", provider="test", status_code=404)
+            return await script.complete(**kw)
+
+    async with worker(c, with_llm(acts, DiesOnDecision())):
+        held = await say(temporal_env, tenant, "refund me", **CALL)
+        await decide(c, priya, held.approval_id, True, None)
+
+        async def told() -> bool:
+            return any("approved and it's done" in a.risk_reasons[0] for a in await _customer_requests())
+
+        await until(told)
+    (a,) = await _customer_requests()
+    assert "couldn't pass on a decision" in a.risk_reasons[0] and "promised a call" in a.risk_reasons[0]
