@@ -638,6 +638,138 @@ def test_a_condition_at_the_end_of_a_step() -> None:
     ]
 
 
+# ---------------------------------------------------------------- when a step fails
+
+
+def failing(text: str) -> dict[str, tuple[int, str]]:
+    """What each step, and each agent in a step taken together, does when it fails."""
+    r = draft(text)
+    assert r.definition is not None and r.errors == [], (text, r.errors)
+    each = [x for s in r.definition.steps for x in (s, *getattr(s, "branches", []))]
+    return {s.id: (p.retries, p.then) for s in each if (p := getattr(s, "on_failure", None))}
+
+
+QUALIFY = LEAD + "have the sales agent qualify the lead. "
+
+
+def test_more_tries_than_there_can_be_are_said() -> None:
+    text = QUALIFY + "If it fails, try again 5 times, then ask a manager."
+    assert failing(text) == {"sales": (3, "ask")}
+    [x] = draft(text).left_out
+    assert x.text == "try again 5 times" and "tried 3 more times" in x.reason
+
+
+@pytest.mark.parametrize(
+    ("words", "then", "unused"),
+    [
+        ("ask a manager, then skip it", "ask", "skip it"),
+        ("skip it, then ask a manager", "ask", "skip it"),
+        ("skip it, then stop", "skip", "stop"),
+        ("ask a manager and then stop", "ask", "stop"),
+        ("try again and ask the owner, then ask a manager", "ask", "ask a manager"),
+    ],
+)
+def test_only_one_thing_happens_last_and_the_rest_is_said(words: str, then: str, unused: str) -> None:
+    text = QUALIFY + f"If it fails, {words}."
+    [x] = draft(text).left_out
+    assert failing(text)["sales"][1] == then and x.text == unused
+
+
+BOTH = LEAD + "have the sales agent and the support agent call them at the same time. "
+
+
+@pytest.mark.parametrize("who", ["it", "either of them", "one of them", "any of them", "either agent", "one"])
+def test_a_failure_after_two_agents_together_covers_both(who: str) -> None:
+    assert failing(BOTH + f"If {who} fails, ask a manager.") == {"together": (0, "ask")}
+    assert failing(BOTH + "If they fail, ask a manager.") == {"together": (0, "ask")}
+
+
+def test_a_failure_of_one_agent_of_two_is_only_about_that_one() -> None:
+    assert failing(BOTH + "If the sales agent fails, skip it.") == {"sales": (0, "skip")}
+
+
+@pytest.mark.parametrize("who", ["they fail", "one of them fails"])
+def test_a_failure_it_cannot_place_is_left_out(who: str) -> None:
+    text = QUALIFY + f"Have the support agent call them. If {who}, ask a manager."
+    assert failing(text) == {} and left_out(text) == [f"If {who}, ask a manager"]
+
+
+def test_a_failure_of_both_agents_is_left_out() -> None:
+    assert failing(BOTH + "If both fail, ask a manager.") == {}
+    [x] = draft(BOTH + "If both fail, ask a manager.").left_out
+    assert x.text == "If both fail, ask a manager" and "if one of them fails" in x.reason
+
+
+def test_a_failure_inside_an_if_is_about_the_step_there() -> None:
+    text = QUALIFY + "If the lead is qualified, have the scheduling agent book a visit, if it fails, ask a manager."
+    assert failing(text) == {"scheduler": (0, "ask")}
+
+
+# ---------------------------------------------------------------- stopping early
+
+
+@pytest.mark.parametrize(
+    "stop", ["stop", "stop there", "stop here", "end the run", "end there", "end it there", "do nothing", "give up"]
+)
+def test_a_branch_can_end_the_run(stop: str) -> None:
+    text = QUALIFY + f"If the lead isn't qualified, {stop}. Have the scheduling agent book a visit."
+    assert steps(text)[1:] == [
+        "if blackboard.qualified == false → end | scheduler",
+        "scheduler: Book a visit",
+    ]
+    assert left_out(text) == []
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "If the lead isn't qualified, stop. Otherwise, have the scheduling agent book a visit.",
+        "If the lead isn't qualified, end the run, otherwise have the scheduling agent book a visit.",
+        "Stop if the lead isn't qualified. Have the scheduling agent book a visit.",
+        "If the lead isn't qualified then stop. Then have the scheduling agent book a visit.",
+    ],
+)
+def test_ways_to_end_the_run(words: str) -> None:
+    assert steps(QUALIFY + words)[1] == "if blackboard.qualified == false → end | scheduler"
+    assert left_out(QUALIFY + words) == []
+
+
+def test_a_branch_can_end_the_run_after_its_own_steps() -> None:
+    text = QUALIFY + "If the lead isn't qualified, send them a nurture email and stop. Then wait 2 days."
+    d = draft(text).definition
+    assert d is not None and left_out(text) == []
+    assert [d.next_of("notify_email"), d.step("check_qualified").else_] == ["end", "wait"]
+
+
+def test_nothing_is_added_after_a_stop() -> None:
+    text = QUALIFY + "If the lead isn't qualified, stop and email the owner a summary. Have the scheduling agent call."
+    assert steps(text)[1] == "if blackboard.qualified == false → end | scheduler"
+    [x] = draft(text).left_out
+    assert x.text == "email the owner a summary" and "after 'stop'" in x.reason
+
+
+def test_a_stop_outside_an_if_is_only_said_when_more_follows() -> None:
+    assert left_out(QUALIFY + "Then stop.") == []
+    [x] = draft(QUALIFY + "Then stop. Text them a follow up.").left_out
+    assert x.text == "stop" and "'if'" in x.reason
+    assert steps(QUALIFY + "Then stop. Text them a follow up.")[1:] == ["sms customer: follow_up"]
+
+
+def test_a_check_inside_an_if_is_left_out_for_what_it_is() -> None:
+    text = QUALIFY + "If the lead is qualified, text them a thank you unless the budget is under $500."
+    [x] = draft(text).left_out
+    assert x.text == "text them a thank you unless the budget is under $500" and "inside an 'if'" in x.reason
+
+
+def test_unless_can_start_a_sentence() -> None:
+    text = QUALIFY + "Unless the lead is qualified, send them a nurture email. Otherwise, text them a thank you."
+    assert steps(text)[1] == "if blackboard.qualified == true → notify_sms | notify_email"
+    assert left_out(text) == []
+    assert steps(QUALIFY + "Unless the lead is qualified, stop. Text them a thank you.")[1] == (
+        "if blackboard.qualified == true → notify_sms | end"
+    )
+
+
 # ---------------------------------------------------------------- not understood
 
 

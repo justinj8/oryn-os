@@ -55,6 +55,16 @@ def test_a_branch_with_nothing_on_one_side() -> None:
     ]
 
 
+def test_steps_after_an_otherwise_are_not_for_everyone() -> None:
+    text = LEAD + "have the sales agent qualify it. If the lead is qualified, have the scheduling agent book a visit "
+    assert said(text + "and stop. Otherwise, text them saying Hello. Wait 2 days.")[1:] == [
+        "If the lead is qualified, Scheduler is asked to book a visit.",
+        "Then the run ends.",
+        "Otherwise, the customer is texted: “Hello.”",
+        "Then the run waits 2 days.",
+    ]
+
+
 def test_a_timetable_is_in_the_workspaces_time_zone() -> None:
     assert said("Every Tuesday at 4pm, email the owner a summary.") == [
         "Every Tuesday at 16:00 (America/Chicago time), every owner is emailed a summary of what came in and "
@@ -77,6 +87,18 @@ def test_who_approves_money_is_said_as_it_will_be_enforced() -> None:
         "Any discount needs a manager's approval, a refund over $50 needs an owner's, "
         "and any amount over $5,000 needs an owner's."
     )
+
+
+def test_what_happens_when_agents_working_together_fail() -> None:
+    out = said(
+        LEAD + "have the sales agent and the support agent call them at the same time. If the sales agent fails, "
+        "skip it. If either of them fails, try again once, then ask a manager. Wait 1 day."
+    )
+    assert out[1:] == [
+        "If Sales fails, it's skipped and the run carries on.",
+        "If another of them fails, it's tried once more, then a manager is asked what to do.",
+        "The run waits 1 day.",
+    ]
 
 
 def test_failures_and_limits() -> None:

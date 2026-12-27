@@ -150,15 +150,18 @@ R_IN_A_WHILE = re.compile(
     rf"^(?P<head>.+?),?\s+(?:(?:after|in)\s+(?P<time>{DURATION})|(?P<later>{DURATION})\s+later)$", re.I | re.S
 )
 R_FAILURE = re.compile(
-    r"^if\s+(?:(?:the\s+)?(?P<role>" + AGENT_NAME + r")\s+agent|(?P<it>it|that|this step)|(?P<any>anything))\s+"
-    r"(?:fails|gets stuck|is stuck|can'?t finish|cannot finish|escalates|goes wrong)\s*,?\s*(?P<action>.+)$",
+    r"^if\s+(?:(?P<some>they|both(?:\s+of\s+them)?|(?:either|one|any)(?:\s+(?:agent|step)|\s+of\s+(?:them|those|the\s+\w+))?)"
+    r"|(?:the\s+)?(?P<role>" + AGENT_NAME + r")\s+agent|(?P<it>it|that|this step)|(?P<any>anything))\s+"
+    r"(?:fails?|gets? stuck|(?:is|are) stuck|can'?t finish|cannot finish|escalates?|goes wrong)\s*,?\s*(?P<action>.+)$",
     re.I | re.S,
 )
 R_USING = re.compile(r",?\s+(?:using|with|on)\s+(?P<model>(?:open/)?[a-z][\w.:-]*\d[\w.:-]*)$", re.I)
 R_RETRY = re.compile(r"^(?:try again|retry(?: it)?)(?:\s+(?P<count>once|twice|(?P<n>\d)\s+times))?$", re.I)
 R_ASK = re.compile(r"^ask\s+(?:a|an|the)\s+(?P<who>manager|admin|owner)(?:\s+what to do)?$", re.I)
 R_SKIP = re.compile(r"^(?:skip it|skip the step|skip that step|move on|carry on|continue)$", re.I)
-R_STOP = re.compile(r"^(?:stop|stop the run|end the run|give up)$", re.I)
+_HERE = r"(?:\s+(?:it))?(?:\s+(?:there|here|now|the (?:run|workflow)))?"
+R_STOP = re.compile(rf"^(?:(?:stop|end|finish){_HERE}|give up)$", re.I)
+R_NOTHING = re.compile(r"^(?:do nothing|don'?t do anything|do not do anything)(?:\s+(?:else|more))?$", re.I)
 R_AMOUNT = re.compile(
     r"\b(?:over|above|under|below|more than|less than|at least|of|up to)\s+\$?\d[\d.]*\s*[k%]?.*$", re.I
 )
@@ -235,7 +238,17 @@ STARTS = (
     "Every Monday at 9am",
     "Every weekday at 9am",
 )
+STOP = {"id": "end", "type": "stop"}  # not a step: it ends the branch it's in, and `_assemble` takes it out
 MAX_PARTS = 40  # "and"s and commas in one sentence, before it's asked to be split up
+AFTER_STOP = (
+    "This comes after 'stop', and the run has ended by then. Put it before 'stop', or in a sentence of its own if it's "
+    "for the runs that go on."
+)
+IN_AN_IF = "An 'if' inside an 'if' can't be drafted from words. Add it in the step editor."
+ONLY_IN_AN_IF = (
+    "The run goes on to the next step. To end some runs early, put it in an 'if', "
+    "like 'if the lead isn't qualified, stop'."
+)
 NO_TRIGGER = "Missing trigger — start with 'When …' (e.g. 'When a new lead arrives') or 'Every …'."
 CONDITIONS = "'if the lead is qualified', 'if the customer is a VIP' or 'if the budget is over $5,000'"
 
@@ -285,6 +298,7 @@ class _Branch:
     then: list[dict[str, Any]]
     otherwise: list[dict[str, Any]] | None = None
     gate: bool = False
+    unless: bool = False  # said as 'unless': the steps it leads with are the ones in ``otherwise``
 
 
 @dataclass
@@ -304,6 +318,7 @@ class _State:
     quotes: list[str] = field(default_factory=list)  # message text, held as «0» while clauses are split
     typed: list[str] = field(default_factory=list)  # the same, as it was typed: 'saying "Thanks!"'
     unguarded: list[int] = field(default_factory=list)  # left-out waits and approvals the next step ignores
+    stopped: str | None = None  # a 'stop' outside an 'if', until something follows it
     refunds: list[tuple[str, float]] = field(default_factory=list)
     leads: bool = True  # whether the clause being read starts its sentence
     more: bool = False  # whether the sentence goes on after it
@@ -460,6 +475,8 @@ def _read(st: _State, text: str) -> _Read | None:
 def _read_clause(st: _State, t: str) -> _Read | None:
     if got := _read_together(st, t) or _read_approval(t) or _read_agent(st, t):
         return got
+    if R_STOP.match(t) or R_NOTHING.match(t):
+        return _Read("stop", t, dict(STOP))
     if m := R_WAIT.match(t):
         return _read_wait(t, m["time"])
     if m := R_LIMIT.match(t):
@@ -576,6 +593,16 @@ def _add(st: _State, read: _Read, into: list, *, inside: bool) -> None:
         st.clauses.append(ClauseMatch(text=said, rule=read.rule))
         return
     assert read.step is not None
+    if read.rule == "stop":
+        st.clauses.append(ClauseMatch(text=said, rule="stop"))
+        if inside:
+            into.append(read.step)
+        else:
+            st.stopped = read.text
+        return
+    if st.stopped and not inside:
+        st.skip(st.stopped, ONLY_IN_AN_IF)
+        st.stopped = None
     before: dict[str, Any] | None = None
     if read.ask:
         before, sure = _work_asked_about(st, read.ask, into)
@@ -695,7 +722,8 @@ def _clause(st: _State, text: str, into: list) -> None:
         if head.rule not in ("agent", "parallel"):  # an agent can weigh the words itself; a message can't
             st.clauses.append(ClauseMatch(text=st.words(t), rule=None))
             said = st.words(_clean(m["cond"]))
-            st.skip(t, f"Didn't understand the condition '{said}', so the whole thing was left out. Try {CONDITIONS}.")
+            reason = f"Didn't understand the condition '{said}', so the whole thing was left out. Try {CONDITIONS}."
+            st.skip(t, IN_AN_IF if cond and inside else reason)
             return
     if (m := R_IN_A_WHILE.match(t)) and (head := _read(st, m["head"])) and head.rule == "notify":
         _wait_then(st, t[len(m["head"]) :], m["time"] or m["later"], into)
@@ -713,7 +741,11 @@ def _steps(st: _State, text: str, into: list) -> None:
     """Every clause of a sentence, in order."""
     rest, rest_is_all = text, into is st.entries
     while rest := R_LINK.sub("", _clean(rest)):
-        if re.match(r"if\b", rest, re.I):
+        if into and into is not st.entries and into[-1]["type"] == "stop":
+            st.clauses.append(ClauseMatch(text=st.words(rest), rule=None))
+            st.skip(rest, AFTER_STOP)
+            return
+        if re.match(r"(?:if|unless)\b", rest, re.I):
             _if(st, rest, into)
             return
         rest = _asked_first(st, rest) or rest
@@ -725,30 +757,42 @@ def _steps(st: _State, text: str, into: list) -> None:
 
 
 # ------------------------------------------------------------------ failures and conditions
-def _failure_action(action: str) -> dict[str, Any] | None:
-    """'try again twice, then ask a manager' → {"retries": 2, "then": "ask", ...}."""
-    policy: dict[str, Any] = {"then": "stop"}
-    for part in (p for p in re.split(r",?\s+(?:and\s+)?then\s+|,\s*", _clean(action)) if p):
-        part = _clean(part)
+def _failure_action(action: str) -> tuple[dict[str, Any], list[tuple[str, str]]] | None:
+    """'try again twice, then ask a manager' → {"retries": 2, "then": "ask", …}, and the words that don't fit in it."""
+    retries: dict[str, Any] = {}
+    unused: list[tuple[str, str]] = []
+    last: list[tuple[str, dict[str, Any]]] = []  # what to do in the end: only one of these can happen
+    for part in (_clean(p) for p in re.split(r",?\s+(?:and\s+)?then\s+|,\s*(?:and\s+)?|\s+and\s+", _clean(action))):
+        if not part:
+            continue
         if m := R_RETRY.match(part):
             count = m["count"].lower() if m["count"] else "once"
-            policy["retries"] = min(3, {"once": 1, "twice": 2}.get(count) or int(m["n"]))
+            n = {"once": 1, "twice": 2}.get(count) or int(m["n"])
+            retries["retries"] = min(3, n)
+            if n > 3:
+                unused.append((part, "3 is the most, so it's tried 3 more times."))
         elif m := R_ASK.match(part):
-            policy |= {"then": "ask", "ask_role": APPROVER[m["who"].lower()]}
+            last.append((part, {"then": "ask", "ask_role": APPROVER[m["who"].lower()]}))
         elif R_SKIP.match(part):
-            policy["then"] = "skip"
+            last.append((part, {"then": "skip"}))
         elif R_STOP.match(part):
-            policy["then"] = "stop"
+            last.append((part, {"then": "stop"}))
         else:
             return None
-    return policy
+    # Someone who is asked chooses what happens, so asking wins over the rest.
+    said, end = next((x for x in last if x[1]["then"] == "ask"), last[0] if last else ("", {"then": "stop"}))
+    why = f"Only one thing can happen in the end, and here that's '{said}'."
+    if end["then"] == "ask":
+        why += " The person asked chooses: try again, skip it or stop."
+    unused += [(other, why) for other, _ in last if other != said]
+    return {**end, **retries}, unused
 
 
 def _all_steps(st: _State, into: list | None = None) -> list[dict]:
     """Every step so far; with ``into``, only the ones that can have run before a step added there."""
     out: list[dict] = []
     for e in st.entries:
-        if isinstance(e, _Branch) and into is not None and into is e.otherwise:
+        if isinstance(e, _Branch) and into is not None and (into is e.then or into is e.otherwise):
             continue
         out += [e] if isinstance(e, dict) else [*e.then, *(e.otherwise or [])]
     if into is not None and into is not st.entries:  # a branch still being read
@@ -756,21 +800,20 @@ def _all_steps(st: _State, into: list | None = None) -> list[dict]:
     return out
 
 
-def _agent_steps(st: _State) -> list[dict]:
-    return [
-        b for s in _all_steps(st) for b in (s["branches"] if s["type"] == "parallel" else [s]) if b["type"] == "agent"
-    ]
+def _agent_steps(st: _State, into: list | None = None) -> list[dict]:
+    each = [b for s in _all_steps(st, into) for b in (s["branches"] if s["type"] == "parallel" else [s])]
+    return [b for b in each if b["type"] == "agent"]
 
 
-def _failure(st: _State, text: str) -> bool:
+def _failure(st: _State, text: str, into: list) -> bool:
     """'If the support agent gets stuck, ask a manager.' Returns True if the sentence was handled."""
     t = _clean(text)
     m = R_FAILURE.match(t)
     if not m:
         return False
-    policy = _failure_action(m["action"])
+    got = _failure_action(m["action"])
     said = st.words(t)
-    if policy is None:
+    if got is None:
         st.clauses.append(ClauseMatch(text=said, rule=None))
         st.skip(
             t,
@@ -778,11 +821,26 @@ def _failure(st: _State, text: str) -> bool:
             "'try again once', 'skip it' or 'stop'.",
         )
         return True
+    policy, unused = got
     if m["any"]:
         st.on_failure = policy
+        st.left_out += [LeftOut(text=words, reason=why) for words, why in unused]
         st.clauses.append(ClauseMatch(text=said, rule="on_failure"))
         return True
-    agents = _agent_steps(st)
+    agents = _agent_steps(st, into)
+    asked_of = [s for s in _all_steps(st, into) if s["type"] in ("agent", "parallel")]
+    if (m["some"] or "").lower().startswith("both"):
+        st.clauses.append(ClauseMatch(text=said, rule=None))
+        st.skip(t, "What to do is decided as soon as one of them fails. Say 'if one of them fails, …'.")
+        return True
+    if (m["some"] or m["it"]) and asked_of and asked_of[-1]["type"] == "parallel":
+        agents = [asked_of[-1]]
+    elif m["some"] and len(agents) > 1:
+        st.clauses.append(ClauseMatch(text=said, rule=None))
+        st.skip(
+            t, "I can't tell which steps this is about. Say 'if the sales agent fails, …' or 'if anything fails, …'."
+        )
+        return True
     if m["role"]:
         role, warning = st.agent(m["role"])
         st.warnings += [warning] if warning else []
@@ -794,6 +852,7 @@ def _failure(st: _State, text: str) -> bool:
         return True
     target = agents[-1]
     target["on_failure"] = policy
+    st.left_out += [LeftOut(text=words, reason=why) for words, why in unused]
     st.clauses.append(ClauseMatch(text=said, rule="on_failure", step_id=target["id"]))
     return True
 
@@ -808,16 +867,17 @@ def _branch(st: _State, cond: tuple[str, str], said: str) -> dict[str, Any]:
 def _if(st: _State, text: str, into: list) -> None:
     """'If the lead is qualified, <steps>, otherwise <steps>.' The whole sentence hangs on the condition."""
     t = _clean(text)
-    if _failure(st, t):
+    if _failure(st, t, into):
         return
+    unless = re.match(r"unless\b", t, re.I) is not None
     if into is not st.entries:
         st.clauses.append(ClauseMatch(text=st.words(t), rule=None))
-        st.skip(t, "An 'if' inside an 'if' can't be drafted from words. Add it in the step editor.")
+        st.skip(t, IN_AN_IF)
         return
-    body = re.sub(r"^(?:if|when|whenever)\s+", "", t, flags=re.I)
+    body = re.sub(r"^(?:if|unless|when|whenever)\s+", "", t, flags=re.I)
     cond = rest = None
     for m in re.finditer(
-        r",\s*(?:then\s+)?|\s+then\s+|:\s*|\s+(?=(?:have|ask|get|send|text|email|wait)\s)", body, re.I
+        r",\s*(?:then\s+)?|\s+then\s+|:\s*|\s+(?=(?:have|ask|get|send|text|email|wait|stop)\b)", body, re.I
     ):
         if cond := condition(_clean(body[: m.start()]), st.trigger):
             said, rest = body[: m.start()], body[m.end() :]
@@ -827,13 +887,18 @@ def _if(st: _State, text: str, into: list) -> None:
         st.clauses.append(ClauseMatch(text=st.words(t), rule=None))
         st.skip(t, f"Didn't understand the condition '{asked}' — try {CONDITIONS}.")
         return
-    branch = _Branch(_branch(st, cond, said), [])
+    branch = _Branch(_branch(st, cond, said), [], unless=unless)
     parts = R_IF_NOT.split(rest, maxsplit=1)
     before = len(st.left_out)
-    _steps(st, parts[0], branch.then)
-    if len(parts) > 1:
+    if unless:
         branch.otherwise = []
-        _steps(st, parts[1], branch.otherwise)
+        _steps(st, parts[0], branch.otherwise)
+        _steps(st, parts[1] if len(parts) > 1 else "", branch.then)
+    else:
+        _steps(st, parts[0], branch.then)
+        if len(parts) > 1:
+            branch.otherwise = []
+            _steps(st, parts[1], branch.otherwise)
     if branch.then or branch.otherwise or len(st.left_out) == before:
         st.entries.append(branch)
 
@@ -844,7 +909,9 @@ def _otherwise(st: _State, body: str) -> bool:
     if not m:
         return False
     last = st.entries[-1] if st.entries else None
-    if isinstance(last, _Branch) and last.otherwise is None and not last.gate and _clean(body[m.end() :]):
+    if isinstance(last, _Branch) and last.unless and not last.then and _clean(body[m.end() :]):
+        _steps(st, body[m.end() :], last.then)
+    elif isinstance(last, _Branch) and last.otherwise is None and not last.gate and _clean(body[m.end() :]):
         last.otherwise = []
         _steps(st, body[m.end() :], last.otherwise)
     else:
@@ -1023,7 +1090,9 @@ def _assemble(st: _State) -> list[dict[str, Any]]:
         entry.step["else"] = entry.otherwise[0]["id"] if entry.otherwise else "end" if entry.gate else after
         steps.append(entry.step)
         for branch in (entry.then, entry.otherwise or []):
-            steps += [{**s, "next": after} if s is branch[-1] else s for s in branch]
+            if ends := bool(branch) and branch[-1]["type"] == "stop":
+                branch = branch[:-1]
+            steps += [{**s, "next": "end" if ends else after} if s is branch[-1] else s for s in branch]
     return steps
 
 

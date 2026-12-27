@@ -46,15 +46,8 @@ EVERYONE = {
     Role.admin: "every admin",
     Role.owner: "every owner",
 }
-JOINED = (  # how a sentence starts when it already says what it follows from
-    "then ",
-    "otherwise, ",
-    "unless ",
-    "either way, ",
-    "whether or not ",
-    "if that fails, ",
-    "if the run is still going, ",
-    "and so on",
+JOINED = re.compile(  # how a sentence starts when it already says what it follows from
+    r"then |otherwise, |unless |either way, |whether or not |if [^,]+ fails, |if the run is still going, |and so on"
 )
 MAX_SENTENCES = 60  # a hand-made graph can cross itself; a page of prose is already too much
 
@@ -79,7 +72,7 @@ def _lower_first(text: str) -> str:
 
 def _then(sentences: list[str]) -> list[str]:
     """What follows inside a branch: 'then' says it belongs to the sentence before it."""
-    return [x if x.startswith(JOINED) else f"then {x}" for x in sentences]
+    return [x if JOINED.match(x) else f"then {x}" for x in sentences]
 
 
 def _field(path: str) -> str:
@@ -141,11 +134,8 @@ class _Told:
     """Part of a workflow in sentences."""
 
     sentences: list[str] = field(default_factory=list)
+    checks: bool = False  # whether there's an 'if' in it
     ends: bool = False  # whether some runs end in it, before what comes next
-
-    @property
-    def checks(self) -> bool:
-        return any(re.search(r"(?:^|, |then )if ", x) for x in self.sentences)
 
 
 class _Reader:
@@ -188,9 +178,12 @@ class _Reader:
             ]
         else:
             out = []
+        own = [b for b in s.branches if b.on_failure] if isinstance(s, ParallelStep) else []
+        out += [f"if {self.agent(b.role)} fails, {_failure(b.on_failure)}" for b in own if b.on_failure]
         policy = getattr(s, "on_failure", None)
         if policy:
-            out.append(f"if that fails, {_failure(policy)}")
+            it = "another of them" if own else "one of them" if isinstance(s, ParallelStep) else "that"
+            out.append(f"if {it} fails, {_failure(policy)}")
         return out
 
     def reachable(self, start: str, avoiding: str = END) -> list[str]:
@@ -244,8 +237,11 @@ class _Reader:
             if not yes.sentences and not no.sentences:  # it goes on the same either way
                 current = join
                 continue
+            if join == stop == END and yes.sentences and not yes.checks and not yes.ends and len(no.sentences) > 1:
+                yes.sentences.append("the run ends")  # or the 'then …' after 'otherwise' sounds like it's for everyone
             did, didnt = yes.sentences or [nothing], no.sentences or ([nothing] if join == stop else [])
             first = f"then {did[0]}" if did[0].startswith("if ") else did[0]
+            out.checks = True
             out.sentences += [f"if {when}, {first}", *_then(did[1:])]
             if didnt:  # or "either way, …" says it
                 out.sentences += [f"{other}, {didnt[0]}", *_then(didnt[1:])]
