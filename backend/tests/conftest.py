@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import text
 
 from tests.dbutil import migrate_fresh, truncate_all
-from tests.world import acts, invoice, run_row, tenant  # noqa: F401  (shared fixtures)
+from tests.world import acts, invoice, priya, run_row, tenant  # noqa: F401  (shared fixtures)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -115,3 +115,15 @@ async def api(temporal_env):
     app.dependency_overrides[temporal_client] = lambda: temporal_env.client
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         yield c
+
+
+@pytest.fixture
+async def mail(tmp_path, monkeypatch):
+    """A mail server on this computer, set up as the one Oryn OS sends through."""
+    from oryn.core.config import get_settings
+    from tests.mailserver import mail_server
+
+    async with mail_server(tmp_path) as box:
+        monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "cert.pem"))
+        monkeypatch.setattr(get_settings(), "smtp_url", box.url())
+        yield box

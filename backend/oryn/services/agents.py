@@ -202,7 +202,7 @@ async def stats(s: AsyncSession, a: Agent, days: int = 30) -> AgentStats:
                 func.count().filter(real),
                 func.count().filter(real & (Run.status == RunStatus.completed)),
                 func.count().filter(real & Run.status.in_([RunStatus.failed, RunStatus.escalated])),
-                func.count().filter(Run.kind == PRACTICE),
+                func.count().filter((Run.kind == PRACTICE) & ~Run.temporal_workflow_id.contains(":rehearsal:")),
                 func.max(case((real, Run.started_at))),
             ).where(Run.id.in_(run_ids))
         )

@@ -20,9 +20,13 @@ from oryn.orchestration.models import ApprovalDecisionSignal
 from oryn.policies.approval import ProposedAction, WorkflowPolicies, evaluate_approval
 from oryn.policies.edits import EditError, apply_edits
 from oryn.services.decision_rules import blocked_reason, deciders, is_own_sign_off
+from oryn.services.handovers import DONE, HAND_BACK
+from oryn.services.pausing import paused
 from oryn.tools.registry import ToolArgsError, default_registry
 
 MAX_ANSWER_CHARS = 2000
+AUDITED = {HAND_BACK: "customer.handed_back", DONE: "customer.closed"}
+PEOPLE_ONLY = "approvals must be decided by a person signed in to Oryn OS"
 
 
 class DecisionError(Exception):
@@ -112,6 +116,14 @@ async def _resolve(
         if choice not in (a.options or []):
             raise _unprocessable(f"choose one of: {', '.join(a.options or [])}")
         return choice != "stop", {"choice": choice}
+    if kind is RequestKind.customer:  # nobody is told no here: they hand the chat back, or are done with it
+        _only(kind, given, {"choice"})
+        if choice not in (a.options or []):
+            raise _unprocessable("Hand the chat back to the agent, or close it as done. To answer the customer, reply.")
+        agent = a.requested_by_agent_id if choice == HAND_BACK else None
+        if agent and (why := await paused(s, agent)):
+            raise DecisionError(409, f"{why.rstrip('.')}. Resume it first, or answer the customer yourself.")
+        return True, {"choice": choice}
     _only(kind, given, set())  # gate, budget: a plain yes or no
     return approved, None
 
@@ -135,7 +147,7 @@ async def decide(
     if ctx.via == "api_key":
         # Approvals are a human control. An API key (an integration or MCP client) must not be able to
         # approve actions, least of all the ones it requested itself.
-        raise DecisionError(403, "approvals must be decided by a person signed in to Oryn OS")
+        raise DecisionError(403, PEOPLE_ONLY)
     async with tenant_session(ctx.tenant_id) as s:
         a = await s.get(Approval, approval_id)
         if a is None:
@@ -169,7 +181,7 @@ async def decide(
         await record_audit(
             s,
             ctx,
-            f"approval.{new.value}",
+            AUDITED.get((response or {}).get("choice", ""), f"approval.{new.value}"),
             "approval",
             approval_id,
             before={"status": "pending"},

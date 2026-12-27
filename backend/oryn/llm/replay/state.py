@@ -10,6 +10,10 @@ from oryn.llm.types import ChatMessage, ReplayContext, ToolCall
 TRIES = {"calendar.book": 3}
 
 
+def from_the_team(m: ChatMessage) -> bool:
+    return m.role == "user" and m.content.startswith("<team_update>")
+
+
 @dataclass
 class Call:
     call: ToolCall
@@ -82,7 +86,8 @@ class ReplayState:
         return self.last(tool, turn_only) is not None
 
     def user_texts(self) -> list[str]:
-        return [m.content for m in self.messages if m.role == "user"]
+        """What the customer said (or, in a workflow, the task). What the team said to the agent isn't theirs."""
+        return [m.content for m in self.messages if m.role == "user" and not from_the_team(m)]
 
     def last_user(self) -> str:
         texts = self.user_texts()

@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 from langgraph.graph import END, START, StateGraph
 
 from oryn.agents import model_call
-from oryn.agents.practice import simulated_result, would_ask
+from oryn.agents.practice import declined_result, simulated_result, would_ask
 from oryn.agents.state import (
     BudgetUsage,
     ExecutedAction,
@@ -37,6 +37,7 @@ from oryn.llm.pricing import cost_usd, price_note
 from oryn.llm.types import ChatMessage, LLMResult, ReplayContext, ToolCall
 from oryn.models import Agent, MemoryScope, OutcomeType, SpanKind
 from oryn.policies.approval import ProposedAction, evaluate_approval
+from oryn.services.pausing import paused
 from oryn.tools.registry import ToolArgsError, ToolContext
 
 if TYPE_CHECKING:
@@ -207,10 +208,15 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
             return res, cost
         raise AssertionError("an agent always has a model")
 
+    async def stopped() -> GraphState | None:
+        """Someone paused this agent: nothing more is asked of it, and nothing more is done."""
+        why = None if inp.practice else await paused(deps.session, scope.agent_id)
+        return {"status": "paused", "summary": why} if why else None
+
     async def think(state: GraphState) -> GraphState:
         deps.heartbeat()
-        if paused := over_budget(state):
-            return paused
+        if ended := await stopped() or over_budget(state):
+            return ended
         context = ReplayContext(
             agent_role=agent.role.value,  # offline behaviour follows what the agent is built on
             step_key=inp.step_key,
@@ -229,6 +235,8 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
             "usage": state["usage"] + usage,
             "cost": state["cost"] + cost,
         }
+        if ended := await stopped():  # paused while it was thinking: it decides afresh once it's back
+            return update | ended
         if model_call.cut_off(res):  # still unfinished: a person takes over rather than sending half an answer
             note = ChatMessage(role="assistant", content="(This answer was too long to finish, so it wasn't used.)")
             return update | {
@@ -259,13 +267,16 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
         out: GraphState = {}
         calls = list(state["queued_calls"])
         turn_calls = [c for c, _ in _calls_with_results(_turn(messages))]
-        ended_by = ""
-        for call in calls:
+        not_done = ""
+        for i, call in enumerate(calls):
             deps.heartbeat()
+            if i and not out.get("status") and (ended := await stopped()):
+                out |= ended
+                not_done = "Not done: you were paused before this. Do it now if it's still right."
             if out.get("status"):  # an earlier call ended the step; answer the rest so history stays valid
-                messages.append(_tool_msg(call, {"skipped": True, "reason": f"Not done: {ended_by} came first."}))
+                messages.append(_tool_msg(call, {"skipped": True, "reason": not_done}))
                 continue
-            ended_by = call.name  # if it does end the step
+            not_done = f"Not done: {call.name} came first."  # if it does end the step
             name, args = call.name, call.arguments
             if name not in allowed:
                 messages.append(
@@ -281,6 +292,10 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
                 bb.update(args.get("facts") or {})
                 messages.append(_tool_msg(call, {"ok": True}))
             elif name == "control.remember" and inp.practice:
+                span = await deps.spans.start(
+                    SpanKind.decision, "practice: would remember", call.arguments, scope.agent_span, scope.agent_id
+                )
+                await deps.spans.end(span, {"performed": False})
                 messages.append(_tool_msg(call, {"ok": True, "practice": True, "note": "Practice run: not saved."}))
             elif name == "control.remember":
                 # The run decides whose record this goes on. Agents read customers' messages, so a model must
@@ -430,7 +445,7 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
         )
 
     async def _practice_tool(call: ToolCall, spec, key: str) -> dict[str, Any]:
-        """Practice: record who would have been asked, and answer as if the action had worked."""
+        """Practice: record who would have been asked, and answer as if they had decided and the action had worked."""
         req = evaluate_approval(ProposedAction.from_spec(spec, call.arguments), agent.autonomy, inp.policies)
         if req.required:
             assert req.min_role is not None
@@ -438,7 +453,11 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
             span = await deps.spans.start(
                 SpanKind.decision, note[:200], call.arguments, scope.agent_span, scope.agent_id
             )
-            await deps.spans.end(span, {"min_role": req.min_role.value, "reasons": list(req.reasons)})
+            decision = "declined" if inp.if_asked == "decline" else "approved"
+            asked = {"min_role": req.min_role.value, "reasons": list(req.reasons), "tool": call.name}
+            await deps.spans.end(span, {**asked, "decision": decision})
+            if inp.if_asked == "decline":
+                return declined_result()
         span = await deps.spans.start(SpanKind.tool_call, call.name, call.arguments, scope.agent_span, scope.agent_id)
         result = simulated_result(call.name, call.arguments, key)
         await deps.spans.end(span, result)

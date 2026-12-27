@@ -10,6 +10,7 @@ from oryn.core.tenancy import Role
 from oryn.models import Membership, Run, Span, SpanKind, User
 from oryn.orchestration.templates import team_update
 
+REHEARSAL = "Rehearsal: "  # how a rehearsal's title starts
 ROLE_WORDS = {Role.viewer: "a viewer", Role.operator: "a manager", Role.admin: "an admin", Role.owner: "an owner"}
 
 
@@ -32,4 +33,5 @@ async def team_scope(s: AsyncSession, run_id: uuid.UUID, trigger: dict[str, Any]
         if summary := (output or {}).get("summary"):
             latest[name] = str(summary)
     done = [(name.split(" · ")[0], summary) for name, summary in latest.items()]
-    return {"run_title": (run.title if run else "") or "An update on a workflow", "update": team_update(trigger, done)}
+    title = (run.title if run else "").removeprefix(REHEARSAL)  # a rehearsal shows the message a real run would send
+    return {"run_title": title or "An update on a workflow", "update": team_update(trigger, done)}

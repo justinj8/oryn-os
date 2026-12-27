@@ -28,6 +28,7 @@ export function useKept<T>(key: string, initial: T): [T, (next: T | ((now: T) =>
 
 export function clearSimulators() {
   kept.clear();
+  for (const key of Object.keys(localStorage)) if (key.startsWith("oryn.chat.")) localStorage.removeItem(key); // ChatSim's
   changed();
 }
 

@@ -1237,6 +1237,7 @@
           "runs"
         ],
         "summary": "List Runs",
+        "description": "Real runs, newest first. Practice runs and rehearsals are only on the pages that started them.",
         "operationId": "list_runs_api_runs_get",
         "parameters": [
           {
@@ -2031,6 +2032,395 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApprovalOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/approvals/{approval_id}/conversation": {
+      "get": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "Conversation",
+        "operationId": "conversation_api_approvals__approval_id__conversation_get",
+        "parameters": [
+          {
+            "name": "approval_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Approval Id"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The first message you have, to get the ones before it",
+              "title": "Before"
+            },
+            "description": "The first message you have, to get the ones before it"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Tenant-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WaitingChat"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/approvals/{approval_id}/reply": {
+      "post": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "Reply",
+        "description": "Answer a waiting customer, on the channel they used. The chat stays with people until the request is decided.",
+        "operationId": "reply_api_approvals__approval_id__reply_post",
+        "parameters": [
+          {
+            "name": "approval_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Approval Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Tenant-Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplyIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/me/alerts": {
+      "get": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "Read",
+        "operationId": "read_api_me_alerts_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Tenant-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertsOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "Change",
+        "operationId": "change_api_me_alerts_patch",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Tenant-Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlertsIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertsOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/me/alerts/test": {
+      "post": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "Test",
+        "description": "Sends the person one email, now, and says how that went: a mail server's refusal is an answer, not an error.",
+        "operationId": "test_api_me_alerts_test_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Tenant-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestEmailOut"
                 }
               }
             }
@@ -3302,6 +3692,234 @@
         }
       }
     },
+    "/api/workflows/rehearse": {
+      "post": {
+        "tags": [
+          "workflows"
+        ],
+        "summary": "Rehearse",
+        "description": "Run a workflow that isn't saved yet on an example. It reads real data and decides for real, but sends, books,\nchanges, remembers and counts nothing, and asks nobody.",
+        "operationId": "rehearse_api_workflows_rehearse_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Tenant-Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RehearseIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RehearsalStarted"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workflows/rehearse/example": {
+      "post": {
+        "tags": [
+          "workflows"
+        ],
+        "summary": "Rehearsal Example",
+        "description": "Something to rehearse this workflow on: an invented example, and recent real events to pick instead.",
+        "operationId": "rehearsal_example_api_workflows_rehearse_example_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Tenant-Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RehearseExampleIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExampleOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workflows/rehearsals/{run_id}": {
+      "get": {
+        "tags": [
+          "workflows"
+        ],
+        "summary": "Rehearsal",
+        "description": "What each step did or would have done, so far if it's still running.",
+        "operationId": "rehearsal_api_workflows_rehearsals__run_id__get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Tenant-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RehearsalOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workflows/{workflow_id}": {
       "get": {
         "tags": [
@@ -3444,6 +4062,92 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/WorkflowDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workflows/{workflow_id}/rehearse": {
+      "post": {
+        "tags": [
+          "workflows"
+        ],
+        "summary": "Rehearse Saved",
+        "description": "The same for a saved workflow, on its current version. It doesn't have to be turned on.",
+        "operationId": "rehearse_saved_api_workflows__workflow_id__rehearse_post",
+        "parameters": [
+          {
+            "name": "workflow_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Workflow Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Tenant-Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RehearseSavedIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RehearsalStarted"
                 }
               }
             }
@@ -4321,6 +5025,316 @@
         "responses": {
           "204": {
             "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agents/{agent_id}/pause": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Pause Agent",
+        "description": "Stop it before its next action. Its work waits, customers go to a person, and practice still works.",
+        "operationId": "pause_agent_api_agents__agent_id__pause_post",
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Agent Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Tenant-Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PauseIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agents/{agent_id}/resume": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Resume Agent",
+        "description": "What was waiting for it carries on by itself.",
+        "operationId": "resume_agent_api_agents__agent_id__resume_post",
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Agent Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Tenant-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agents/pause": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Pause Every Agent",
+        "operationId": "pause_every_agent_api_agents_pause_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Tenant-Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PauseIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AgentOut"
+                  },
+                  "title": "Response Pause Every Agent Api Agents Pause Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agents/resume": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Resume Every Agent",
+        "operationId": "resume_every_agent_api_agents_resume_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Tenant-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AgentOut"
+                  },
+                  "title": "Response Resume Every Agent Api Agents Resume Post"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -8503,6 +9517,39 @@
             "type": "boolean",
             "title": "Enabled"
           },
+          "paused_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paused At"
+          },
+          "paused_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paused By"
+          },
+          "paused_reason": {
+            "type": "string",
+            "title": "Paused Reason",
+            "default": ""
+          },
+          "waiting_runs": {
+            "type": "integer",
+            "title": "Waiting Runs",
+            "default": 0
+          },
           "updated_at": {
             "type": "string",
             "format": "date-time",
@@ -8676,6 +9723,7 @@
               "ok",
               "pending_approval",
               "escalated",
+              "with_person",
               "ended"
             ],
             "title": "Status"
@@ -8789,69 +9837,6 @@
         ],
         "title": "AgentStats"
       },
-      "AgentStep": {
-        "properties": {
-          "id": {
-            "type": "string",
-            "pattern": "^[a-z0-9_\\-]{1,40}$",
-            "title": "Id"
-          },
-          "next": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Next"
-          },
-          "type": {
-            "type": "string",
-            "const": "agent",
-            "title": "Type",
-            "default": "agent"
-          },
-          "role": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9_]{1,31}$",
-            "title": "Role"
-          },
-          "goal": {
-            "type": "string",
-            "title": "Goal"
-          },
-          "on_failure": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/FailurePolicy"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "model": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Model"
-          }
-        },
-        "type": "object",
-        "required": [
-          "id",
-          "role",
-          "goal"
-        ],
-        "title": "AgentStep"
-      },
       "AgentUsage": {
         "properties": {
           "kind": {
@@ -8930,6 +9915,45 @@
           "config"
         ],
         "title": "AgentVersionOut"
+      },
+      "AlertsIn": {
+        "properties": {
+          "requests": {
+            "$ref": "#/components/schemas/Wants"
+          }
+        },
+        "type": "object",
+        "required": [
+          "requests"
+        ],
+        "title": "AlertsIn"
+      },
+      "AlertsOut": {
+        "properties": {
+          "requests": {
+            "$ref": "#/components/schemas/Wants"
+          },
+          "email": {
+            "type": "string",
+            "title": "Email"
+          },
+          "email_on": {
+            "type": "boolean",
+            "title": "Email On"
+          },
+          "can_decide": {
+            "type": "boolean",
+            "title": "Can Decide"
+          }
+        },
+        "type": "object",
+        "required": [
+          "requests",
+          "email",
+          "email_on",
+          "can_decide"
+        ],
+        "title": "AlertsOut"
       },
       "ApiKeyCreated": {
         "properties": {
@@ -9878,6 +10902,52 @@
         ],
         "title": "Change"
       },
+      "ChatLine": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "said_by": {
+            "type": "string",
+            "enum": [
+              "customer",
+              "agent",
+              "person"
+            ],
+            "title": "Said By"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "sent_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Sent At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "said_by",
+          "text",
+          "sent_at"
+        ],
+        "title": "ChatLine"
+      },
       "Check": {
         "properties": {
           "name": {
@@ -10399,10 +11469,86 @@
               "admin",
               "owner"
             ]
+          },
+          "final_wait_seconds": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Final Wait Seconds",
+            "default": 86400
           }
         },
         "type": "object",
         "title": "EscalationPolicy"
+      },
+      "ExampleField": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "text",
+              "long_text",
+              "number",
+              "yes_no"
+            ],
+            "title": "Kind"
+          },
+          "hint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hint"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path",
+          "label",
+          "kind"
+        ],
+        "title": "ExampleField"
+      },
+      "ExampleOut": {
+        "properties": {
+          "example": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Example"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/ExampleField"
+            },
+            "type": "array",
+            "title": "Fields"
+          },
+          "past_events": {
+            "items": {
+              "$ref": "#/components/schemas/PastEvent"
+            },
+            "type": "array",
+            "title": "Past Events"
+          }
+        },
+        "type": "object",
+        "required": [
+          "example",
+          "fields",
+          "past_events"
+        ],
+        "title": "ExampleOut"
       },
       "Expectation": {
         "properties": {
@@ -10867,6 +12013,7 @@
               "ok",
               "pending_approval",
               "escalated",
+              "with_person",
               "ended"
             ],
             "title": "Status"
@@ -11216,6 +12363,11 @@
               "out"
             ],
             "title": "Direction"
+          },
+          "from_person": {
+            "type": "boolean",
+            "title": "From Person",
+            "default": false
           },
           "text": {
             "type": "string",
@@ -11657,7 +12809,7 @@
           },
           "branches": {
             "items": {
-              "$ref": "#/components/schemas/AgentStep"
+              "$ref": "#/components/schemas/oryn__workflows__dsl__AgentStep"
             },
             "type": "array",
             "maxItems": 5,
@@ -11716,6 +12868,37 @@
         ],
         "title": "PasswordOut"
       },
+      "PastEvent": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "received_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Received At"
+          },
+          "payload": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Payload"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "received_at",
+          "payload"
+        ],
+        "title": "PastEvent"
+      },
       "PathGroup": {
         "properties": {
           "steps": {
@@ -11758,6 +12941,18 @@
           "count"
         ],
         "title": "PathGroup"
+      },
+      "PauseIn": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 300,
+            "title": "Reason",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "PauseIn"
       },
       "PolicySet": {
         "properties": {
@@ -11928,6 +13123,390 @@
         ],
         "title": "ReadyMessage",
         "description": "A message a step can send as it is. ``{{first_name}}`` and the like are filled in when it's sent."
+      },
+      "RehearsalLine": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "who": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Who"
+          },
+          "would": {
+            "type": "boolean",
+            "title": "Would",
+            "default": false
+          },
+          "problem": {
+            "type": "boolean",
+            "title": "Problem",
+            "default": false
+          },
+          "message": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RehearsalMessage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "RehearsalLine"
+      },
+      "RehearsalMessage": {
+        "properties": {
+          "channel": {
+            "type": "string",
+            "title": "Channel"
+          },
+          "to": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "To"
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject"
+          },
+          "body": {
+            "type": "string",
+            "title": "Body"
+          }
+        },
+        "type": "object",
+        "required": [
+          "channel",
+          "to",
+          "body"
+        ],
+        "title": "RehearsalMessage"
+      },
+      "RehearsalOut": {
+        "properties": {
+          "ending": {
+            "type": "string",
+            "title": "Ending"
+          },
+          "problems": {
+            "items": {
+              "$ref": "#/components/schemas/RehearsalProblem"
+            },
+            "type": "array",
+            "title": "Problems"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/RehearsalStep"
+            },
+            "type": "array",
+            "title": "Steps"
+          },
+          "cannot_tell": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Cannot Tell"
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Run Id"
+          },
+          "workflow_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workflow Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "status": {
+            "$ref": "#/components/schemas/RunStatus"
+          },
+          "example": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Example"
+          },
+          "if_asked": {
+            "type": "string",
+            "enum": [
+              "approve",
+              "decline"
+            ],
+            "title": "If Asked"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Started At"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "cost_usd": {
+            "type": "string",
+            "title": "Cost Usd"
+          },
+          "simulated_cost": {
+            "type": "boolean",
+            "title": "Simulated Cost"
+          },
+          "limit_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit Usd"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ending",
+          "problems",
+          "steps",
+          "cannot_tell",
+          "run_id",
+          "workflow_id",
+          "name",
+          "status",
+          "example",
+          "if_asked",
+          "started_at",
+          "ended_at",
+          "cost_usd",
+          "simulated_cost",
+          "limit_usd"
+        ],
+        "title": "RehearsalOut"
+      },
+      "RehearsalProblem": {
+        "properties": {
+          "step_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step Id"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "step_id",
+          "text"
+        ],
+        "title": "RehearsalProblem"
+      },
+      "RehearsalStarted": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Run Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_id"
+        ],
+        "title": "RehearsalStarted"
+      },
+      "RehearsalStep": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "type": {
+            "type": "string",
+            "title": "Type"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "waiting",
+              "running",
+              "done",
+              "problem",
+              "not_reached"
+            ],
+            "title": "Status"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/RehearsalLine"
+            },
+            "type": "array",
+            "title": "Lines",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "type",
+          "title",
+          "status"
+        ],
+        "title": "RehearsalStep"
+      },
+      "RehearseExampleIn": {
+        "properties": {
+          "definition": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Definition"
+          }
+        },
+        "type": "object",
+        "required": [
+          "definition"
+        ],
+        "title": "RehearseExampleIn"
+      },
+      "RehearseIn": {
+        "properties": {
+          "example": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Example"
+          },
+          "if_asked": {
+            "type": "string",
+            "enum": [
+              "approve",
+              "decline"
+            ],
+            "title": "If Asked",
+            "default": "approve"
+          },
+          "definition": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Definition"
+          },
+          "workflow_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workflow Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "example",
+          "definition"
+        ],
+        "title": "RehearseIn"
+      },
+      "RehearseSavedIn": {
+        "properties": {
+          "example": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Example"
+          },
+          "if_asked": {
+            "type": "string",
+            "enum": [
+              "approve",
+              "decline"
+            ],
+            "title": "If Asked",
+            "default": "approve"
+          }
+        },
+        "type": "object",
+        "required": [
+          "example"
+        ],
+        "title": "RehearseSavedIn"
+      },
+      "ReplyIn": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Text"
+          },
+          "message_id": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Message Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text",
+          "message_id"
+        ],
+        "title": "ReplyIn"
       },
       "ResultOut": {
         "properties": {
@@ -13574,6 +15153,30 @@
         ],
         "title": "TemplateOut"
       },
+      "TestEmailOut": {
+        "properties": {
+          "sent_to": {
+            "type": "string",
+            "title": "Sent To"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Problem"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sent_to"
+        ],
+        "title": "TestEmailOut"
+      },
       "TestIn": {
         "properties": {
           "name": {
@@ -13876,6 +15479,11 @@
             "type": "string",
             "format": "date-time",
             "title": "Sent At"
+          },
+          "from_person": {
+            "type": "boolean",
+            "title": "From Person",
+            "default": false
           }
         },
         "type": "object",
@@ -14105,6 +15713,77 @@
         ],
         "title": "WaitStep"
       },
+      "WaitingChat": {
+        "properties": {
+          "conversation_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Conversation Id"
+          },
+          "channel": {
+            "type": "string",
+            "title": "Channel"
+          },
+          "address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address"
+          },
+          "can_reply": {
+            "type": "boolean",
+            "title": "Can Reply"
+          },
+          "owes_reply": {
+            "type": "boolean",
+            "title": "Owes Reply"
+          },
+          "agent_did": {
+            "items": {
+              "$ref": "#/components/schemas/oryn__services__waiting_chat__AgentStep"
+            },
+            "type": "array",
+            "title": "Agent Did"
+          },
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/ChatLine"
+            },
+            "type": "array",
+            "title": "Messages"
+          },
+          "more": {
+            "type": "boolean",
+            "title": "More"
+          }
+        },
+        "type": "object",
+        "required": [
+          "conversation_id",
+          "channel",
+          "address",
+          "can_reply",
+          "owes_reply",
+          "agent_did",
+          "messages",
+          "more"
+        ],
+        "title": "WaitingChat"
+      },
+      "Wants": {
+        "type": "string",
+        "enum": [
+          "every",
+          "reaches_me",
+          "never"
+        ],
+        "title": "Wants"
+      },
       "WorkflowDefinition": {
         "properties": {
           "name": {
@@ -14118,7 +15797,7 @@
             "items": {
               "oneOf": [
                 {
-                  "$ref": "#/components/schemas/AgentStep"
+                  "$ref": "#/components/schemas/oryn__workflows__dsl__AgentStep"
                 },
                 {
                   "$ref": "#/components/schemas/ConditionStep"
@@ -14139,7 +15818,7 @@
               "discriminator": {
                 "propertyName": "type",
                 "mapping": {
-                  "agent": "#/components/schemas/AgentStep",
+                  "agent": "#/components/schemas/oryn__workflows__dsl__AgentStep",
                   "approval": "#/components/schemas/ApprovalStep",
                   "condition": "#/components/schemas/ConditionStep",
                   "notify": "#/components/schemas/NotifyStep",
@@ -14523,6 +16202,93 @@
           "definition"
         ],
         "title": "PreviewIn"
+      },
+      "oryn__services__waiting_chat__AgentStep": {
+        "properties": {
+          "what": {
+            "type": "string",
+            "title": "What"
+          },
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "what",
+          "ok",
+          "at"
+        ],
+        "title": "AgentStep"
+      },
+      "oryn__workflows__dsl__AgentStep": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9_\\-]{1,40}$",
+            "title": "Id"
+          },
+          "next": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next"
+          },
+          "type": {
+            "type": "string",
+            "const": "agent",
+            "title": "Type",
+            "default": "agent"
+          },
+          "role": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{1,31}$",
+            "title": "Role"
+          },
+          "goal": {
+            "type": "string",
+            "title": "Goal"
+          },
+          "on_failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FailurePolicy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "role",
+          "goal"
+        ],
+        "title": "AgentStep"
       }
     }
   }

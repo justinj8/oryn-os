@@ -10,6 +10,7 @@ from oryn.api.routes import (
     admin,
     agent_tests,
     agents,
+    alerts,
     approvals,
     auth,
     calendar,
@@ -64,6 +65,7 @@ def create_app() -> FastAPI:
     app.include_router(events.router)
     app.include_router(runs.router)
     app.include_router(approvals.router)
+    app.include_router(alerts.router)
     app.include_router(webhooks.router)
     app.include_router(chat.router)
     app.include_router(channels.router)

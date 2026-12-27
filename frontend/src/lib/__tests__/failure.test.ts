@@ -32,3 +32,11 @@ test("the next step fits what happened", () => {
   // Never point at a button that isn't there.
   expect(of({ error: "timed out", rerunnable: false }).next).not.toMatch(/[Rr]un it again/);
 });
+
+test("a chat a person has says who is waiting, and that nothing is left to do once they're done", () => {
+  const chat = (...status: string[]) => of({ status: "escalated", kind: "conversation", rerunnable: false, outcome_summary: "They asked for a person", approvals: status.map((s) => ({ kind: "customer", status: s })) });
+  expect(chat("pending").next).toMatch(/waiting for a person/);
+  expect(chat("approved", "pending").next).toMatch(/waiting for a person/);
+  expect(chat("approved").next).toMatch(/Nothing more/);
+  expect(chat("cancelled").next).toMatch(/Get back to the customer yourself/);
+});

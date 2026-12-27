@@ -45,7 +45,7 @@ class Unreachable:
 async def aged(minutes: int = 5) -> None:
     """As if everything so far had happened a few minutes ago."""
     async with owner_session() as s:
-        for table in ("runs", "approvals"):
+        for table in ("runs", "approvals", "agent_threads"):
             for column in ("created_at", "updated_at"):
                 await s.execute(text(f"update {table} set {column} = {column} - interval '{minutes} minutes'"))
 
@@ -149,6 +149,17 @@ async def test_a_chat_hears_a_decision_that_never_arrived(tenant, temporal_env, 
     assert await hears("refund")
     async with owner_session() as s:
         assert (await s.execute(select(SbInvoice.refunded_usd))).scalar_one() == 250
+
+
+async def test_a_chat_hears_that_it_was_handed_back(tenant, temporal_env, priya) -> None:
+    await say(temporal_env, tenant, "blah blah")
+    assert (await say(temporal_env, tenant, "blah blah blah")).status == "escalated"
+    async with owner_session() as s:
+        request_id = (await s.execute(select(Approval.id))).scalar_one()
+    await decide(Unreachable(), priya, request_id, True, "They want our address.", choice="hand_back")
+    await aged()
+    await recover(temporal_env.client, tenant.id)
+    assert await hears("Thanks for waiting")
 
 
 async def test_an_mcp_action_hears_a_decision_that_never_arrived(tenant, temporal_env, invoice) -> None:

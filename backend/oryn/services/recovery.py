@@ -5,7 +5,7 @@ says it is still going and asks Temporal whether that is true:
 
 * it never started (the process died between saving the run and starting it): start it;
 * its workflow has finished or is gone: end the run with a plain reason and withdraw its requests;
-* a person decided something and the workflow never heard: tell it again.
+* a person decided something, or resumed an agent, and the workflow never heard: tell it again.
 
 Several workers can do this at once: a workflow id starts once, a run ends once, and a workflow ignores a
 decision it already has."""
@@ -27,7 +27,7 @@ from oryn.models import Approval, ApprovalStatus, Event, Run, RunStatus, Schedul
 from oryn.observability.bus import LiveEvent, get_event_bus
 from oryn.orchestration.client import get_task_queue
 from oryn.orchestration.models import ApprovalDecisionSignal, RunInput
-from oryn.services import schedules
+from oryn.services import pausing, schedules
 from oryn.services.run_records import OPEN, end_run
 from oryn.workflows.dsl import WorkflowDefinition
 
@@ -91,6 +91,7 @@ async def recover(client: Client, tenant_id: uuid.UUID) -> None:
                 await _end(run, STOPPED, INTERRUPTED)
         except Exception as e:  # one run's trouble must not keep the others waiting
             log.warning("recovery.run_failed", run_id=str(run.id), error=str(e))
+    await pausing.wake_up(client, tenant_id)
 
 
 async def _working(client: Client, workflow_id: str) -> bool | None:

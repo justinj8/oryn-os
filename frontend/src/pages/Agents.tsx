@@ -7,6 +7,7 @@ import { useAuth } from "@/auth/AuthProvider";
 import { AgentForm, AUTONOMY_SHORT, BUILT_ON, fieldsOf, useAgents, useTools, type AgentFields } from "@/components/agents/form";
 import { LessonsPanel } from "@/components/agents/lessons";
 import { History, PracticePanel, Scorecard, UsedBy } from "@/components/agents/panels";
+import { PauseAgent, PausedNote, PauseEveryone } from "@/components/agents/pause";
 import { SuiteSummary, TestsPanel, useAgentTests, type TestPrefill } from "@/components/agents/tests";
 import { useModels } from "@/components/models/ModelSelect";
 import { Button, cx, Empty, ErrorNote, PageHeader, Section, Skeleton } from "@/components/ui";
@@ -157,9 +158,12 @@ export default function Agents() {
         sub="Your specialists: what they may touch, how much they can do alone, and what they've learned."
         actions={
           can("admin") && (
-            <Link to="/agents/new" className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[13px] font-medium text-white hover:brightness-110">
-              <Plus size={15} aria-hidden /> New agent
-            </Link>
+            <>
+              <PauseEveryone agents={agents.data ?? []} />
+              <Link to="/agents/new" className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[13px] font-medium text-white hover:brightness-110">
+                <Plus size={15} aria-hidden /> New agent
+              </Link>
+            </>
           )
         }
       />
@@ -177,21 +181,25 @@ export default function Agents() {
                 className={cx("shrink-0 rounded-xl px-3.5 py-2.5 text-left transition-colors", shown?.id === a.id ? "bg-fill-2 text-ink" : "text-ink-2 hover:bg-fill")}
               >
                 <span className="flex items-center gap-2 font-medium">
-                  <span className={cx("h-1.5 w-1.5 rounded-full", a.enabled ? "bg-clear" : "bg-idle")} aria-hidden />
+                  <span className={cx("h-1.5 w-1.5 rounded-full", !a.enabled ? "bg-idle" : a.paused_at ? "bg-hold" : "bg-clear")} aria-hidden />
                   {a.name}
                 </span>
-                <span className="block pl-3.5 text-[13px] text-ink-3">{a.enabled ? `${AUTONOMY_SHORT[a.autonomy]} · ${modelLabel(a.model)}` : "Turned off"}</span>
+                <span className="block pl-3.5 text-[13px] text-ink-3">{a.enabled && a.paused_at ? "Paused" : a.enabled ? `${AUTONOMY_SHORT[a.autonomy]} · ${modelLabel(a.model)}` : "Turned off"}</span>
               </Link>
             ))}
           </nav>
           {shown && (
             <div className="min-w-0 space-y-4">
-              <div className="on-scene">
-                <h2 className="text-[20px] font-semibold tracking-[-0.02em]">{shown.name}</h2>
-                <p className="mt-0.5 text-sm text-ink-2">
-                  {shown.description || `Built on ${BUILT_ON[shown.role]}`} · workflows call it <code className="rounded-md bg-sunk px-1.5 py-0.5 text-ink-2">{shown.key}</code>
-                </p>
+              <div className="on-scene flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h2 className="text-[20px] font-semibold tracking-[-0.02em]">{shown.name}</h2>
+                  <p className="mt-0.5 text-sm text-ink-2">
+                    {shown.description || `Built on ${BUILT_ON[shown.role]}`} · workflows call it <code className="rounded-md bg-sunk px-1.5 py-0.5 text-ink-2">{shown.key}</code>
+                  </p>
+                </div>
+                <PauseAgent key={`pause:${shown.id}`} agent={shown} />
               </div>
+              <PausedNote agent={shown} />
               <Scorecard key={`score:${shown.id}`} agent={shown} />
               <PracticePanel
                 key={`practice:${shown.id}`}

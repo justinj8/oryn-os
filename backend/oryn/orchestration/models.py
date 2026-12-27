@@ -2,7 +2,7 @@
 
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -23,6 +23,8 @@ class RunInput(_TenantRun):
     definition: WorkflowDefinition
     # A practice run: side effects are simulated, nobody is asked, nothing counts as an outcome.
     practice: bool = False
+    # Practice only: what people say when a step would have asked them, chosen before it starts.
+    if_asked: Literal["approve", "decline"] = "approve"
     # Practice only: settings not saved yet, by agent key, tried in place of the saved ones.
     agent_overrides: dict[str, dict[str, Any]] = {}
     trigger: dict[str, Any] = {}
@@ -69,6 +71,21 @@ class ChannelMessageInput(_TenantRun):
     address: str | None = None
     message_id: str
     deliver: bool = False  # out-of-band follow-up: actually send through the channel connector
+    said_by: "SaidBy | None" = None  # the person who wrote it, when it wasn't the agent or the customer
+
+
+class SaidBy(BaseModel):
+    user_id: uuid.UUID | None
+    name: str
+
+
+class PersonReply(BaseModel):
+    """What a person writes to a customer whose chat they have."""
+
+    approval_id: uuid.UUID
+    text: str
+    message_id: str  # the same one again is the same reply: it is sent once
+    said_by: SaidBy
 
 
 class RequestApprovalInput(_TenantRun):
@@ -81,7 +98,7 @@ class RequestApprovalInput(_TenantRun):
     description: str
     reasons: list[str] = []
     min_role: Role
-    expires_in_s: int
+    expires_in_s: int | None  # None: it waits until someone answers
     agent_id: uuid.UUID | None = None
     agent_note: str | None = None
 
@@ -91,7 +108,7 @@ class UpdateApprovalInput(_TenantRun):
     status: ApprovalStatus
     min_role: Role | None = None
     escalation_level: int | None = None
-    expires_in_s: int | None = None
+    expires_in_s: int | None = None  # read when the level changes; None there means no end
     comment: str | None = None
 
 
@@ -116,6 +133,7 @@ class NotifyInput(_TenantRun):
     step: NotifyStep
     trigger: dict[str, Any] = {}
     blackboard: dict[str, Any] = {}
+    practice: bool = False  # write down what would be sent, and to whom; send nothing
 
 
 class OutcomeInput(_TenantRun):
@@ -139,6 +157,28 @@ class FlagForHumanInput(_TenantRun):
     conversation_id: uuid.UUID
     reason: str
     not_resolved: str | None = None  # key of the "ticket resolved" outcome this takes back, if there is one
+    agent_id: uuid.UUID | None = None  # who couldn't go on
+    address: str | None = None  # where the customer can be reached
+
+
+class HandOver(BaseModel):
+    """A person has the chat now. Chats from before this existed got no answer here, and carry on as they did."""
+
+    held: bool = False
+    approval_id: uuid.UUID | None = None
+
+
+class EndHandOverInput(_TenantRun):
+    conversation_id: uuid.UUID
+    approval_id: uuid.UUID
+    status: RunStatus  # what the chat's run is now
+    because: str | None = None  # why the request closes itself; None when a person has settled it
+
+
+class WaitForAgentInput(_TenantRun):
+    agent_id: uuid.UUID
+    step_key: str
+    over: bool = False  # the run no longer needs this agent (it was cancelled)
 
 
 class SpanEventInput(_TenantRun):
@@ -178,6 +218,7 @@ class PrepareScheduledRunInput(BaseModel):
 
 
 class PreparedRun(BaseModel):
-    outcome: str  # started | skipped | skipped_overlap | missed | finished | no_target | workflow_off | stale
+    # started | skipped | skipped_overlap | missed | finished | no_target | workflow_off | agent_paused | stale
+    outcome: str
     workflow_id: str | None = None
     run_input: RunInput | None = None

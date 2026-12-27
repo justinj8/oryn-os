@@ -33,17 +33,19 @@ test("a decision made later shows up in the chat", async () => {
   renderWithApp(<ChatSim slug="n" />);
   await type("Message as a website visitor", "Refund $300");
   await screen.findByText("Your refund has been processed.");
-  expect(screen.getAllByRole("listitem").map((x) => x.textContent)).toEqual(["Refund $300", `${HOLD}pending approval`, "Your refund has been processed."]);
+  expect(screen.getAllByRole("listitem").map((x) => x.textContent)).toEqual(["Refund $300", HOLD, "Your refund has been processed."]);
+  expect(screen.getByText("Waiting for the team to decide")).toBeInTheDocument();
 });
 
 test("a conversation is still there after deciding its request on another page", async () => {
-  respond((url, init) => (init?.method !== "POST" ? { body: [] } : { body: url.endsWith("/sessions") ? { session_id: "s1" } : { text: HOLD, status: "pending_approval" } }));
+  const said = [{ direction: "in", body: "Refund $300", sent_at: at(0) }, { direction: "out", body: HOLD, sent_at: at(0) }];
+  respond((url, init) => (init?.method !== "POST" ? { body: said } : { body: url.endsWith("/sessions") ? { session_id: "s1" } : { text: HOLD, status: "pending_approval" } }));
   const { unmount } = renderWithApp(<ChatSim slug="n" />);
   await type("Message as a website visitor", "Refund $300");
   await screen.findByText(HOLD);
   unmount();
   renderWithApp(<ChatSim slug="n" />);
-  expect(screen.getByText("Refund $300")).toBeInTheDocument();
+  expect(await screen.findByText("Refund $300")).toBeInTheDocument();
   expect(screen.getByText(HOLD)).toBeInTheDocument();
 });
 

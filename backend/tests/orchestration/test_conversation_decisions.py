@@ -7,11 +7,12 @@ from dataclasses import dataclass
 import pytest
 from sqlalchemy import func, select
 from temporalio import activity
+from temporalio.client import WorkflowExecutionStatus
 
 from oryn.connectors.errors import NonRetryableConnectorError
 from oryn.core.db import owner_session
 from oryn.llm.replay.provider import ReplayProvider
-from oryn.models import AgentThread, Approval, Conversation, Run, SbInvoice, SbMessage
+from oryn.models import AgentThread, Approval, Conversation, RequestKind, Run, SbInvoice, SbMessage
 from oryn.orchestration.activities import OrynActivities
 from oryn.orchestration.client import get_task_queue
 from oryn.orchestration.conversation_workflow import ConversationInput, ConversationWorkflow, UserMessage
@@ -66,7 +67,8 @@ async def hears(text: str, within: float = 15) -> str:
 
 async def refunded() -> tuple[float, int]:
     async with owner_session() as s:
-        n = (await s.execute(select(func.count()).select_from(Approval))).scalar_one()
+        asked = select(func.count()).select_from(Approval).where(Approval.kind == RequestKind.action)
+        n = (await s.execute(asked)).scalar_one()
         return float((await s.execute(select(SbInvoice.refunded_usd))).scalar_one()), n
 
 
@@ -153,8 +155,11 @@ async def test_a_chat_handed_to_a_person_ends_escalated(isolated_temporal_env, t
     async with worker(env.client, acts):
         await say(env, tenant, "blorp zzzt")
         assert (await say(env, tenant, "qwfp arst")).status == "escalated"
-        await env.sleep(3700)  # nobody writes for an hour
-        assert await (await handle(env)).result() == "ended"
+        await env.sleep(3700)  # nobody writes for an hour, but someone still owes the customer an answer
+        h = await handle(env)
+        assert (await h.describe()).status == WorkflowExecutionStatus.RUNNING
+        await h.signal(ConversationWorkflow.close)
+        assert await h.result() == "ended"
     async with owner_session() as s:
         run = (await s.execute(select(Run))).scalar_one()
     assert run.status == "escalated" and run.ended_at is not None

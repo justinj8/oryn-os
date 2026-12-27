@@ -25,6 +25,7 @@ from oryn.models import DEFAULT_TIMEZONE, AgentKey, Event, Run, RunStatus, Sched
 from oryn.orchestration.models import PreparedRun, RunInput
 from oryn.scheduling.cadence import Cadence, describe, next_occurrence, occurrences, validate
 from oryn.services.inputs import Moment
+from oryn.services.pausing import schedule_is_waiting
 from oryn.workflows.dsl import AgentStep, ApprovalStep, FailurePolicy, Trigger, WorkflowDefinition
 
 MAX_SCAN = 2000
@@ -220,6 +221,8 @@ async def prepare_run(
         last = await s.get(Run, sched.last_run_id)
         if last is not None and last.status in (RunStatus.running, RunStatus.waiting_approval):
             return outcome("skipped_overlap")
+    if not manual and await schedule_is_waiting(s, sched.id):
+        return outcome("agent_paused")  # one run waiting for a paused agent is enough, whatever the overlap
     try:
         definition, ctx = await _definition(s, sched, occurrence)
     except LookupError as e:

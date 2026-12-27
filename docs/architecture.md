@@ -30,7 +30,7 @@ events.
 Global tables: `tenants`, `users`. Everything else carries `tenant_id` and an RLS policy:
 `memberships`, `api_keys`, `audit_log`, `connectors`, `agents`, `workflows`, `workflow_versions`
 (immutable; runs pin a version), `events` (unique per idempotency key), `runs`, `spans` (the execution
-trace), `approvals` (typed human requests: action, gate, question, failure, budget), `agent_threads` (an agent step's conversation, so it can resume after approval),
+trace), `approvals` (typed human requests: action, gate, question, failure, budget, customer), `agent_threads` (an agent step's conversation, so it can resume after approval),
 `memories` (pgvector), `outcomes` (business impact), `conversations`, and the sandbox world
 (`sb_contacts`, `sb_deals`, `sb_calendar_events`, `sb_messages`, `sb_invoices`, `sb_tickets`,
 `sb_documents`, `sb_action_log` for idempotency).
@@ -71,7 +71,7 @@ a reviewable draft (keyword rules over templates offline, a model when live). Ev
 that changes something is a row in `agent_versions`. `POST /api/agents/{id}/practice` starts an
 `OrynRunWorkflow` with one agent step and `practice=True`: reads run for real, side-effecting tools return
 simulated results, would-be approvals and questions become decision spans, and the run (`kind =
-"practice"`) is left out of metrics. See [ADR 0007](adr/0007-agent-keys-and-practice-runs.md).
+"practice"`) is left out of metrics and the run list. See [ADR 0007](adr/0007-agent-keys-and-practice-runs.md).
 
 ### Agent tests
 An agent's tests (`agent_tests`) are a goal, what came in, and expectations. `POST
@@ -84,8 +84,15 @@ after the run finishes (`oryn/agents/testing.py`). See [ADR 0008](adr/0008-agent
 When the loop proposes a side-effecting tool, `evaluate_approval` decides. If a human is needed, the step
 ends with a `PendingAction`. The workflow calls `run_approval_loop`, which records the approval and waits
 on a condition with a timeout. A human decision arrives as a signal, after the API has atomically flipped
-the row from `pending`. Timeouts escalate up the role ladder, then auto-reject. Approved actions run in
+the row from `pending`. Approved actions run in
 `execute_action` with the step's idempotency key; the agent then resumes with the outcome.
+
+When nobody decides, the request moves up the role ladder, and one rule holds
+(`backend/oryn/policies/escalation.py`): **nothing is turned down before the last people asked have had at
+least a day to see it**, counted from when it reached them (`policies.escalation.final_wait_seconds`, 86,400 by
+default). After that a request with a safe answer takes it. One without, such as an agent's question or a customer
+waiting, is never answered by a timer and has no `expires_at`. Runs already waiting when this rule arrived finish by
+the one they started with.
 
 ### When an agent can't finish: the operator loop
 Every moment that needs a person is a typed request in the same queue (see
@@ -96,13 +103,32 @@ fields that fit the kind:
 |---|---|---|---|
 | `action` | a side-effecting tool over policy | approve (optionally **with edits**), reject | rejected |
 | `gate` | an `approval` step | approve, reject | rejected; the run stops |
-| `question` | `control.ask_human` | answer (suggested answers offered), dismiss | the agent continues on its own judgment |
+| `question` | `control.ask_human` | answer (suggested answers offered), dismiss | it stays open; only a person dismissing it lets the agent continue on its own judgment |
 | `failure` | a step whose `on_failure` is `ask` | retry with a note, skip, stop | stopped |
 | `budget` | a per-step cap, or `policies.limits.max_cost_usd` | allow more, stop | stopped |
+| `customer` | a chat its agent can't handle, or whose agent is paused | reply, hand the chat back, close it as done | it stays open, and more people hear about it |
 
 Edits keep the same record (identifiers are locked, nothing can be added), must pass the tool's schema,
 and are re-checked against the approval policy for the editor's role. Retried steps run in a fresh thread
 (`step#2`) whose first message lists what earlier attempts already did.
+
+### Hearing about a request
+`services/alerts.py` emails the people who can decide a request (`services/decision_rules.py`) when it's made and
+when it moves up. The two activities that write those changes ask it to, so there are no extra workflow commands.
+Who is told is worked out from what is waiting, and each email is noted in `sb_action_log` under
+`alert:<request>:<rung>:<person>` before it goes, so a retried activity doesn't send it again. If the worker dies
+between the note and the email, or the mail server fails, a loop in the worker tries again within a few minutes.
+A mail server that is slow or down never holds up or fails the work.
+
+- Each person chooses, per workspace (`memberships.alerts`, `/api/me/alerts`): `reaches_me`, the default, is one
+  email when nobody in a role below theirs can decide it, or none of them has answered a waiting customer; `every` is
+  each request they can decide, at each rung; `never`. The default keeps an owner with a team out of everyday
+  approvals, and tells an owner on their own at once.
+- After an email, what comes in for the next five minutes goes out as one, unless something is about to run out.
+- The subject names the workspace and the kind of request, never the customer. In the text, nothing an
+  agent or a customer wrote can be clicked, except an email address: links are taken out, and a bare `example.com`
+  gets a space after its dot, because mail programs would make a link of it.
+- Seeded history, practice runs and made-up traffic email nobody, and neither does anything without `SMTP_URL`.
 
 ### Building a workflow
 The builder compiles a description (offline grammar, or Claude), then `POST /api/workflows/check` reports
@@ -119,6 +145,17 @@ builder, any step can also be edited on the diagram; the edits are plain changes
 `/check` as they're made and saved as a new version. Unsaved work stays in the browser until it's saved or
 discarded. Archiving a workflow (`workflows.archived_at`) turns it off and takes it out of the list; its versions
 and runs stay.
+
+### Rehearsing a workflow
+`POST /api/workflows/rehearse` (a definition as it stands) and `/api/workflows/{id}/rehearse` (its current
+version) run the real `OrynRunWorkflow` on an example with `practice=True`: messages are written down, waits
+skipped, and anyone who'd be asked "answers" with the choice made up front (`if_asked`). Every activity that
+could reach somebody also checks the run's own kind, so a missing flag can't send anything.
+`/rehearse/example` invents the example from the trigger, the conditions and the shape of recent events, and
+offers past events to pick from. `GET /api/workflows/rehearsals/{run_id}` reads the trace back step by step while
+it runs (`builder/rehearsal_result.py`): problems first, then what every step would have done, then what a
+rehearsal can't tell. The run points at no workflow or event and appears in no list or number. See
+[ADR 0009](adr/0009-rehearsals.md), which says for each activity why it's safe.
 
 ### Scheduled tasks and the calendar
 A task is a `schedules` row: a target (a workflow with a trigger payload, or an agent with a goal), a
@@ -139,6 +176,23 @@ The chat API or a Twilio webhook calls `send_message`, which starts the conversa
 and returns the reply synchronously. A pending approval returns a holding reply immediately; the
 follow-up is delivered over the channel when the decision comes in.
 
+### A person takes over a chat
+When a chat needs a person, `flag_for_human` opens one `customer` request for it (`services/handovers.py`) and answers
+`held`. Only then does the workflow hold the chat: the agent stays quiet, the customer hears once that a person will
+reply, and what they write is stored and shown in the request. An idle chat doesn't end while someone owes a reply.
+A person's reply (`services/replies.py`) is a Temporal Update with an id made by their browser, so sending it twice
+delivers it once; it goes out on the customer's channel and is kept in the transcript under the person's name. Handing
+the chat back tells the agent what was said meanwhile, and the person's note, as a `<team_update>`
+(`agents/pairing.py`) rather than as the customer's words. If the chat ends first, the request closes with the reason.
+A phone call can't be answered by typing, so its request offers the number to call back.
+
+### Pausing an agent
+An operator can stop one agent without turning it off (`agents.paused_at`, `services/pausing.py`). The agent finishes
+the model call it is in and stops before its next action. Its step then returns `paused`, and the run waits, shown as
+an open `wait` span and "Waiting for Sales to be resumed.", until resuming signals every waiting run. The recovery loop
+repeats that signal each minute, in case one was lost. A chat is never left waiting: it goes to a person. Actions a
+person has approved still run, practice still works, and a schedule keeps at most one run waiting.
+
 ## Failure handling
 
 | Failure | Behavior |
@@ -152,7 +206,8 @@ follow-up is delivered over the channel when the decision comes in.
 | Agent overspends | 8-iteration cap and per-agent token and dollar budget pause the step; a person allows more (same thread continues) or stops it. `policies.limits` caps the run's spend and agent steps; handoff depth is limited to 3 |
 | A step fails or escalates | Its `on_failure` policy: automatic retries (fresh thread, told what was already done), then stop, skip, jump to a fallback step, or ask a person to retry (with a note), skip or stop |
 | A parallel branch stops the run | The other branches are cancelled and their pending requests marked cancelled |
-| Nobody answers a request | Escalates operator → admin → owner with doubling timeouts, then takes the safe default: reject the action, continue without an answer, or stop |
+| Nobody answers a request | Escalates operator → admin → owner with doubling timeouts. The last people asked get at least a day, then it takes the safe default: reject the action, or stop. A question or a waiting customer stays open until a person deals with it |
+| The mail server is down | Requests are made and escalated as usual; the emails about them are tried again every few minutes while they wait. An address that is refused for good is tried once |
 
 ## Security
 

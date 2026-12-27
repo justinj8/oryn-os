@@ -3,7 +3,9 @@ from datetime import UTC, datetime
 
 import pytest  # shared fixtures, registered as a pytest plugin in tests/conftest.py
 
+from oryn.api.deps import TenantContext
 from oryn.core.db import owner_session
+from oryn.core.tenancy import Role
 from oryn.models import (
     Agent,
     AgentRole,
@@ -16,7 +18,7 @@ from oryn.models import (
     SbInvoice,
 )
 from oryn.orchestration.activities import OrynActivities
-from tests.factories import make_tenant
+from tests.factories import make_membership, make_tenant, make_user
 
 
 @pytest.fixture
@@ -93,6 +95,13 @@ async def invoice(tenant):
         s.add(inv)
         await s.flush()
         return inv.id
+
+
+@pytest.fixture
+async def priya(tenant) -> TenantContext:
+    user = await make_user("priya@acme.test", name="Priya Shah")
+    await make_membership(tenant, user, Role.operator)
+    return TenantContext(tenant_id=tenant.id, user_id=user.id, role=Role.operator, via="user")
 
 
 @pytest.fixture

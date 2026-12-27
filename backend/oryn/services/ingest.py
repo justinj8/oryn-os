@@ -34,8 +34,12 @@ class IngestResult:
     listening: int  # workflows switched on for this type of event, whether or not their filter let it in
 
 
-def _title(name: str, payload: dict[str, Any]) -> str:
-    who = payload.get("name") or payload.get("company") or payload.get("email") or payload.get("subject")
+def who_from(payload: dict[str, Any]) -> str:
+    return str(payload.get("name") or payload.get("company") or payload.get("email") or payload.get("subject") or "")
+
+
+def run_title(name: str, payload: dict[str, Any]) -> str:
+    who = who_from(payload)
     return f"{name} for {who}" if who else name
 
 
@@ -130,7 +134,7 @@ async def ingest_event(
                     workflow_id=wf.id,
                     workflow_version_id=ver.id,
                     kind="workflow",
-                    title=_title(wf.name, payload)[:300],
+                    title=run_title(wf.name, payload)[:300],
                     temporal_workflow_id=f"{tenant_id}:{wf.id}:{event_id}",
                     status=RunStatus.running,
                     trigger_event_id=event_id,

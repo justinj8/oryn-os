@@ -15,6 +15,7 @@ from oryn.observability.bus import get_event_bus
 from oryn.orchestration.client import temporal_client
 from oryn.orchestration.conversation_workflow import AgentReply, UserMessage
 from oryn.services.conversations import ConversationUnavailable, send_message
+from oryn.services.handovers import authors
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 RATE_LIMIT_PER_MIN = 30
@@ -41,6 +42,7 @@ class TranscriptItem(BaseModel):
     direction: str
     body: str
     sent_at: datetime
+    from_person: bool = False  # someone from the team wrote it, not the agent
 
 
 async def rate_limit(request: Request) -> None:
@@ -89,7 +91,10 @@ async def transcript(tenant_slug: str, session_id: str) -> list[TranscriptItem]:
         ).scalar_one_or_none()
         if conv is None:
             return []
-        rows = (
-            await s.execute(select(SbMessage).where(SbMessage.conversation_id == conv.id).order_by(SbMessage.sent_at))
-        ).scalars()
-        return [TranscriptItem(direction=m.direction, body=m.body, sent_at=m.sent_at) for m in rows]
+        q = select(SbMessage).where(SbMessage.conversation_id == conv.id).order_by(SbMessage.sent_at)
+        rows = (await s.execute(q)).scalars().all()
+        people = await authors(s, rows)
+        return [
+            TranscriptItem(direction=m.direction, body=m.body, sent_at=m.sent_at, from_person=m.id in people)
+            for m in rows
+        ]

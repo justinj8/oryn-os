@@ -14,6 +14,7 @@ const TYPES = [
   "message.sent",
   "event.received",
   "schedule.fired",
+  "agent.updated",
 ] as const;
 
 /** Subscribes to the tenant's live event stream (SSE) and keeps cached queries fresh. Returns whether the stream is connected. */
@@ -46,6 +47,9 @@ export function useLiveEvents({
         qc.invalidateQueries({ queryKey: ["activity"] });
       }
       if (ev.type === "message.sent") qc.invalidateQueries({ queryKey: ["sandbox"] });
+      if (ev.type === "message.sent" || ev.type.startsWith("approval.")) qc.invalidateQueries({ queryKey: ["chat"] });
+      // A paused agent's page says how many runs are waiting for it.
+      if (ev.type === "agent.updated" || ev.type === "run.updated") qc.invalidateQueries({ queryKey: ["agents"] });
       if (ev.type === "schedule.fired" || ev.type.startsWith("run.") || ev.type.startsWith("approval.")) {
         qc.invalidateQueries({ queryKey: ["calendar"] });
         if (ev.type === "schedule.fired") qc.invalidateQueries({ queryKey: ["schedules"] });

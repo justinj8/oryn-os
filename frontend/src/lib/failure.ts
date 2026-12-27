@@ -36,6 +36,9 @@ export function explain(run: S["RunDetail"], spans: S["SpanOut"][]): Explanation
 }
 
 function nextStep(run: S["RunDetail"], summary: string, again: string): string {
+  const customer = run.approvals.filter((a) => a.kind === "customer");
+  if (customer.some((a) => a.status === "pending")) return "The customer is waiting for a person. The agent stays quiet until someone answers them or hands the chat back.";
+  if (customer.at(-1)?.status === "approved") return "Nothing more: a person has dealt with it. If the customer writes again, an agent answers.";
   if (run.kind === "conversation") return "The agent has stopped replying. Get back to the customer yourself.";
   if (/No one decided in time/.test(summary)) return `Nobody decided in time.${run.rerunnable ? " Run it again and it will ask again." : ""}`;
   if (/A person chose to stop/.test(summary)) return `Someone chose to stop it here, so nothing else will happen.${again}`;

@@ -190,7 +190,10 @@ async def request_contexts(s: AsyncSession, rows: Sequence[tuple[Approval, Run]]
             agent_name=agent.name if agent else None,
             agent_note=note if isinstance(note, str) and note.strip() else None,
             decided_by_name=person.name if person else None,
-            escalates_to=step.next_role if a.status == ApprovalStatus.pending else None,
+            # A waiting customer stays open to everyone who can answer, for as long as it takes.
+            escalates_to=step.next_role
+            if a.status == ApprovalStatus.pending and a.kind != RequestKind.customer
+            else None,
         )
     return out
 

@@ -213,7 +213,7 @@ export const channelRoutes: Route[] = [
         .all()
         .filter((m) => m.conversation_id === (chatOf(part)?.id ?? ""))
         .sort((a, b) => a.sent_at.localeCompare(b.sent_at))
-        .map(({ direction, body, sent_at }) => ({ direction, body, sent_at })),
+        .map(({ direction, body, sent_at }) => ({ direction, body, sent_at, from_person: false })),
   ],
   // Twilio is answered with the words themselves; the real handlers wrap them in its XML.
   ["POST", "/api/webhooks/:id/twilio/sms", null, ({ body }: Req) => send("sms", String(body.From), said(body, "Body"), String(body.MessageSid || uuid()), { phone: body.From }, null)],

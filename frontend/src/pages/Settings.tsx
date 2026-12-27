@@ -8,6 +8,7 @@ import { ResetDemo } from "@/demo/ResetDemo";
 import { useScenery, type Sky } from "@/hooks/useScenery";
 import { useTheme, type Theme } from "@/hooks/useTheme";
 import { ago } from "@/lib/format";
+import { Alerts } from "@/pages/settings/Alerts";
 import { AuditLog } from "@/pages/settings/AuditLog";
 import { Password } from "@/pages/settings/Password";
 import { People } from "@/pages/settings/People";
@@ -156,6 +157,7 @@ export default function Settings() {
       <div className="grid gap-4 lg:grid-cols-2">
         <Appearance />
         <People />
+        <Alerts />
         <Password />
         {can("owner") && <ApiKeys />}
         {can("admin") && <AuditLog />}

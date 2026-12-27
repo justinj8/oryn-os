@@ -1,9 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Ban, CalendarClock, ChevronRight, Clock, Hand, Hourglass, Repeat, Video, Zap } from "lucide-react";
+import { Ban, CalendarClock, ChevronRight, Clock, Hand, Hourglass, Pause, Repeat, Video, Zap } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
+import { useAgents } from "@/components/agents/form";
 import { MetricChart } from "@/components/charts/MetricChart";
 import { Sparkline } from "@/components/charts/Sparkline";
 import { ActivityList, useActivity } from "@/components/chrome/Popovers";
@@ -15,6 +16,7 @@ import { useWaiting } from "@/hooks/useWaiting";
 import { changeOf, pointsOf } from "@/lib/deltas";
 import { cost, duration, num, pct, usd } from "@/lib/format";
 import { PRESETS } from "@/lib/presets";
+import { waitingWords } from "@/lib/status";
 
 type Metric = "value" | "runs" | "completion" | "cost";
 
@@ -146,6 +148,7 @@ function LiveRun({ run }: { run: S["RunOut"] }) {
       </div>
       <div className="mt-1.5 pl-4">
         <RunRoute run={run} />
+        {waitingWords(run) && <p className="mt-1 text-[12px] text-hold">{waitingWords(run)}</p>}
       </div>
     </Link>
   );
@@ -173,6 +176,7 @@ export default function Overview() {
   const m = useQuery({ queryKey: ["metrics", "overview", tid, range], queryFn: () => api.get<S["OverviewMetrics"]>("/api/metrics/overview", { range }) });
   const ts = useQuery({ queryKey: ["metrics", "ts", tid, range], queryFn: () => api.get<S["TimeseriesPoint"][]>("/api/metrics/timeseries", { range }) });
   const agents = useQuery({ queryKey: ["metrics", "agents", tid, range], queryFn: () => api.get<S["AgentLeaderboardRow"][]>("/api/metrics/agents", { range }) });
+  const paused = (useAgents().data ?? []).filter((a) => a.enabled && a.paused_at);
   const runs = useQuery({ queryKey: ["runs", "board", tid], queryFn: () => api.get<S["RunPage"]>("/api/runs", { limit: 12 }) });
   const { query: pending, mine: waiting } = useWaiting();
   const activity = useActivity(8);
@@ -251,6 +255,14 @@ export default function Overview() {
                   <Hand size={11} aria-hidden />
                 </span>
                 {waiting.length} waiting on you
+              </Link>
+            )}
+            {paused.length > 0 && (
+              <Link to={`/agents/${paused[0].id}`} className="glass floating flex items-center gap-2 rounded-full py-1.5 pr-3 pl-1.5 text-[13px] font-medium text-hold [text-shadow:none] hover:bg-hold/12">
+                <span className="flex h-5 w-5 items-center justify-center rounded-full bg-hold text-white">
+                  <Pause size={10} fill="currentColor" aria-hidden />
+                </span>
+                {paused.length === 1 ? `${paused[0].name} is paused` : `${paused.length} agents are paused`}
               </Link>
             )}
             <span className="glass floating flex items-center gap-2 rounded-full px-3 py-1.5 text-[13px] text-ink-2 [text-shadow:none]">
@@ -438,6 +450,11 @@ export default function Overview() {
                       <td className="px-4 py-2.5">
                         <span className="font-medium">{a.name}</span>
                         {a.name.toLowerCase() !== a.role && <span className="ml-2 text-ink-3 capitalize">{a.role}</span>}
+                        {paused.some((p) => p.id === a.agent_id) && (
+                          <span className="ml-2">
+                            <Tag tone="hold">Paused</Tag>
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-2.5 text-right tabular-nums">{num(a.runs)}</td>
                       <td className="px-4 py-2.5">

@@ -212,7 +212,7 @@ async def calendar(
                 func.count(),
                 func.count().filter(Run.status.in_([RunStatus.failed, RunStatus.escalated])),
             )
-            .where(Run.started_at >= start, Run.started_at < end)
+            .where(Run.started_at >= start, Run.started_at < end, Run.kind != "practice")
             .group_by(local_day)
             .order_by(local_day)
         )
