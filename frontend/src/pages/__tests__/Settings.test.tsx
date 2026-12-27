@@ -83,7 +83,7 @@ test("an invite gives a link to pass on, once, and can be revoked", async () => 
   fireEvent.change(await screen.findByLabelText("Email to invite"), { target: { value: "nia@x.test" } });
   fireEvent.click(screen.getByRole("button", { name: "Create link" }));
   expect(await screen.findByLabelText("Invite link")).toHaveValue(`${window.location.origin}/invite/one-time`);
-  expect(screen.getByText(/Oryn doesn't send email/)).toBeInTheDocument();
+  expect(screen.getByText(/Oryn doesn't email invites/)).toBeInTheDocument();
   expect(calls.find((c) => c.method === "POST")!.body).toEqual({ email: "nia@x.test", role: "operator" });
   fireEvent.click(screen.getByRole("button", { name: "Revoke the invite for nia@x.test" }));
   await waitFor(() => expect(calls.find((c) => c.method === "DELETE")?.url).toBe("/api/invites/i1"));

@@ -30,7 +30,7 @@ events.
 Global tables: `tenants`, `users`. Everything else carries `tenant_id` and an RLS policy:
 `memberships`, `api_keys`, `audit_log`, `connectors`, `agents`, `workflows`, `workflow_versions`
 (immutable; runs pin a version), `events` (unique per idempotency key), `runs`, `spans` (the execution
-trace), `approvals` (typed human requests: action, gate, question, failure, budget), `agent_threads` (an agent step's conversation, so it can resume after approval),
+trace), `approvals` (typed human requests: action, gate, question, failure, budget, customer), `agent_threads` (an agent step's conversation, so it can resume after approval),
 `memories` (pgvector), `outcomes` (business impact), `conversations`, and the sandbox world
 (`sb_contacts`, `sb_deals`, `sb_calendar_events`, `sb_messages`, `sb_invoices`, `sb_tickets`,
 `sb_documents`, `sb_action_log` for idempotency).
@@ -84,8 +84,15 @@ after the run finishes (`oryn/agents/testing.py`). See [ADR 0008](adr/0008-agent
 When the loop proposes a side-effecting tool, `evaluate_approval` decides. If a human is needed, the step
 ends with a `PendingAction`. The workflow calls `run_approval_loop`, which records the approval and waits
 on a condition with a timeout. A human decision arrives as a signal, after the API has atomically flipped
-the row from `pending`. Timeouts escalate up the role ladder, then auto-reject. Approved actions run in
+the row from `pending`. Approved actions run in
 `execute_action` with the step's idempotency key; the agent then resumes with the outcome.
+
+When nobody decides, the request moves up the role ladder, and one rule holds
+(`backend/oryn/policies/escalation.py`): **nothing is turned down before the last people asked have had at
+least a day to see it**, counted from when it reached them (`policies.escalation.final_wait_seconds`, 86,400 by
+default). After that a request with a safe answer takes it. One without, such as an agent's question or a customer
+waiting, is never answered by a timer and has no `expires_at`. Runs already waiting when this rule arrived finish by
+the one they started with.
 
 ### When an agent can't finish: the operator loop
 Every moment that needs a person is a typed request in the same queue (see
@@ -96,13 +103,30 @@ fields that fit the kind:
 |---|---|---|---|
 | `action` | a side-effecting tool over policy | approve (optionally **with edits**), reject | rejected |
 | `gate` | an `approval` step | approve, reject | rejected; the run stops |
-| `question` | `control.ask_human` | answer (suggested answers offered), dismiss | the agent continues on its own judgment |
+| `question` | `control.ask_human` | answer (suggested answers offered), dismiss | it stays open; only a person dismissing it lets the agent continue on its own judgment |
 | `failure` | a step whose `on_failure` is `ask` | retry with a note, skip, stop | stopped |
 | `budget` | a per-step cap, or `policies.limits.max_cost_usd` | allow more, stop | stopped |
 
 Edits keep the same record (identifiers are locked, nothing can be added), must pass the tool's schema,
 and are re-checked against the approval policy for the editor's role. Retried steps run in a fresh thread
 (`step#2`) whose first message lists what earlier attempts already did.
+
+### Hearing about a request
+`services/alerts.py` emails the people who can decide a request (`services/decision_rules.py`) when it's made and
+when it moves up. The two activities that write those changes ask it to, so there are no extra workflow commands.
+Who is told is worked out from what is waiting, and each email is noted in `sb_action_log` under
+`alert:<request>:<rung>:<person>` before it goes, so a retried activity doesn't send it again. If the worker dies
+between the note and the email, or the mail server fails, a loop in the worker tries again within a few minutes.
+A mail server that is slow or down never holds up or fails the work.
+
+- Each person chooses, per workspace (`memberships.alerts`, `/api/me/alerts`): `reaches_me`, the default, is one
+  email when nobody in a role below theirs can decide it; `every` is each request they can decide, at each rung;
+  `never`. The default keeps an owner with a team out of everyday approvals, and tells an owner on their own at once.
+- After an email, what comes in for the next five minutes goes out as one, unless something is about to run out.
+- The subject names the workspace and the kind of request, never the customer. In the text, nothing an
+  agent or a customer wrote can be clicked, except an email address: links are taken out, and a bare `example.com`
+  gets a space after its dot, because mail programs would make a link of it.
+- Seeded history, practice runs and made-up traffic email nobody, and neither does anything without `SMTP_URL`.
 
 ### Building a workflow
 The builder compiles a description (offline grammar, or Claude), then `POST /api/workflows/check` reports
@@ -163,7 +187,8 @@ follow-up is delivered over the channel when the decision comes in.
 | Agent overspends | 8-iteration cap and per-agent token and dollar budget pause the step; a person allows more (same thread continues) or stops it. `policies.limits` caps the run's spend and agent steps; handoff depth is limited to 3 |
 | A step fails or escalates | Its `on_failure` policy: automatic retries (fresh thread, told what was already done), then stop, skip, jump to a fallback step, or ask a person to retry (with a note), skip or stop |
 | A parallel branch stops the run | The other branches are cancelled and their pending requests marked cancelled |
-| Nobody answers a request | Escalates operator → admin → owner with doubling timeouts, then takes the safe default: reject the action, continue without an answer, or stop |
+| Nobody answers a request | Escalates operator → admin → owner with doubling timeouts. The last people asked get at least a day, then it takes the safe default: reject the action, or stop. A question or a waiting customer stays open until a person deals with it |
+| The mail server is down | Requests are made and escalated as usual; the emails about them are tried again every few minutes while they wait. An address that is refused for good is tried once |
 
 ## Security
 

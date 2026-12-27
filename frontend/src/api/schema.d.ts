@@ -477,6 +477,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/me/alerts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read */
+        get: operations["read_api_me_alerts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Change */
+        patch: operations["change_api_me_alerts_patch"];
+        trace?: never;
+    };
+    "/api/me/alerts/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test
+         * @description Sends the person one email, now, and says how that went: a mail server's refusal is an answer, not an error.
+         */
+        post: operations["test_api_me_alerts_test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/webhooks/{tenant_slug}/events/{event_type}": {
         parameters: {
             query?: never;
@@ -2031,6 +2069,20 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** AlertsIn */
+        AlertsIn: {
+            requests: components["schemas"]["Wants"];
+        };
+        /** AlertsOut */
+        AlertsOut: {
+            requests: components["schemas"]["Wants"];
+            /** Email */
+            email: string;
+            /** Email On */
+            email_on: boolean;
+            /** Can Decide */
+            can_decide: boolean;
+        };
         /** ApiKeyCreated */
         ApiKeyCreated: {
             /** Id */
@@ -2587,6 +2639,11 @@ export interface components {
              *     ]
              */
             ladder: components["schemas"]["Role"][];
+            /**
+             * Final Wait Seconds
+             * @default 86400
+             */
+            final_wait_seconds: number;
         };
         /** ExampleField */
         ExampleField: {
@@ -3945,6 +4002,13 @@ export interface components {
             /** Example Goal */
             example_goal: string;
         };
+        /** TestEmailOut */
+        TestEmailOut: {
+            /** Sent To */
+            sent_to: string;
+            /** Problem */
+            problem?: string | null;
+        };
         /** TestIn */
         TestIn: {
             /** Name */
@@ -4136,6 +4200,11 @@ export interface components {
             /** Seconds */
             seconds: number;
         };
+        /**
+         * Wants
+         * @enum {string}
+         */
+        Wants: "every" | "reaches_me" | "never";
         /** WorkflowDefinition */
         WorkflowDefinition: {
             /** Name */
@@ -5245,6 +5314,106 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApprovalOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_api_me_alerts_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    change_api_me_alerts_patch: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AlertsIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    test_api_me_alerts_test_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestEmailOut"];
                 };
             };
             /** @description Validation Error */

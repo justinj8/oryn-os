@@ -83,7 +83,7 @@ class RequestApprovalInput(_TenantRun):
     description: str
     reasons: list[str] = []
     min_role: Role
-    expires_in_s: int
+    expires_in_s: int | None  # None: it waits until someone answers
     agent_id: uuid.UUID | None = None
     agent_note: str | None = None
 
@@ -93,7 +93,7 @@ class UpdateApprovalInput(_TenantRun):
     status: ApprovalStatus
     min_role: Role | None = None
     escalation_level: int | None = None
-    expires_in_s: int | None = None
+    expires_in_s: int | None = None  # read when the level changes; None there means no end
     comment: str | None = None
 
 
