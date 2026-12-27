@@ -82,6 +82,9 @@ _WORDS: dict[str, Callable[[str, Facts, Facts], str]] = {
     "workflow.created": lambda n, b, a: f"created the workflow {n}",
     "workflow.versioned": lambda n, b, a: f"saved version {a.get('version')} of {n}",
     "workflow.rolled_back": lambda n, b, a: f"put {n} back to version {a.get('restored')}",
+    "workflow.rehearsed": lambda n, b, a: f"rehearsed the workflow {n}",
+    "workflow.archived": lambda n, b, a: f"archived the workflow {n}",
+    "workflow.restored": lambda n, b, a: f"brought back the workflow {n}",
     "workflow.toggled": lambda n, b, a: f"turned {'on' if a.get('enabled') else 'off'} {n}",
 }
 

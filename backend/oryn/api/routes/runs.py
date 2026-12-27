@@ -161,7 +161,8 @@ async def list_runs(
     ctx: TenantContext = Depends(require_role(Role.viewer)),
 ) -> RunPage:
     limit = max(1, min(limit, 200))
-    stmt = select(Run).order_by(Run.started_at.desc()).limit(limit + 1)
+    """Real runs, newest first. Practice runs and rehearsals are only on the pages that started them."""
+    stmt = select(Run).where(Run.kind != "practice").order_by(Run.started_at.desc()).limit(limit + 1)
     if status_:
         stmt = stmt.where(Run.status == status_)
     if workflow_id:
@@ -189,7 +190,7 @@ async def run_counts(
     ctx: TenantContext = Depends(require_role(Role.viewer)),
 ) -> dict[str, int]:
     """Runs per status (every status present, zero included) plus ``all``, for filter chips."""
-    stmt = select(Run.status, func.count()).group_by(Run.status)
+    stmt = select(Run.status, func.count()).where(Run.kind != "practice").group_by(Run.status)
     if q and q.strip():
         stmt = stmt.where(title_matches(Run.title, q))
     async with tenant_session(ctx.tenant_id) as s:

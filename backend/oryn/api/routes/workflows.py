@@ -1,9 +1,10 @@
+import json
 import uuid
 from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 from sqlalchemy import func, select, update
 
 from oryn.api.deps import TenantContext, require_role
@@ -17,12 +18,14 @@ from oryn.core.audit import record_audit
 from oryn.core.db import tenant_session
 from oryn.core.tenancy import Role
 from oryn.models import Agent, Event, Run, Schedule, User, Workflow, WorkflowVersion
-from oryn.orchestration.client import LazyClient, lazy_temporal_client
+from oryn.orchestration.client import LazyClient, get_task_queue, lazy_temporal_client
 from oryn.orchestration.templates import TEAM_TEMPLATES, TEMPLATES
+from oryn.services import rehearsals
 from oryn.services.schedules import ensure_default_schedule, follow_workflow, sync, tenant_timezone
 from oryn.workflows.dsl import WorkflowDefinition
 
 router = APIRouter(prefix="/api/workflows", tags=["workflows"])
+MAX_EXAMPLE = 50_000  # characters, as JSON
 
 
 class DraftIn(BaseModel):
@@ -43,6 +46,31 @@ class CheckIn(BaseModel):
 class PreviewIn(BaseModel):
     definition: dict[str, Any]
     limit: int = Field(50, ge=1, le=200)
+
+
+class RehearseSavedIn(BaseModel):
+    example: dict[str, Any]  # what came in
+    if_asked: rehearsals.Answer = "approve"  # what people say to everything they'd have been asked
+
+    @field_validator("example")
+    @classmethod
+    def _short_enough(cls, v: dict[str, Any]) -> dict[str, Any]:
+        if len(json.dumps(v)) > MAX_EXAMPLE:
+            raise ValueError("this example is too long; keep it under 50,000 characters")
+        return v
+
+
+class RehearseIn(RehearseSavedIn):
+    definition: dict[str, Any]
+    workflow_id: uuid.UUID | None = None  # when these are unsaved changes to a workflow
+
+
+class RehearseExampleIn(BaseModel):
+    definition: dict[str, Any]
+
+
+class RehearsalStarted(BaseModel):
+    run_id: uuid.UUID
 
 
 class RollbackIn(BaseModel):
@@ -136,7 +164,8 @@ async def _detail(s, wid: uuid.UUID) -> WorkflowDetail:
         .all()
     )
     current = next((v for v in versions if v.id == wf.current_version_id), None)
-    runs = (await s.execute(select(func.count()).select_from(Run).where(Run.workflow_id == wid))).scalar_one()
+    mine = (Run.workflow_id == wid, Run.kind != "practice")
+    runs = (await s.execute(select(func.count()).select_from(Run).where(*mine))).scalar_one()
     return WorkflowDetail(
         id=wf.id,
         name=wf.name,
@@ -160,7 +189,8 @@ async def list_workflows(
 ) -> list[WorkflowOut]:
     """The workflows in use, or with ``archived`` the ones put away."""
     async with tenant_session(ctx.tenant_id) as s:
-        runs = dict((await s.execute(select(Run.workflow_id, func.count()).group_by(Run.workflow_id))).all())
+        counted = select(Run.workflow_id, func.count()).where(Run.kind != "practice").group_by(Run.workflow_id)
+        runs = dict((await s.execute(counted)).all())
         rows = await s.execute(
             select(Workflow, WorkflowVersion.version)
             .outerjoin(WorkflowVersion, WorkflowVersion.id == Workflow.current_version_id)
@@ -261,6 +291,59 @@ async def preview(body: PreviewIn, ctx: TenantContext = Depends(require_role(Rol
     return preview_paths(d, samples)
 
 
+async def _rehearse(
+    ctx: TenantContext,
+    temporal: LazyClient,
+    d: WorkflowDefinition,
+    body: RehearseSavedIn,
+    workflow_id: uuid.UUID | None,
+) -> RehearsalStarted:
+    async with tenant_session(ctx.tenant_id) as s:
+        inp = rehearsals.begin(s, ctx.tenant_id, ctx.user_id, d, body.example, body.if_asked, workflow_id)
+        about = {"name": d.name, "run_id": str(inp.run_id), "if_asked": body.if_asked}
+        await record_audit(s, ctx, "workflow.rehearsed", "workflow", workflow_id, after=about)
+    if not await rehearsals.start(temporal, inp, get_task_queue()):
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "The rehearsal couldn't start. Try again in a minute.")
+    return RehearsalStarted(run_id=inp.run_id)
+
+
+@router.post("/rehearse", response_model=RehearsalStarted, status_code=202)
+async def rehearse(
+    body: RehearseIn,
+    ctx: TenantContext = Depends(require_role(Role.admin)),
+    temporal: LazyClient = Depends(lazy_temporal_client),
+) -> RehearsalStarted:
+    """Run a workflow that isn't saved yet on an example. It reads real data and decides for real, but sends, books,
+    changes, remembers and counts nothing, and asks nobody."""
+    d = _validated(DefinitionIn(definition=body.definition))
+    if body.workflow_id:
+        async with tenant_session(ctx.tenant_id) as s:
+            await _workflow(s, body.workflow_id)
+    return await _rehearse(ctx, temporal, d, body, body.workflow_id)
+
+
+@router.post("/rehearse/example", response_model=rehearsals.ExampleOut)
+async def rehearsal_example(
+    body: RehearseExampleIn, ctx: TenantContext = Depends(require_role(Role.admin))
+) -> rehearsals.ExampleOut:
+    """Something to rehearse this workflow on: an invented example, and recent real events to pick instead."""
+    d = _validated(DefinitionIn(definition=body.definition))
+    async with tenant_session(ctx.tenant_id) as s:
+        return await rehearsals.example(s, ctx.tenant_id, d)
+
+
+@router.get("/rehearsals/{run_id}", response_model=rehearsals.RehearsalOut)
+async def rehearsal(
+    run_id: uuid.UUID, ctx: TenantContext = Depends(require_role(Role.viewer))
+) -> rehearsals.RehearsalOut:
+    """What each step did or would have done, so far if it's still running."""
+    async with tenant_session(ctx.tenant_id) as s:
+        found = await rehearsals.result(s, ctx.tenant_id, run_id)
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "rehearsal not found")
+    return found
+
+
 @router.get("/{workflow_id}", response_model=WorkflowDetail)
 async def get_workflow(workflow_id: uuid.UUID, ctx: TenantContext = Depends(require_role(Role.viewer))):
     async with tenant_session(ctx.tenant_id) as s:
@@ -351,6 +434,25 @@ async def _workflow(s, workflow_id: uuid.UUID) -> Workflow:
     if wf is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "workflow not found")
     return wf
+
+
+@router.post("/{workflow_id}/rehearse", response_model=RehearsalStarted, status_code=202)
+async def rehearse_saved(
+    workflow_id: uuid.UUID,
+    body: RehearseSavedIn,
+    ctx: TenantContext = Depends(require_role(Role.admin)),
+    temporal: LazyClient = Depends(lazy_temporal_client),
+) -> RehearsalStarted:
+    """The same for a saved workflow, on its current version. It doesn't have to be turned on."""
+    async with tenant_session(ctx.tenant_id) as s:
+        wf = await _workflow(s, workflow_id)
+        if wf.archived_at is not None:
+            raise HTTPException(status.HTTP_409_CONFLICT, f"{wf.name} is archived. Bring it back to rehearse it.")
+        current = await s.get(WorkflowVersion, wf.current_version_id) if wf.current_version_id else None
+        if current is None:
+            raise HTTPException(status.HTTP_409_CONFLICT, f"{wf.name} has no saved version to rehearse yet.")
+        d = _validated(DefinitionIn(definition=current.definition))
+    return await _rehearse(ctx, temporal, d, body, workflow_id)
 
 
 @router.post("/{workflow_id}/versions", response_model=WorkflowDetail, status_code=201)

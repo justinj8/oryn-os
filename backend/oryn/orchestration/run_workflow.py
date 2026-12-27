@@ -520,7 +520,12 @@ class OrynRunWorkflow:
             await self._span(
                 "decision",
                 f"{step_id} failed (attempt {n}): {failure.summary}",
-                {"policy": policy.model_dump(mode="json"), "attempt": n},
+                {
+                    "step": step_id,
+                    "summary": failure.summary,
+                    "policy": policy.model_dump(mode="json"),
+                    "attempt": n,
+                },
                 status="error",
             )
             prior = [f"A previous attempt at this task ended with: {failure.summary}", *self._done_notes(key)]

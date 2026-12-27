@@ -281,6 +281,10 @@ def build_agent_graph(deps: "AgentDeps", agent: Agent, scope: StepScope):
                 bb.update(args.get("facts") or {})
                 messages.append(_tool_msg(call, {"ok": True}))
             elif name == "control.remember" and inp.practice:
+                span = await deps.spans.start(
+                    SpanKind.decision, "practice: would remember", call.arguments, scope.agent_span, scope.agent_id
+                )
+                await deps.spans.end(span, {"performed": False})
                 messages.append(_tool_msg(call, {"ok": True, "practice": True, "note": "Practice run: not saved."}))
             elif name == "control.remember":
                 # The run decides whose record this goes on. Agents read customers' messages, so a model must
