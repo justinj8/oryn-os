@@ -215,7 +215,7 @@ def test_intents() -> None:
 # ---------------------------------------------------------------- support asks a person
 
 
-async def _drive_support(trigger: dict, answer: str | None) -> list[tuple[str, dict]]:
+async def _drive_support(trigger: dict, answer: str | None = None, *, approve: bool = True) -> list[tuple[str, dict]]:
     """Run the support script on a ticket; invoices other than INV-1003 don't exist."""
     p = ReplayProvider(seed=7)
     specs = default_registry().all_specs()
@@ -232,6 +232,8 @@ async def _drive_support(trigger: dict, answer: str | None) -> list[tuple[str, d
             result = {"rows": [[str(uuid.uuid4()), 400, 0]] if found else []}
         elif call.name == "control.ask_human":
             result = {"answered": True, "answer": answer} if answer else {"answered": False, "note": "no one"}
+        elif call.name == "billing.issue_refund" and not approve:
+            result = {"approved": False, "comment": "We refund up to 30 days"}
         else:
             result = {"invoice": {"refunded_usd": 120}}
         msgs += [
@@ -253,6 +255,18 @@ async def test_support_tells_the_customer_when_nobody_knows_the_invoice() -> Non
     seen = await _drive_support({"body": "Please refund $120 on INV-1099"}, answer=None)
     assert [n for n, _ in seen] == ["db.query", "control.ask_human", "control.finish"]
     assert "couldn't find" in seen[-1][1]["reply"]
+
+
+@pytest.mark.parametrize(
+    ("approve", "told"), [(True, "has been processed"), (False, "couldn't approve it: We refund up to 30 days")]
+)
+async def test_a_customer_who_wrote_a_ticket_is_emailed_what_was_decided(approve, told) -> None:
+    ticket = {"name": "Ann Lee", "email": "ann@example.com", "subject": "Refund", "body": "Refund $120 on INV-1003"}
+    seen = await _drive_support(ticket, approve=approve)
+    assert [n for n, _ in seen] == ["db.query", "billing.issue_refund", "messaging.send_email", "control.finish"]
+    mail = seen[2][1]
+    assert (mail["to"], mail["subject"]) == ("ann@example.com", "Re: Refund")
+    assert mail["body"].startswith("Hi Ann,") and told in mail["body"]
 
 
 async def _chat(

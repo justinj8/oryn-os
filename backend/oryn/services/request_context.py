@@ -18,6 +18,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oryn.core.tenancy import Role
+from oryn.core.times import said
 from oryn.models import (
     Agent,
     Approval,
@@ -253,7 +254,7 @@ def _about(
         discount = f", already {deal.discount_pct:g}% off" if deal.discount_pct else ""
         return f"Deal “{deal.title}”{whose}, {_usd(deal.amount_usd)}{discount}"
     if booking := records.bookings.get(ids.get("booking_id")):
-        return f"Appointment “{booking.title}”{whose}, {booking.starts_at.astimezone(tz):%a %b %-d, %H:%M}"
+        return f"Appointment “{booking.title}”{whose}, {said(booking.starts_at, tz)}"
     return f"Customer record{whose}" if whose else None
 
 

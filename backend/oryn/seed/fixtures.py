@@ -60,7 +60,7 @@ AGENTS = {
         (
             "Support",
             AgentRole.support,
-            ["docs.search", "db.query", "billing.*", "crm.find_contact"],
+            ["docs.search", "db.query", "billing.*", "crm.find_contact", "messaging.send_email"],
             ["chat", "sms", "email"],
             "Answer from the knowledge base. Refunds follow the refund policy.",
         ),
@@ -84,7 +84,7 @@ AGENTS = {
         (
             "Patient support",
             AgentRole.support,
-            ["docs.search", "db.query", "billing.*", "crm.find_contact"],
+            ["docs.search", "db.query", "billing.*", "crm.find_contact", "messaging.send_email"],
             ["chat", "sms", "email"],
             "Answer insurance and policy questions from the knowledge base.",
         ),
