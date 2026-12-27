@@ -69,6 +69,7 @@ from oryn.orchestration.models import (
 )
 from oryn.orchestration.templates import TEAM_TEMPLATES, is_known, notification_scope, render
 from oryn.services import handovers, pausing
+from oryn.services.alerts import tell_soon
 from oryn.services.run_records import add_up, already_done
 from oryn.tools.registry import ToolArgsError, ToolContext, ToolRegistry, default_registry
 from oryn.workflows.dsl import CUSTOMER, recipient_role
@@ -233,6 +234,10 @@ class OrynActivities:
         return waiting
 
     # ------------------------------------------------------------------ approvals
+    async def _email_deciders(self, inp: RequestApprovalInput | UpdateApprovalInput) -> None:
+        if inp.time_offset_seconds == 0:
+            await tell_soon(inp.tenant_id, self.settings)
+
     @activity.defn(name="request_approval")
     async def request_approval(self, inp: RequestApprovalInput) -> uuid.UUID:
         clock = OffsetClock(inp.time_offset_seconds)
@@ -259,7 +264,7 @@ class OrynActivities:
                 requested_by_agent_id=inp.agent_id,
                 context={"agent_note": inp.agent_note} if inp.agent_note else {},
                 requested_at=now,
-                expires_at=now + timedelta(seconds=inp.expires_in_s),
+                expires_at=now + timedelta(seconds=inp.expires_in_s) if inp.expires_in_s is not None else None,
                 escalation_level=0,
             )
             s.add(a)
@@ -286,6 +291,7 @@ class OrynActivities:
                 "min_role": inp.min_role.value,
             },
         )
+        await self._email_deciders(inp)
         return approval_id
 
     @activity.defn(name="read_approval")
@@ -312,8 +318,8 @@ class OrynActivities:
                 a.min_role = inp.min_role
             if inp.escalation_level is not None:
                 a.escalation_level = inp.escalation_level
-            if inp.expires_in_s is not None:
-                a.expires_at = clock.now() + timedelta(seconds=inp.expires_in_s)
+                wait = inp.expires_in_s
+                a.expires_at = clock.now() + timedelta(seconds=wait) if wait is not None else None
             if inp.status != ApprovalStatus.pending:
                 a.decided_at, a.comment = clock.now(), inp.comment
         await self._publish(
@@ -322,6 +328,8 @@ class OrynActivities:
             inp.run_id,
             {"approval_id": str(inp.approval_id), "status": inp.status.value},
         )
+        if inp.status == ApprovalStatus.pending:
+            await self._email_deciders(inp)
         return inp.status.value
 
     # ------------------------------------------------------------------ side effects

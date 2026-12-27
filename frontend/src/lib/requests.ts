@@ -45,8 +45,11 @@ export function whyBlocked(a: Request, can: Can): string {
 /** What happens if nobody decides, while there is still time to. */
 export function dueWords(a: Request, now = new Date()): string | null {
   const next = (a as Partial<Request>).escalates_to;
-  if (a.status !== "pending" || !a.expires_at || next === undefined || new Date(a.expires_at) <= now) return null;
-  return `If nobody decides by ${moment(a.expires_at, now)}, it ${next ? `goes to an ${next}` : "counts as a no"}.`;
+  if (a.status !== "pending" || next === undefined) return null;
+  if (!a.expires_at) return "It waits until someone answers.";
+  if (new Date(a.expires_at) <= now) return null;
+  const otherwise = next ? `it goes to an ${next}` : ["failure", "budget"].includes(kindOf(a)) ? "the run stops" : "it counts as a no";
+  return `If nobody decides by ${moment(a.expires_at, now)}, ${otherwise}.`;
 }
 
 /** Who closed a request and how: "Approved by Maria Lopez", or what happened when no person did. */

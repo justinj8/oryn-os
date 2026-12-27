@@ -60,9 +60,11 @@ async def main() -> None:
         background.append(asyncio.create_task(traffic_loop(client)))
     except ImportError:
         pass
+    from oryn.services.alerts import alerts_loop
     from oryn.services.recovery import recovery_loop
 
     background.append(asyncio.create_task(recovery_loop(client)))
+    background.append(asyncio.create_task(alerts_loop(settings)))
     live = Worker(
         client,
         task_queue=settings.temporal_task_queue,
