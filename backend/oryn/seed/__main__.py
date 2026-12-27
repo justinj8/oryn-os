@@ -15,15 +15,17 @@ async def main() -> None:
     p.add_argument("--days", type=int, default=14)
     args = p.parse_args()
     configure_logging()
+    # First: a workspace that already exists isn't filled again, so nothing may be made before Temporal answers.
+    client = await get_temporal_client()
     summary = await seed_base()
     log.info("seed.base", tenants=[t.slug for t in summary.tenants], created=summary.created)
     from oryn.services.schedules import resync_all
 
-    log.info("seed.schedules", started=await resync_all(await get_temporal_client()))
+    log.info("seed.schedules", started=await resync_all(client))
     if args.no_backfill or not summary.created:
         log.info("seed.backfill_skipped", reason="flag" if args.no_backfill else "tenants already existed")
         return
-    result = await backfill(await get_temporal_client(), days=args.days, tenants=summary.created)
+    result = await backfill(client, days=args.days, tenants=summary.created)
     log.info("seed.backfill_done", runs=result.runs_started, approvals_decided=result.approvals_decided)
 
 

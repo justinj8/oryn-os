@@ -1,22 +1,11 @@
-"""Input the database can't take, turned away with a reason instead of failing halfway through a request."""
+"""Input the database can't take, turned away with a reason instead of failing halfway through a request.
+
+Text it can't store is refused for every route at once, in ``oryn/api/limits.py``."""
 
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated
 
-from pydantic import AfterValidator, BeforeValidator, TypeAdapter
-
-
-def _plain(value: Any) -> Any:
-    """Postgres can't store a null character, and nobody types one."""
-    if isinstance(value, str) and "\x00" in value:
-        raise ValueError("text can't contain a null character")
-    if isinstance(value, dict):
-        for k, v in value.items():
-            _plain(k), _plain(v)
-    if isinstance(value, list):
-        for v in value:
-            _plain(v)
-    return value
+from pydantic import AfterValidator, Field, TypeAdapter
 
 
 def _utc(value: datetime) -> datetime:
@@ -25,10 +14,10 @@ def _utc(value: datetime) -> datetime:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
-Plain = BeforeValidator(_plain)
-"""Marks a body or text parameter: no null characters anywhere in it."""
-
 Moment = Annotated[datetime, AfterValidator(_utc)]
 """A point in time. Without an offset it is UTC."""
+
+VersionNumber = Annotated[int, Field(ge=1, le=2_147_483_647)]
+"""Which saved version of something. The upper bound is the column's."""
 
 MOMENT: TypeAdapter[datetime] = TypeAdapter(Moment)

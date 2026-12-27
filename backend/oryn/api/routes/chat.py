@@ -2,8 +2,9 @@
 
 import uuid
 from datetime import UTC, datetime
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Request, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from temporalio.client import Client
@@ -19,11 +20,6 @@ from oryn.services.handovers import authors
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 RATE_LIMIT_PER_MIN = 30
-
-
-class SessionIn(BaseModel):
-    name: str | None = None
-    email: str | None = None
 
 
 class MessageIn(BaseModel):
@@ -59,8 +55,12 @@ async def rate_limit(request: Request) -> None:
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "slow down")
 
 
+SessionId = Annotated[str, Path(max_length=100)]
+
+
 @router.post("/{tenant_slug}/sessions", dependencies=[Depends(rate_limit)])
-async def new_session(tenant_slug: str, body: SessionIn) -> dict[str, str]:
+async def new_session(tenant_slug: str) -> dict[str, str]:
+    """A visitor is nobody in particular: a name or an address they typed proves nothing, so none is taken."""
     await tenant_by_slug(tenant_slug)
     return {"session_id": uuid.uuid4().hex}
 
@@ -69,7 +69,7 @@ async def new_session(tenant_slug: str, body: SessionIn) -> dict[str, str]:
     "/{tenant_slug}/sessions/{session_id}/messages", response_model=AgentReply, dependencies=[Depends(rate_limit)]
 )
 async def post_message(
-    tenant_slug: str, session_id: str, body: MessageIn, client: Client = Depends(temporal_client)
+    tenant_slug: str, session_id: SessionId, body: MessageIn, client: Client = Depends(temporal_client)
 ) -> AgentReply:
     tenant = await tenant_by_slug(tenant_slug)
     try:
@@ -81,7 +81,7 @@ async def post_message(
 
 
 @router.get("/{tenant_slug}/sessions/{session_id}/messages", response_model=list[TranscriptItem])
-async def transcript(tenant_slug: str, session_id: str) -> list[TranscriptItem]:
+async def transcript(tenant_slug: str, session_id: SessionId) -> list[TranscriptItem]:
     tenant = await tenant_by_slug(tenant_slug)
     async with tenant_session(tenant.id) as s:
         conv = (

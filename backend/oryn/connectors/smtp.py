@@ -8,7 +8,7 @@ from urllib.parse import unquote, urlparse
 
 from oryn.connectors.base import MessageDTO
 from oryn.connectors.delivery import delivered, mark_delivered
-from oryn.connectors.errors import RetryableConnectorError
+from oryn.connectors.errors import NonRetryableConnectorError, RetryableConnectorError
 from oryn.connectors.sandbox.messaging import SandboxMessaging
 
 CHECK = "Whoever runs Oryn OS should check"
@@ -38,6 +38,8 @@ def _why(e: BaseException, to: str, from_addr: str) -> MailError:
         return MailError(f"The mail server didn't answer in time. {CHECK} the address and port in SMTP_URL.")
     if isinstance(e, ssl.SSLError) or isinstance(e.__cause__, ssl.SSLError) or "certificate" in str(e).lower():
         return MailError(f"The mail server's security certificate isn't trusted. {CHECK} the address in SMTP_URL.")
+    if isinstance(e, ValueError):  # after the certificate, which is one too
+        return MailError(f"{to} isn't an address email can be sent to.", refused=True)
     if "STARTTLS" in str(e):
         return MailError(
             f"The mail server doesn't offer a secure connection. {CHECK} the port in SMTP_URL (587 usually works)."
@@ -61,10 +63,10 @@ class SmtpServer:
         import aiosmtplib
 
         msg = EmailMessage()
-        msg["From"], msg["To"], msg["Subject"] = self.from_addr, to, subject
-        msg["Message-ID"] = f"<{key.replace(':', '.')}@oryn>"
         msg.set_content(body)
         try:
+            msg["From"], msg["To"], msg["Subject"] = self.from_addr, to, " ".join(subject.split())
+            msg["Message-ID"] = f"<{key.replace(':', '.')}@oryn>"
             async with asyncio.timeout(within_s):
                 await aiosmtplib.send(
                     msg,
@@ -75,7 +77,7 @@ class SmtpServer:
                     use_tls=self.tls,
                     start_tls=not self.tls,
                 )
-        except (aiosmtplib.SMTPException, OSError) as e:
+        except (aiosmtplib.SMTPException, OSError, ValueError) as e:
             raise _why(e, to, self.from_addr) from e
 
 
@@ -94,7 +96,8 @@ class SmtpMessaging:
             try:
                 await self.server.send(to, subject, body, idempotency_key)
             except MailError as e:
-                raise RetryableConnectorError(str(e), provider="smtp") from e
+                kind = NonRetryableConnectorError if e.refused else RetryableConnectorError
+                raise kind(str(e), provider="smtp") from e
             sent = {"subject": subject, "body": body}
             await mark_delivered(self.outbox.tenant_id, idempotency_key, "smtp", sent)
         return await self.outbox.send_email(

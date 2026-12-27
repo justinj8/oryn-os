@@ -1,7 +1,7 @@
 import json
 import uuid
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, ValidationError, field_validator
@@ -21,7 +21,7 @@ from oryn.models import Agent, Event, Run, Schedule, User, Workflow, WorkflowVer
 from oryn.orchestration.client import LazyClient, get_task_queue, lazy_temporal_client
 from oryn.orchestration.templates import TEAM_TEMPLATES, TEMPLATES
 from oryn.services import rehearsals
-from oryn.services.inputs import Plain
+from oryn.services.inputs import VersionNumber
 from oryn.services.schedules import ensure_default_schedule, follow_workflow, sync, tenant_timezone
 from oryn.workflows.dsl import WorkflowDefinition
 
@@ -75,7 +75,7 @@ class RehearsalStarted(BaseModel):
 
 
 class RollbackIn(BaseModel):
-    version: int = Field(ge=1)
+    version: VersionNumber
 
 
 class VersionDetail(BaseModel):
@@ -310,7 +310,7 @@ async def _rehearse(
 
 @router.post("/rehearse", response_model=RehearsalStarted, status_code=202)
 async def rehearse(
-    body: Annotated[RehearseIn, Plain],
+    body: RehearseIn,
     ctx: TenantContext = Depends(require_role(Role.admin)),
     temporal: LazyClient = Depends(lazy_temporal_client),
 ) -> RehearsalStarted:
@@ -325,7 +325,7 @@ async def rehearse(
 
 @router.post("/rehearse/example", response_model=rehearsals.ExampleOut)
 async def rehearsal_example(
-    body: Annotated[RehearseExampleIn, Plain], ctx: TenantContext = Depends(require_role(Role.admin))
+    body: RehearseExampleIn, ctx: TenantContext = Depends(require_role(Role.admin))
 ) -> rehearsals.ExampleOut:
     """Something to rehearse this workflow on: an invented example, and recent real events to pick instead."""
     d = _validated(DefinitionIn(definition=body.definition))
@@ -440,7 +440,7 @@ async def _workflow(s, workflow_id: uuid.UUID) -> Workflow:
 @router.post("/{workflow_id}/rehearse", response_model=RehearsalStarted, status_code=202)
 async def rehearse_saved(
     workflow_id: uuid.UUID,
-    body: Annotated[RehearseSavedIn, Plain],
+    body: RehearseSavedIn,
     ctx: TenantContext = Depends(require_role(Role.admin)),
     temporal: LazyClient = Depends(lazy_temporal_client),
 ) -> RehearsalStarted:
@@ -475,7 +475,7 @@ async def new_version(
 
 @router.get("/{workflow_id}/versions/{version}", response_model=VersionDetail)
 async def get_version(
-    workflow_id: uuid.UUID, version: int, ctx: TenantContext = Depends(require_role(Role.viewer))
+    workflow_id: uuid.UUID, version: VersionNumber, ctx: TenantContext = Depends(require_role(Role.viewer))
 ) -> VersionDetail:
     async with tenant_session(ctx.tenant_id) as s:
         await _workflow(s, workflow_id)
@@ -488,8 +488,8 @@ async def get_version(
 @router.get("/{workflow_id}/diff", response_model=DiffOut)
 async def diff(
     workflow_id: uuid.UUID,
-    from_version: int | None = None,
-    to_version: int | None = None,
+    from_version: VersionNumber | None = None,
+    to_version: VersionNumber | None = None,
     ctx: TenantContext = Depends(require_role(Role.viewer)),
 ) -> DiffOut:
     """What changed between two versions (by default, the previous one and the current one)."""

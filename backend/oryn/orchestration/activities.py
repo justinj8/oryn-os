@@ -186,7 +186,7 @@ class OrynActivities:
                 if not inp.practice and await _is_practice(s, inp.run_id):
                     inp = inp.model_copy(update={"practice": True})
                 connectors = await build_connector_set(
-                    s, inp.tenant_id, self.settings, now=clock.now, rng=rng, attempt=sink.attempt
+                    s, inp.tenant_id, self.settings, now=clock.now, rng=rng, attempt=sink.attempt, run_id=inp.run_id
                 )
                 deps = AgentDeps(
                     llm=self.llm,
@@ -322,7 +322,8 @@ class OrynActivities:
         decided it, nothing changes and their decision is returned (decisions win races)."""
         clock = OffsetClock(inp.time_offset_seconds)
         async with tenant_session(inp.tenant_id) as s:
-            a = await s.get(Approval, inp.approval_id)
+            # Locked, so a person deciding at this very moment is waited for rather than overwritten.
+            a = await s.get(Approval, inp.approval_id, with_for_update=True)
             if a is None:
                 return "missing"
             if a.status != ApprovalStatus.pending:
@@ -357,7 +358,9 @@ class OrynActivities:
                 if await _is_practice(s, inp.run_id):
                     result = simulated_result(inp.tool, inp.args, inp.idempotency_key)
                 else:
-                    connectors = await build_connector_set(s, inp.tenant_id, self.settings, now=clock.now)
+                    connectors = await build_connector_set(
+                        s, inp.tenant_id, self.settings, now=clock.now, run_id=inp.run_id
+                    )
                     ctx = ToolContext(
                         tenant_id=inp.tenant_id,
                         run_id=inp.run_id,
@@ -424,7 +427,7 @@ class OrynActivities:
                 )
                 return
             connectors = await build_connector_set(
-                s, inp.tenant_id, self.settings, now=OffsetClock(inp.time_offset_seconds).now
+                s, inp.tenant_id, self.settings, now=OffsetClock(inp.time_offset_seconds).now, run_id=inp.run_id
             )
             for address, k in to:
                 if step.channel == "email":
@@ -461,7 +464,9 @@ class OrynActivities:
             if (await s.execute(select(SbActionLog.id).where(SbActionLog.idempotency_key == key))).first():
                 return
             if inp.deliver and inp.channel in ("sms", "email") and inp.address:
-                connectors = await build_connector_set(s, inp.tenant_id, self.settings, now=clock.now)
+                connectors = await build_connector_set(
+                    s, inp.tenant_id, self.settings, now=clock.now, run_id=inp.run_id
+                )
                 if inp.channel == "sms":
                     sent = await connectors.messaging.send_sms(inp.address, inp.body, key, inp.conversation_id)
                 else:

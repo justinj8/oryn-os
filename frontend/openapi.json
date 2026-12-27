@@ -1705,7 +1705,7 @@
           "runs"
         ],
         "summary": "Rerun",
-        "description": "Start the run's workflow again from the event that started it, on the workflow's current version.\n\nThe replay is a new event (source ``rerun``) under its own idempotency key, so a double click with\nthe same ``Idempotency-Key`` starts one run, and the person re-running it counts as its starter:\nthey can't approve its risky actions themselves.",
+        "description": "Start the run's workflow again from the event that started it, on the workflow's current version.\n\nThe replay is a new event (source ``rerun``) under its own idempotency key, so a double click with\nthe same ``Idempotency-Key`` starts one run, and the person re-running it counts as its starter:\nthey can't approve its risky actions themselves. A scheduled run goes back through its schedule, so if\nthat asks a person before each run, it asks again.",
         "operationId": "rerun_api_runs__run_id__rerun_post",
         "parameters": [
           {
@@ -2558,6 +2558,7 @@
           "chat"
         ],
         "summary": "New Session",
+        "description": "A visitor is nobody in particular: a name or an address they typed proves nothing, so none is taken.",
         "operationId": "new_session_api_chat__tenant_slug__sessions_post",
         "parameters": [
           {
@@ -2570,16 +2571,6 @@
             }
           }
         ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SessionIn"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -2631,6 +2622,7 @@
             "required": true,
             "schema": {
               "type": "string",
+              "maxLength": 100,
               "title": "Session Id"
             }
           }
@@ -2690,6 +2682,7 @@
             "required": true,
             "schema": {
               "type": "string",
+              "maxLength": 100,
               "title": "Session Id"
             }
           }
@@ -4274,6 +4267,8 @@
             "required": true,
             "schema": {
               "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1,
               "title": "Version"
             }
           },
@@ -4360,7 +4355,9 @@
             "schema": {
               "anyOf": [
                 {
-                  "type": "integer"
+                  "type": "integer",
+                  "maximum": 2147483647,
+                  "minimum": 1
                 },
                 {
                   "type": "null"
@@ -4376,7 +4373,9 @@
             "schema": {
               "anyOf": [
                 {
-                  "type": "integer"
+                  "type": "integer",
+                  "maximum": 2147483647,
+                  "minimum": 1
                 },
                 {
                   "type": "null"
@@ -5616,6 +5615,8 @@
             "required": true,
             "schema": {
               "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1,
               "title": "Version"
             }
           },
@@ -5845,6 +5846,8 @@
             "required": false,
             "schema": {
               "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
               "default": 200,
               "title": "Limit"
             }
@@ -11854,7 +11857,7 @@
           "email": {
             "type": "string",
             "maxLength": 320,
-            "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$",
+            "pattern": "^[^@\\s,;<>]+@[^@\\s,;<>.]+(\\.[^@\\s,;<>.]+)+$",
             "title": "Email"
           },
           "role": {
@@ -13577,6 +13580,7 @@
         "properties": {
           "version": {
             "type": "integer",
+            "maximum": 2147483647.0,
             "minimum": 1.0,
             "title": "Version"
           }
@@ -14712,34 +14716,6 @@
         ],
         "title": "SearchHit"
       },
-      "SessionIn": {
-        "properties": {
-          "name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Name"
-          },
-          "email": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Email"
-          }
-        },
-        "type": "object",
-        "title": "SessionIn"
-      },
       "SessionMessagesOut": {
         "properties": {
           "session_id": {
@@ -15257,6 +15233,11 @@
                 "type": "null"
               }
             ]
+          },
+          "agent_changed": {
+            "type": "boolean",
+            "title": "Agent Changed",
+            "default": false
           }
         },
         "type": "object",

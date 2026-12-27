@@ -19,6 +19,23 @@ def _refund_details(text: str, trigger: dict) -> tuple[str | None, float | None]
 
 
 def next_move(st: ReplayState) -> ReplayMove:
+    m = _decide(st)
+    to = st.trigger.get("email")
+    chatting = st.ctx.step_key.startswith("conv")
+    if chatting or m.tool != "control.finish" or not to or "messaging.send_email" not in st.tools:
+        return m
+    # On a ticket nobody is there to read a reply: it has to be sent.
+    written = st.last("messaging.send_email")
+    if written is None:
+        subject, first = st.trigger.get("subject"), str(st.trigger.get("name") or "there").split()[0]
+        about = f"Re: {subject}" if subject else "About your request"
+        return move("messaging.send_email", to=to, subject=about, body=f"Hi {first},\n\n{m.args['reply']}")
+    if (written.result or {}).get("approved") is False:
+        m.args["summary"] += " The customer hasn't been told."
+    return m
+
+
+def _decide(st: ReplayState) -> ReplayMove:
     if (f := st.failed_last()) is not None and f.name not in ("billing.issue_refund",):
         return move(f.name, **f.call.arguments)
     text = (
@@ -28,6 +45,8 @@ def next_move(st: ReplayState) -> ReplayMove:
     )
     intent = classify(text)
 
+    if intent is Intent.person:
+        return move("control.escalate_to_human", reason="The customer asked for a person.")
     if intent is Intent.refund:
         return _refund(st, text)
     if intent in (Intent.book_appointment, Intent.reschedule, Intent.select_slot):

@@ -414,7 +414,8 @@ export interface paths {
          *
          *     The replay is a new event (source ``rerun``) under its own idempotency key, so a double click with
          *     the same ``Idempotency-Key`` starts one run, and the person re-running it counts as its starter:
-         *     they can't approve its risky actions themselves.
+         *     they can't approve its risky actions themselves. A scheduled run goes back through its schedule, so if
+         *     that asks a person before each run, it asks again.
          */
         post: operations["rerun_api_runs__run_id__rerun_post"];
         delete?: never;
@@ -581,7 +582,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** New Session */
+        /**
+         * New Session
+         * @description A visitor is nobody in particular: a name or an address they typed proves nothing, so none is taken.
+         */
         post: operations["new_session_api_chat__tenant_slug__sessions_post"];
         delete?: never;
         options?: never;
@@ -3980,13 +3984,6 @@ export interface components {
             /** Href */
             href: string;
         };
-        /** SessionIn */
-        SessionIn: {
-            /** Name */
-            name?: string | null;
-            /** Email */
-            email?: string | null;
-        };
         /** SessionMessagesOut */
         SessionMessagesOut: {
             /** Session Id */
@@ -4190,6 +4187,11 @@ export interface components {
             /** Labels */
             labels: string[];
             last: components["schemas"]["ResultOut"] | null;
+            /**
+             * Agent Changed
+             * @default false
+             */
+            agent_changed: boolean;
         };
         /** TestPatch */
         TestPatch: {
@@ -5758,11 +5760,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SessionIn"];
-            };
-        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

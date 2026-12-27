@@ -6,6 +6,7 @@ from typing import Any
 from sqlalchemy import (
     ARRAY,
     Boolean,
+    ColumnElement,
     DateTime,
     ForeignKey,
     Index,
@@ -14,7 +15,9 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    and_,
     func,
+    or_,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -86,6 +89,11 @@ class Event(Base, TenantScoped):
     idempotency_key: Mapped[str] = mapped_column(String(200))
     payload: Mapped[dict[str, Any]] = mapped_column(default=dict)
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    @classmethod
+    def invented(cls) -> ColumnElement[bool]:
+        """Seeded history and the live traffic simulator: the customer doesn't exist, so nothing real is sent."""
+        return or_(cls.source == "backfill", and_(cls.source == "simulator", cls.idempotency_key.like("traffic:%")))
 
 
 class Run(Base, TenantScoped):

@@ -1,13 +1,14 @@
 """Business tools agents can call. Risk levels drive the approval policy."""
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 from oryn.connectors.base import ContactIn, DealIn, Slot
+from oryn.core.times import said
 from oryn.models import ConnectorKind
 from oryn.tools.registry import RiskLevel, ToolContext, ToolRegistry, ToolSpec
 
@@ -18,6 +19,11 @@ def _dump(m: Any) -> Any:
     if isinstance(m, list):
         return [_dump(x) for x in m]
     return m
+
+
+def _when(ctx: ToolContext, at: datetime) -> str:
+    """How to say a time to a customer."""
+    return said(at, ctx.connectors.calendar.tz)
 
 
 # ---------- input models
@@ -38,6 +44,7 @@ class FindSlotsIn(BaseModel):
     duration_min: int = Field(30, ge=15, le=240)
     within_days: int = Field(5, ge=1, le=30)
     prefer: Literal["morning", "afternoon", "any"] = "any"
+    day: date | None = Field(None, description="Only this day, when the customer asked for one (YYYY-MM-DD)")
 
 
 class EmptyIn(BaseModel):
@@ -137,7 +144,8 @@ async def list_deals(ctx: ToolContext, a: ListDealsIn) -> dict:
 
 
 async def find_slots(ctx: ToolContext, a: FindSlotsIn) -> dict:
-    return {"slots": _dump(await ctx.connectors.calendar.find_slots(a.duration_min, a.within_days, a.prefer))}
+    slots = await ctx.connectors.calendar.find_slots(a.duration_min, a.within_days, a.prefer, a.day)
+    return {"slots": [_dump(s) | {"when": _when(ctx, s.starts_at)} for s in slots]}
 
 
 async def list_overdue(ctx: ToolContext, a: EmptyIn) -> dict:
@@ -176,7 +184,7 @@ async def book(ctx: ToolContext, a: BookIn) -> dict:
     b = await ctx.connectors.calendar.book(
         Slot(starts_at=a.starts_at, ends_at=a.ends_at), a.title, a.contact_id, ctx.idempotency_key
     )
-    return _dump(b)
+    return _dump(b) | {"when": _when(ctx, b.starts_at)}
 
 
 async def cancel(ctx: ToolContext, a: CancelIn) -> dict:
@@ -218,7 +226,8 @@ def register_catalog(reg: ToolRegistry) -> None:
     add("crm.list_deals", "List deals, optionally for one contact.", ListDealsIn, list_deals, R.low, False, K.crm)
     add(
         "calendar.find_slots",
-        "Find open appointment slots in business hours.",
+        "Find open appointment slots in business hours: the next ones, or those on one day. "
+        "Tell the customer the time as `when` says it; that is local time.",
         FindSlotsIn,
         find_slots,
         R.low,

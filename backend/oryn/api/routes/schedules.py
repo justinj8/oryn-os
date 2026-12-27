@@ -3,7 +3,7 @@
 import contextlib
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any, Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, Field
@@ -15,10 +15,10 @@ from oryn.core.audit import record_audit
 from oryn.core.db import tenant_session
 from oryn.core.tenancy import Role
 from oryn.models import Agent, Schedule, Workflow
-from oryn.orchestration.client import get_task_queue, temporal_client
+from oryn.orchestration.client import temporal_client
 from oryn.scheduling.cadence import Cadence, CadenceError, describe, occurrences, validate
 from oryn.services import schedules as svc
-from oryn.services.inputs import Moment, Plain
+from oryn.services.inputs import Moment
 
 router = APIRouter(prefix="/api/schedules", tags=["schedules"])
 
@@ -144,7 +144,7 @@ class PreviewOut(BaseModel):
 
 
 class SkipIn(BaseModel):
-    occurrence: datetime
+    occurrence: Moment
     skip: bool = True
 
 
@@ -215,7 +215,7 @@ async def preview(body: PreviewIn, ctx: TenantContext = Depends(require_role(Rol
 
 @router.post("", response_model=ScheduleOut, status_code=201)
 async def create_schedule(
-    body: Annotated[svc.ScheduleSpec, Plain],
+    body: svc.ScheduleSpec,
     ctx: TenantContext = Depends(require_role(Role.admin)),
     client: Client = Depends(temporal_client),
 ) -> ScheduleOut:
@@ -258,7 +258,7 @@ async def get_schedule(schedule_id: uuid.UUID, ctx: TenantContext = Depends(requ
 @router.patch("/{schedule_id}", response_model=ScheduleOut)
 async def update_schedule(
     schedule_id: uuid.UUID,
-    body: Annotated[SchedulePatch, Plain],
+    body: SchedulePatch,
     ctx: TenantContext = Depends(require_role(Role.admin)),
     client: Client = Depends(temporal_client),
 ) -> ScheduleOut:
@@ -405,20 +405,15 @@ async def run_now(
     client: Client = Depends(temporal_client),
 ) -> RunNowOut:
     """Run the task once, now, outside its cadence. Doesn't count toward max runs."""
-    from oryn.orchestration.run_workflow import OrynRunWorkflow
-
+    ran = await svc.run_now(client, ctx.tenant_id, schedule_id, ctx.user_id)
     async with tenant_session(ctx.tenant_id) as s:
         sched = await _get(s, schedule_id)
-        prepared = await svc.prepare_run(s, sched, datetime.now(UTC), manual=True, started_by=ctx.user_id)
-        if prepared.run_input is None or prepared.workflow_id is None:
+        if ran is None:
             wf = await s.get(Workflow, sched.workflow_id) if sched.workflow_id else None
             why = NOT_STARTED.get(workflow_state(wf) or "", "what it runs no longer exists")
             raise HTTPException(status.HTTP_409_CONFLICT, f"couldn't start it: {why}")
         await record_audit(s, ctx, "schedule.run_now", "schedule", sched.id)
-    await client.start_workflow(
-        OrynRunWorkflow.run, prepared.run_input, id=prepared.workflow_id, task_queue=get_task_queue()
-    )
-    return RunNowOut(run_id=prepared.run_input.run_id, outcome=prepared.outcome)
+    return RunNowOut(run_id=ran[0].id, outcome="started")
 
 
 __all__ = ["CadenceError", "router"]

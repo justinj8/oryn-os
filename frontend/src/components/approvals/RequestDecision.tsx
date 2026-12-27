@@ -309,7 +309,7 @@ export function RequestDecision({ a, onDecided, onBack, onNext, settle = false, 
                 <>
                   {canEdit && editing && <ArgEditor a={a} drafts={edits} setDrafts={(edits) => change({ edits })} />}
                   <label className="mt-4 block text-[12px] text-ink-3" htmlFor={`c-${a.id}`}>
-                    {kind === "failure" ? "Note for the agent if it retries (optional)" : "Note for the record (optional)"}
+                    {kind === "failure" ? "Note for the agent if it retries (optional)" : "Note (optional). The agent reads it and may tell the customer."}
                   </label>
                   <textarea
                     id={`c-${a.id}`}

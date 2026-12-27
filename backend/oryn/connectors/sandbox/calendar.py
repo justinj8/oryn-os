@@ -1,6 +1,7 @@
 import uuid
 from collections.abc import Callable
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
+from itertools import count, islice
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, text
@@ -12,7 +13,7 @@ from oryn.connectors.faults import FaultInjector
 from oryn.connectors.sandbox._common import SandboxBase
 from oryn.models import SbCalendarEvent
 
-OPEN_HOUR, CLOSE_HOUR, MAX_SLOTS = 9, 17, 6
+OPEN_HOUR, CLOSE_HOUR, MAX_SLOTS, MAX_DAYS_AHEAD = 9, 17, 6, 365
 # How long to wait for another agent that has taken the slot but whose step hasn't finished yet.
 SLOT_WAIT = "5s"
 # What Postgres says when someone else has the slot: overlap refused, still held after the wait, deadlock.
@@ -32,10 +33,16 @@ class SandboxCalendar(SandboxBase):
         self.tz = ZoneInfo(tz)
         self.now = now or (lambda: datetime.now(UTC))
 
-    async def find_slots(self, duration_min: int, within_days: int, prefer: Preference) -> list[Slot]:
+    async def find_slots(
+        self, duration_min: int, within_days: int, prefer: Preference, day: date | None = None
+    ) -> list[Slot]:
+        """The next open slots within so many business days, or those on one ``day``."""
         await self.faults.maybe_fail("calendar.find_slots")
         now = self.now()
-        horizon = now + timedelta(days=within_days + 3)  # +3 so weekends don't eat the window
+        today = now.astimezone(self.tz).date()
+        if day and not today <= day <= today + timedelta(days=MAX_DAYS_AHEAD):
+            return []
+        horizon = now + timedelta(days=((day - today).days if day else within_days) + 3)  # +3 for the weekend
         busy = (
             await self.s.execute(
                 select(SbCalendarEvent.starts_at, SbCalendarEvent.ends_at).where(
@@ -47,19 +54,16 @@ class SandboxCalendar(SandboxBase):
         ).all()
         step, dur = timedelta(minutes=30), timedelta(minutes=duration_min)
         candidates: list[Slot] = []
-        day = now.astimezone(self.tz).date()
-        business_days = 0
-        while business_days < within_days:
-            if day.weekday() < 5:
-                business_days += 1
-                t = datetime.combine(day, time(OPEN_HOUR), self.tz)
-                close = datetime.combine(day, time(CLOSE_HOUR), self.tz)
+        weekdays = (d for i in count() if (d := today + timedelta(days=i)).weekday() < 5)
+        for d in [day] if day else islice(weekdays, within_days):
+            if d.weekday() < 5:
+                t = datetime.combine(d, time(OPEN_HOUR), self.tz)
+                close = datetime.combine(d, time(CLOSE_HOUR), self.tz)
                 while t + dur <= close:
                     start, end = t.astimezone(UTC), (t + dur).astimezone(UTC)
                     if start > now and not any(b0 < end and start < b1 for b0, b1 in busy):
                         candidates.append(Slot(starts_at=start, ends_at=end))
                     t += step
-            day += timedelta(days=1)
         if prefer != "any":
 
             def is_pref(s: Slot) -> bool:

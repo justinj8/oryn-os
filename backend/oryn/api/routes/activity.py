@@ -14,7 +14,8 @@ from sqlalchemy import func, select
 from oryn.api.deps import TenantContext, require_role
 from oryn.core.db import tenant_session
 from oryn.core.tenancy import Role
-from oryn.models import Approval, ApprovalStatus, Outcome, Run, RunStatus, User
+from oryn.models import Approval, ApprovalStatus, Outcome, RequestKind, Run, RunStatus, User
+from oryn.services.handovers import HAND_BACK
 from oryn.services.inputs import Moment
 
 router = APIRouter(prefix="/api", tags=["activity"])
@@ -31,6 +32,21 @@ class ActivityItem(BaseModel):
     href: str
     value_usd: float | None = None
     tone: Literal["hold", "fail", "divert", "clear", "neutral"]
+
+
+def _verb(a: Approval) -> str:
+    """What was done with a request. Only an action or an approval step is approved or rejected."""
+    choice, yes = (a.response or {}).get("choice", ""), a.status == ApprovalStatus.approved
+    if a.status == ApprovalStatus.cancelled:
+        return "Closed"
+    if a.kind == RequestKind.customer:
+        return "Handed back" if choice == HAND_BACK else "Closed"
+    if a.kind == RequestKind.question:
+        return "Answered" if yes else "Not answered"
+    if a.kind in (RequestKind.failure, RequestKind.budget):
+        otherwise = "Stopped" if not yes else "More allowed" if a.kind == RequestKind.budget else "Tried again"
+        return {"retry": "Tried again", "skip": "Skipped", "stop": "Stopped"}.get(choice, otherwise)
+    return "Approved" if yes else "Rejected"
 
 
 def _decision(a: Approval, person: str | None) -> str | None:
@@ -82,7 +98,7 @@ async def activity(
                     id=f"approval_decided:{d.id}",
                     kind="approval_decided",
                     at=d.decided_at,
-                    title=f"{d.status.value.replace('_', ' ').capitalize()}: {d.description}",
+                    title=f"{_verb(d)}: {d.description}",
                     detail=_decision(d, person) or title,
                     href=f"/runs/{d.run_id}",
                     tone="clear" if d.status == ApprovalStatus.approved else "neutral",

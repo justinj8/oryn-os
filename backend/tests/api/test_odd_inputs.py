@@ -80,6 +80,56 @@ POSTS = [
 ]
 
 
+# Text and numbers Postgres can't store, however they are written.
+UNSTORABLE = {
+    "null": rb'"a\u0000b"',
+    "half an emoji": rb'"\ud83d"',
+    "half an emoji, raw": b'"\xed\xa0\xbd"',
+    "not a number": b"NaN",
+    "infinity": b"1e999",
+    "in a key": rb'{"\u0000": 1}',
+    "nested": rb'[{"a": [["\udc00"]]}]',
+}
+
+
+@pytest.mark.parametrize("value", UNSTORABLE.values(), ids=UNSTORABLE)
+@pytest.mark.parametrize(
+    "path", ["/api/auth/login", "/api/chat/acme/sessions/abc/messages", "/api/schedules", "/api/simulate/events"]
+)
+async def test_what_cannot_be_saved_is_refused_everywhere(api, tenant, path, value) -> None:
+    admin = await make_member(tenant, Role.admin)
+    h = {**auth_headers(admin, tenant), "Content-Type": "application/json"}
+    r = await api.post(path, content=b'{"text": %s}' % value, headers=h)
+    assert r.status_code == 422 and "can't be saved" in r.json()["detail"]
+
+
+async def test_ordinary_text_is_untouched(api, tenant) -> None:
+    h = auth_headers(await make_member(tenant, Role.admin), tenant)
+    title = "Café 🎉 %00 \\u0000"  # an emoji, and text that only looks like an escape
+    r = await api.post("/api/calendar/blocks", json={**BLOCK, "title": title}, headers=h)
+    assert r.status_code == 201 and r.json()["title"] == title
+
+
+async def test_a_null_character_in_a_form_or_an_address_is_refused(api, tenant) -> None:
+    form = {"Content-Type": "application/x-www-form-urlencoded"}
+    assert (await api.post("/api/webhooks/twilio/acme/sms", content=b"Body=a%00b", headers=form)).status_code == 422
+    assert (await api.get("/api/chat/acme/sessions/%00/messages")).status_code == 422
+    assert (await api.get(f"/api/chat/acme/sessions/{'x' * 3000}/messages")).status_code == 422
+
+
+async def test_numbers_past_the_end_are_refused(api, tenant) -> None:
+    h = auth_headers(await make_member(tenant, Role.admin), tenant)
+    for method, path, body in [
+        ("GET", f"/api/workflows/{uuid.uuid4()}/versions/99999999999", None),
+        ("POST", f"/api/agents/{uuid.uuid4()}/versions/99999999999/restore", None),
+        ("GET", "/api/memories?limit=-1", None),
+        ("POST", f"/api/schedules/{uuid.uuid4()}/skip", {"occurrence": "0001-01-01T00:00:00+14:00"}),
+        ("POST", f"/api/schedules/{uuid.uuid4()}/skip", {"occurrence": "9999-12-31T23:59:59Z"}),
+    ]:
+        r = await api.request(method, path, json=body, headers=h)
+        assert r.status_code in (404, 422), (path, r.text)
+
+
 @pytest.mark.parametrize("path,body", POSTS, ids=lambda x: str(x)[:60])
 async def test_odd_bodies(api, tenant, temporal_env, path, body) -> None:
     admin = await make_member(tenant, Role.admin)

@@ -208,3 +208,11 @@ async def test_guessing_the_password_on_an_invite_is_throttled_like_sign_in(clie
     token = await _token(client, t, await make_member(t, Role.owner), email="pat@x.test")
     codes = [(await _accept(client, token, password="nope")).status_code for _ in range(TRIES + 1)]
     assert codes == [401] * TRIES + [429]
+
+
+@pytest.mark.parametrize(
+    "email", ["maria@acme..test", "maria@acme.test.", "maria;ann@acme.test", "Maria <m@acme.test>"]
+)
+async def test_an_address_no_email_could_reach_is_refused(client, email) -> None:
+    t = await make_tenant("alpha")
+    assert (await _invite(client, t, await make_member(t, Role.owner), email=email)).status_code == 422

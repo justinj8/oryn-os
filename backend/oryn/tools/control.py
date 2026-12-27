@@ -20,7 +20,9 @@ class HandoffIn(BaseModel):
 
 class FinishIn(BaseModel):
     summary: str
-    reply: str | None = Field(None, description="Message to send back to the customer, if any.")
+    reply: str | None = Field(
+        None, description="What to say to the customer you are talking to. Outside a conversation nobody sees it."
+    )
     outcome: OutcomeType | None = None
     outcome_value_usd: float | None = None
 

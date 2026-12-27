@@ -18,7 +18,8 @@ class SandboxBilling(SandboxBase):
         self.today = today or (lambda: datetime.now(UTC).date())
 
     async def _invoice(self, invoice_id: uuid.UUID) -> SbInvoice:
-        inv = await self.s.get(SbInvoice, invoice_id)
+        # Locked, so two refunds at the same moment can't both count the same money as still refundable.
+        inv = await self.s.get(SbInvoice, invoice_id, with_for_update=True)
         if not inv:
             raise NonRetryableConnectorError("invoice not found", provider="sandbox", status_code=404)
         return inv
