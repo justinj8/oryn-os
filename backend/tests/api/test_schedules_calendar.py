@@ -125,6 +125,22 @@ async def test_edit_skip_pause_run_now_and_delete(api, tenant, temporal_env) -> 
     )
 
 
+async def test_a_skipped_run_stays_skipped_when_something_else_changes(api, tenant, temporal_env) -> None:
+    h, op = await _h(tenant), await _h(tenant, Role.operator)
+    made = (await api.post("/api/schedules", headers=h, json={**TASK, "timezone": "UTC"})).json()
+    holiday = made["next_runs"][0]
+    await api.post(f"/api/schedules/{made['id']}/skip", headers=op, json={"occurrence": holiday})
+    # The page sends everything it shows, so the cadence and time zone come along unchanged.
+    whole = {k: made[k] for k in ("name", "goal", "cadence", "timezone", "starts_at", "ends_at", "max_runs", "overlap")}
+    saved = await api.patch(f"/api/schedules/{made['id']}", headers=h, json={**whole, "goal": "Chase, politely"})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["goal"] == "Chase, politely" and holiday not in saved.json()["next_runs"]
+    assert len(saved.json()["skip_occurrences"]) == 1
+    # The same times on another clock are other moments, so nothing skipped is left.
+    moved = await api.patch(f"/api/schedules/{made['id']}", headers=h, json={**whole, "timezone": "America/New_York"})
+    assert moved.json()["skip_occurrences"] == []
+
+
 async def test_operators_can_pause_and_resume(api, tenant, temporal_env) -> None:
     from oryn.services.schedules import scheduler_id
 
