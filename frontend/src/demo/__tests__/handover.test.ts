@@ -178,6 +178,28 @@ test("cancelling the chat closes the request", async () => {
   await expect(answer(a, "Hi")).rejects.toMatchObject({ status: 409, message: "The chat was cancelled. Your reply wasn't sent." });
 });
 
+test("a chat can't be closed on a message nobody can have read yet", async () => {
+  await signIn("operator");
+  const { say } = await visitor();
+  await say("I want a person");
+  const a = await waiting();
+  await say("Wait, one more thing");
+  const TOO_SOON = "The customer has just written again, so the chat is still open. Read it before you close the chat.";
+  await expect(settle(a, "done")).rejects.toMatchObject({ status: 409, message: TOO_SOON });
+  expect(await again(a)).toMatchObject({ status: "pending" });
+  await answer(a, "Of course"); // answering it shows it was read
+  await settle(a, "done");
+  expect(await again(a)).toMatchObject({ status: "approved" });
+
+  const other = await visitor();
+  await other.say("I want a person");
+  const b = await waiting();
+  await other.say("Hello?");
+  await wait(5000);
+  await settle(b, "done");
+  expect(await again(b)).toMatchObject({ status: "approved" });
+});
+
 test("a caller is told someone will call back, and can't be answered in writing", async () => {
   await signIn("operator");
   const call = (SpeechResult: string) => post<Reply>("/api/webhooks/northwind/twilio/voice", { CallSid: "CA1", From: "+15551234567", SpeechResult });

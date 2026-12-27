@@ -236,8 +236,9 @@ export function setStatus(runId: string, status: S["RunStatus"]) {
   emit("run.updated", runId);
 }
 
-/** Closes a run. Whatever was still open in its trace is closed with it. */
+/** Closes a run. Whatever was still open in its trace is closed with it, and nobody is asked anything more for it. */
 export function end(run: Run, status: S["RunStatus"], summary: string, error: string | null = null) {
+  for (const a of db.approvals.all()) if (a.run_id === run.id) people.withdraw(a.id, "the run ended");
   const at = now();
   for (const s of run.spans) if (!s.ended_at) Object.assign(s, { ended_at: at, status: s.status === "running" ? "interrupted" : s.status });
   const d = run.detail;

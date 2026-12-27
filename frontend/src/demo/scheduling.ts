@@ -1,6 +1,7 @@
 /** Scheduled tasks (which really run while the demo is open) and the calendar. */
 import type { S } from "@/api/client";
 import { describe, filledIn, occurrences, plan, wall, windowOf, type Cadence } from "./cadence";
+import { usage } from "./agents";
 import { read, runsOn, same } from "./definitions";
 import { isLive } from "./engine";
 import { startFlow, type Definition, type FailurePolicy, type FlowStep } from "./flow";
@@ -100,7 +101,8 @@ function update({ id, body }: Req) {
   const before = find(id);
   const s = { ...before, ...(body as Partial<Schedule>) };
   if (s.enabled) refuse(planned(s.cadence as Cadence, s).errors);
-  if (body.cadence || body.timezone) s.skip_occurrences = []; // skipped times belong to the old cadence
+  const moved = s.timezone !== before.timezone || !same(filledIn(s.cadence as Cadence), filledIn(before.cadence as Cadence));
+  if (moved) s.skip_occurrences = []; // skipped times belong to the old cadence
   audit("schedule.updated", "schedule", id, Object.fromEntries(Object.keys(body).map((k) => [k, String((before as Json)[k])])), Object.fromEntries(Object.entries(body).map(([k, v]) => [k, String(v)])));
   db.schedules.put(s);
   tick();
@@ -229,6 +231,9 @@ function unblock({ id }: Req) {
   audit("calendar.unblocked", "calendar_event", id, { title: b.title });
 }
 
+/** The paused agents that a task, or the workflow it runs, calls. */
+const pausedFor = (s: Schedule) => db.agents.all().filter((a) => a.paused_at && a.enabled && usage(a).some((u) => u.id === (s.workflow_id ?? s.id))).map((a) => a.name).sort();
+
 const LAYERS = ["scheduled", "runs", "bookings", "timers", "deadlines"];
 
 function calendar({ query }: Req): S["CalendarOut"] {
@@ -242,11 +247,14 @@ function calendar({ query }: Req): S["CalendarOut"] {
   const runs = db.runs.all().filter((r) => within(r.detail.started_at) && r.detail.kind !== "practice");
 
   if (layers.includes("scheduled"))
-    for (const s of db.schedules.all().filter((x) => !isOff(x)))
+    for (const s of db.schedules.all().filter((x) => !isOff(x))) {
+      const names = pausedFor(s);
+      const subtitle = describe(s.cadence as Cadence) + (names.length ? ` · ${names.join(" and ")} ${names.length === 1 ? "is" : "are"} paused` : "");
       for (const t of upcoming(s, Math.max(Date.parse(start) - 1, nowMs()), Date.parse(end) - 1, 200)) {
         const skipped = s.skip_occurrences.includes(t);
-        put({ id: `scheduled:${s.id}:${t}`, kind: "scheduled", title: s.name, subtitle: describe(s.cadence as Cadence), starts_at: t, status: skipped ? "skipped" : "upcoming", href: `/schedules/${s.id}`, schedule_id: s.id, skipped });
+        put({ id: `scheduled:${s.id}:${t}`, kind: "scheduled", title: s.name, subtitle, starts_at: t, status: skipped ? "skipped" : "upcoming", href: `/schedules/${s.id}`, schedule_id: s.id, skipped });
       }
+    }
   if (layers.includes("runs"))
     for (const { id, detail: d, schedule_id } of runs) if (schedule_id) put({ id: `run:${id}`, kind: "run", title: d.title, starts_at: d.started_at, ends_at: d.ended_at, status: d.status, href: `/runs/${id}`, schedule_id, run_id: id });
   if (layers.includes("bookings")) {

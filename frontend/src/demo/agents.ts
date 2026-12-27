@@ -1,6 +1,7 @@
 /** Making and changing agents: history, what uses them, and a scorecard from their runs. */
 import type { S } from "@/api/client";
 import { keyFrom } from "@/components/agents/form";
+import { describe, type Cadence } from "./cadence";
 import { TEMPLATES, draftAgent } from "./drafting";
 import { isLive, wakeRuns } from "./engine";
 import type { FlowStep } from "./flow";
@@ -53,13 +54,14 @@ export function seedAgents() {
 
 // ---- where it's used and how it's doing -----------------------------------------------------------------
 
-function usage(a: Agent): S["AgentUsage"][] {
+/** Workflows, and agents' scheduled tasks, that call this agent. */
+export function usage(a: Agent): S["AgentUsage"][] {
   const out: S["AgentUsage"][] = [];
   for (const w of db.workflows.all()) {
     const steps = ((w.definition.steps as FlowStep[]) ?? []).flatMap((s) => (s.type === "parallel" ? (s.branches ?? []) : s.type === "agent" ? [s] : [])).filter((s) => s.role === a.key);
     if (steps.length) out.push({ kind: "workflow", id: w.id, name: w.name, detail: `${steps.length === 1 ? "step" : "steps"} ${steps.map((s) => s.id).join(", ")}` });
   }
-  for (const s of db.schedules.all()) if (s.target === "agent_task" && s.agent_role === a.key) out.push({ kind: "schedule", id: s.id, name: s.name, detail: s.description });
+  for (const s of db.schedules.all()) if (s.target === "agent_task" && s.agent_role === a.key) out.push({ kind: "schedule", id: s.id, name: s.name, detail: describe(s.cadence as Cadence) });
   return out;
 }
 

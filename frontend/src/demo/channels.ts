@@ -17,6 +17,9 @@ type Channel = "chat" | "sms" | "voice" | "email";
 
 const HOLD_ACTION = "Thanks — I've asked a manager to approve that, and I'll follow up here as soon as they do.";
 const HOLD_QUESTION = "Good question — let me check that with the team. I'll follow up here as soon as I know.";
+// A caller hangs up long before anyone decides, so nothing can follow "here".
+const CALL_ONCE_APPROVED = "Thanks. I've asked a manager to approve that, and someone from our team will call you back on this number.";
+const CALL_ONCE_KNOWN = "Good question. I'll check that with the team, and someone will call you back on this number.";
 const HAND_OVER = "Let me connect you with someone from our team — they'll reply here shortly.";
 const WILL_CALL = "I've asked someone from our team to call you back on this number.";
 const PASSED_ON = "Thanks, I've passed that on. A person from our team will reply here.";
@@ -95,7 +98,7 @@ const tellMoreAt = (level: number) => (level < TELL_MORE_AFTER.length ? new Date
 const headline = ({ channel, address }: Chat) => (channel !== "voice" ? "A customer is waiting for a reply" : address ? `Call ${address} back` : "A caller asked for a person");
 
 /** The agent can't go on: a person has the chat now, and the team gets one request to answer it. */
-function handOver(c: Ctx, reason: string, role: string, said: string | null) {
+function handOver(c: Ctx, reason: string, role: string | null, said: string | null) {
   const chat = db.chats.get(c.conversation)!;
   const { detail } = db.runs.get(c.runId)!;
   detail.outcomes = detail.outcomes.filter((o) => o.type !== "ticket_resolved" || o.occurred_at !== chat.resolved_at);
@@ -128,7 +131,7 @@ function passOn(chatId: string, text: string): Reply {
     ...chat,
     turns: chat.turns + 1,
     last_at: now(),
-    held: { ...held, unanswered: [...held.unanswered, text], owes_reply: true, told: true, tell_more_at: held.owes_reply ? held.tell_more_at : tellMoreAt(held.level) },
+    held: { ...held, unanswered: [...held.unanswered, text], owes_reply: true, told: true, tell_more_at: held.owes_reply ? held.tell_more_at : tellMoreAt(held.level), unread_since: now() },
   });
   watch(chatId);
   return { text: reply, status: "with_person", approval_id: null };
@@ -182,7 +185,7 @@ function answer(a: Approval, text: string, reply_id: string) {
     throw new DemoError(409, who ? `${who} has just closed this chat, so your reply wasn't sent.` : `${a.comment ?? "This chat has ended."} Your reply wasn't sent.`);
   }
   log(chat.id, "out", text, true, { name: me().name, reply_id });
-  db.chats.put({ ...chat, last_at: now(), held: { ...chat.held!, unanswered: [], owes_reply: false, told: true, tell_more_at: null } });
+  db.chats.put({ ...chat, last_at: now(), held: { ...chat.held!, unanswered: [], owes_reply: false, told: true, tell_more_at: null, unread_since: null } });
   watch(chat.id);
   audit("customer.replied", "approval", a.id, null, { text });
 }
@@ -267,9 +270,13 @@ function* speak(c: Ctx, role: string, text: string | null, { note, plainly }: { 
       if (type) yield* act(() => record(c, type, value));
       return { reply: { text: out.reply ?? out.summary, status: "ok", approval_id: null }, role, key };
     }
-    if (out.status === "pending") return { reply: { text: out.pending.kind === "question" ? HOLD_QUESTION : HOLD_ACTION, status: "pending_approval", approval_id: null }, role, key, pending: out.pending };
+    const call = c.trigger.channel === "voice";
+    if (out.status === "pending") {
+      const text = out.pending.kind === "question" ? (call ? CALL_ONCE_KNOWN : HOLD_QUESTION) : call ? CALL_ONCE_APPROVED : HOLD_ACTION;
+      return { reply: { text, status: "pending_approval", approval_id: null }, role, key, pending: out.pending };
+    }
     yield* act(() => handOver(c, out.summary, role, text));
-    const words = (out.status === "paused" && plainly) || (c.trigger.channel === "voice" ? WILL_CALL : out.status === "failed" ? SORRY : HAND_OVER);
+    const words = (out.status === "paused" && plainly) || (call ? WILL_CALL : out.status === "failed" ? SORRY : HAND_OVER);
     return { reply: { text: words, status: "escalated", approval_id: null }, role, key };
   }
 }
@@ -304,6 +311,15 @@ function plain(p: Pending, d: Decision, done: Json | null): string {
   return done?.error ? SORRY : "Your request was approved and it's done. Someone from our team will follow up if there's more to do.";
 }
 
+/** The team decided, and the caller was promised a call about it. A reply that says no more than that someone will be in
+ * touch, or that the team is being asked something else, is nothing to call about yet. */
+function callBack(c: Ctx, { text, status }: Reply) {
+  if (status === "pending_approval" || [WILL_CALL, HAND_OVER, SORRY].includes(text)) return;
+  const why = `They were promised a call about what the team decided. Tell them: “${text}”`;
+  const before = status === "escalated" && db.chats.get(c.conversation)!.escalated;
+  handOver(c, before ? `${before.replace(/\.+$/, "")}. ${why}` : why, null, null);
+}
+
 /** Waits for what the agent asked a person, carries it out, and tells the customer. */
 function* passBack(chat_id: string, c: Ctx, said: Said): Program {
   while (said.pending) {
@@ -323,7 +339,8 @@ function* passBack(chat_id: string, c: Ctx, said: Said): Program {
     yield* act(() => {
       // An agent that isn't talking to the customer any more can't change who is.
       keep(chat_id, c, db.chats.get(chat_id)!.role === asker ? role : null, { key, calls });
-      log(chat_id, "out", reply.text, true);
+      if (c.trigger.channel === "voice") callBack(c, reply);
+      else log(chat_id, "out", reply.text, true);
     });
   }
 }

@@ -1,4 +1,6 @@
 import type { S } from "@/api/client";
+import { end } from "@/demo/engine";
+import { db } from "@/demo/world";
 import { decide, finished, fire, freshDemo, get, patch, post, request, run, signIn, steps, wait } from "./helpers";
 
 beforeEach(freshDemo);
@@ -95,7 +97,28 @@ test("cancelling a waiting run closes its request", async () => {
   expect(open.some((x) => x.id === a.id)).toBe(false);
   expect(await run(id)).toMatchObject({ status: "cancelled", outcome_summary: "Run cancelled while waiting for approval." });
   await signIn("admin");
-  await expect(decide(a, { approved: true })).rejects.toThrow("already cancelled");
+  await expect(decide(a, { approved: true })).rejects.toMatchObject({ status: 409, message: "This was withdrawn, so there's nothing left to decide. Run cancelled." });
+});
+
+test("a run that ends withdraws whatever it was still asking", async () => {
+  await signIn("operator");
+  const id = await fire("ticket.created", REFUND);
+  const a = await request(id);
+  end(db.runs.get(id)!, "failed", "It broke.");
+  await signIn("admin");
+  expect(await get(`/api/approvals/${a.id}`)).toMatchObject({ status: "cancelled", comment: "the run ended" });
+  await expect(decide(a, { approved: true })).rejects.toMatchObject({ status: 409, message: "This was withdrawn, so there's nothing left to decide. The run ended." });
+});
+
+test("a decision that comes second is told what was already decided", async () => {
+  await signIn("operator");
+  const a = await request(await fire("ticket.created", REFUND));
+  await signIn("admin");
+  await decide(a, { approved: false });
+  await signIn("owner");
+  await expect(decide(a, { approved: true })).rejects.toMatchObject({ status: 409, message: "already rejected" });
+  await signIn("viewer");
+  await expect(decide(a, { approved: true })).rejects.toMatchObject({ status: 403 });
 });
 
 test("a cancelled run says what it had already done", async () => {

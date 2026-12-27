@@ -84,6 +84,25 @@ test("a phone call greets, then books", async () => {
   expect(await latest("Call from +15551234567")).toMatchObject({ kind: "conversation" });
 });
 
+test("a caller who needs a decision is called back with it", async () => {
+  await signIn("operator");
+  const call = (SpeechResult: string) => post<Reply>(`${hook}/twilio/voice`, { CallSid: "CA7", From: "+15551234567", SpeechResult });
+  const r = await call("Please refund $300 on INV-1004");
+  expect(r).toMatchObject({ status: "pending_approval", text: "Thanks. I've asked a manager to approve that, and someone from our team will call you back on this number." });
+  const { id } = await latest("Call from +15551234567");
+  await signIn("admin");
+  const all = () => get<S["ApprovalOut"][]>("/api/approvals");
+  await decide((await all()).find((a) => a.id === r.approval_id)!, { approved: true });
+  await wait(4000);
+  const [back] = (await all()).filter((a) => a.run_id === id && a.kind === "customer");
+  const why = "They were promised a call about what the team decided. Tell them: “Your refund of $300.00 for INV-1004 has been processed.”";
+  expect(back).toMatchObject({ status: "pending", description: "Call +15551234567 back", options: ["done"], risk_reasons: [why] });
+  expect(await run(id)).toMatchObject({ status: "escalated", outcome_summary: why });
+  // The caller hung up long ago, so nothing is written down as said to them.
+  const chat = await get<S["WaitingChat"]>(`/api/approvals/${back.id}/conversation`);
+  expect(chat.messages.at(-1)).toMatchObject({ said_by: "agent", text: r.text });
+});
+
 test("an email is answered by email, and needs an address", async () => {
   await signIn("operator");
   const mail = { from: "Ann.Lee@example.com", to: "help@northwind.test", subject: "Question", text: "What is your refund policy?", message_id: "<1@sim>" };
@@ -123,7 +142,7 @@ test("cancelling a chat withdraws what it was asking, and the customer hears not
   const a = (await get<S["ApprovalOut"][]>("/api/approvals", { status: "pending" })).find((x) => x.id === r.approval_id)!;
   await post(`/api/runs/${a.run_id}/cancel`);
   expect(await run(a.run_id)).toMatchObject({ status: "cancelled", outcome_summary: "Conversation cancelled after 1 turn." });
-  await expect(decide(a, { approved: true })).rejects.toThrow("already cancelled");
+  await expect(decide(a, { approved: true })).rejects.toThrow("This was withdrawn, so there's nothing left to decide. Run cancelled.");
   const before = await heard();
   await wait(60_000);
   expect(await heard()).toEqual(before);

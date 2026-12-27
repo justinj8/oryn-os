@@ -164,6 +164,9 @@ function edits(a: Approval, edited: Json): Json | null {
   return changed.length ? { ...a.action_args, ...edited } : null;
 }
 
+/** A message this new can't have been read by the person closing the chat. */
+const UNREAD_FOR = 5000;
+
 function verdict(a: Approval, b: Json): { approved: boolean; response: Json | null } {
   if (a.kind === "question") {
     const answer = String(b.answer ?? "").trim();
@@ -176,6 +179,8 @@ function verdict(a: Approval, b: Json): { approved: boolean; response: Json | nu
   }
   if (a.kind === "customer") {
     if (!a.options.includes(String(b.choice))) throw new DemoError(422, "Hand the chat back to the agent, or close it as done. To answer the customer, reply.");
+    const unread = db.chats.all().find((c) => c.held?.request_id === a.id)?.held?.unread_since;
+    if (b.choice === "done" && unread && nowMs() - Date.parse(unread) < UNREAD_FOR) throw new DemoError(409, "The customer has just written again, so the chat is still open. Read it before you close the chat.");
     const why = b.choice === "hand_back" && a.asked_by ? paused(a.asked_by) : null;
     if (why) throw new DemoError(409, `${why.replace(/\.$/, "")}. Resume it first, or answer the customer yourself.`);
     return { approved: true, response: { choice: b.choice } };
@@ -209,12 +214,16 @@ export function request(id: string): Approval {
   return a;
 }
 
+function tooLate({ status, comment }: Approval) {
+  if (status !== "cancelled") return `already ${status}`;
+  return `This was withdrawn, so there's nothing left to decide.${comment ? ` ${comment[0].toUpperCase()}${comment.slice(1).replace(/\.+$/, "")}.` : ""}`;
+}
+
 export function decide(id: string, b: Json): Approval {
   const [a, who] = [request(id), me()];
-  const senior = rank(who.role) >= rank(a.min_role);
-  if (a.status !== "pending" && senior) throw new DemoError(409, `already ${a.status}`);
   const why = blocked(a);
   if (why) throw new DemoError(403, why);
+  if (a.status !== "pending") throw new DemoError(409, tooLate(a));
   const { approved, response } = verdict(a, b);
   const comment = (b.comment as string | undefined)?.trim() || null;
   close(a, approved ? "approved" : "rejected", { decided_by: who.id, comment, response });

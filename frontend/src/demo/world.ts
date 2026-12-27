@@ -125,7 +125,7 @@ export type Call = { id: string; name: string; args: Json; result: Json | null }
  * before the customer's latest message, or is all that's new. */
 export type Thread = { calls: Call[]; texts: string[]; turn: number; tokens: number; cost: number; extensions: number; helped?: number; news?: "before" | "only" };
 /** A person has a chat, and the agent is quiet until they hand it back. `told`: the customer knows a person will reply. */
-export type Held = { request_id: string; unanswered: string[]; owes_reply: boolean; told: boolean; level: number; tell_more_at: string | null };
+export type Held = { request_id: string; unanswered: string[]; owes_reply: boolean; told: boolean; level: number; tell_more_at: string | null; unread_since?: string | null };
 export type Chat = { id: string; key: string; run_id: string; channel: string; address: string | null; contact: Json; role: string; blackboard: Json; threads: Record<string, Thread>; turns: number; last_at: string; escalated: string | null; held: Held | null; handed_back: boolean; helped: number; resolved_at: string | null };
 
 export function omit<T extends object, K extends keyof T>(row: T, ...keys: K[]): Omit<T, K> {

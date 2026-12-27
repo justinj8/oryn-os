@@ -5,7 +5,7 @@ import { closeChat } from "./channels";
 import { shown } from "./context";
 import { isLive, isOpen, waitingFor } from "./engine";
 import { startFlow, stopFlow, wants, type Definition } from "./flow";
-import type { Query, Route } from "./router";
+import type { Query, Req, Route } from "./router";
 import { startScheduled } from "./scheduling";
 import { DemoError, audit, db, me, omit, uuid, type Json, type Run } from "./world";
 
@@ -39,7 +39,9 @@ function find(id: string): Run {
   return run;
 }
 
-const summary = ({ detail }: Run): S["RunOut"] => omit(detail, "blackboard", "approvals", "outcomes", "live_state");
+/** A run that a schedule started needs that schedule to be run again. */
+const rerunnable = ({ detail, schedule_id }: Run) => detail.rerunnable && (!schedule_id || !!db.schedules.get(schedule_id));
+const summary = (r: Run): S["RunOut"] => ({ ...omit(r.detail, "blackboard", "approvals", "outcomes", "live_state"), rerunnable: rerunnable(r) });
 
 function list(q: Query): S["RunPage"] {
   const before = q.before ? String(q.before) : null;
@@ -53,6 +55,12 @@ const STATUSES = ["running", "waiting_approval", "completed", "failed", "escalat
 function counts(q: Query) {
   const all = real().filter(about(q.q));
   return { all: all.length, ...Object.fromEntries(STATUSES.map((s) => [s, all.filter((r) => r.detail.status === s).length])) };
+}
+
+/** Those still waiting come longest first, so that a long list never leaves them out. */
+function listed({ query: { status, limit } }: Req) {
+  const some = requests().filter((a) => !status || a.status === status);
+  return (status === "pending" ? some.reverse() : some).slice(0, Math.min(Number(limit ?? 100), 500)).map(shown);
 }
 
 /** Who an event is from. */
@@ -121,11 +129,11 @@ export function flow(done: () => void) {
 export const runRoutes = (done: () => void): Route[] => [
   ["GET", "/api/runs", null, (r) => list(r.query)],
   ["GET", "/api/runs/counts", null, (r) => counts(r.query)],
-  ["GET", "/api/runs/:id", null, (r) => ({ ...find(r.id).detail, approvals: requests().filter((a) => a.run_id === r.id).reverse().map(shown) })],
+  ["GET", "/api/runs/:id", null, (r) => ({ ...find(r.id).detail, rerunnable: rerunnable(find(r.id)), approvals: requests().filter((a) => a.run_id === r.id).reverse().map(shown) })],
   ["GET", "/api/runs/:id/spans", null, (r) => find(r.id).spans.slice().sort((a, b) => a.started_at.localeCompare(b.started_at))],
   ["POST", "/api/runs/:id/cancel", "operator", (r) => cancel(r.id)],
   ["POST", "/api/runs/:id/rerun", "operator", (r) => rerun(r.id)],
-  ["GET", "/api/approvals", null, (r) => requests().filter((a) => !r.query.status || a.status === r.query.status).slice(0, Number(r.query.limit ?? 100)).map(shown)],
+  ["GET", "/api/approvals", null, listed],
   ["GET", "/api/approvals/:id", null, (r) => shown(request(r.id))],
   ["POST", "/api/approvals/:id/decision", "operator", (r) => shown(decide(r.id, r.body))],
   ["POST", "/api/simulate/events", "operator", (r) => fire(String(r.body.type), (r.body.payload as Json) ?? {}, me().id)],
