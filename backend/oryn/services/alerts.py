@@ -22,7 +22,7 @@ from enum import StrEnum
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, func, or_, select, text, update
+from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -153,11 +153,7 @@ async def _requests(s: AsyncSession, now: datetime) -> list[tuple[Approval, Run]
             or_(Approval.status == ApprovalStatus.pending, Approval.updated_at > now - GATHER),
             Run.kind != "practice",
             Approval.requested_at > Approval.created_at - timedelta(minutes=1),  # else it stands for the past
-            or_(
-                Event.id.is_(None),
-                # Seeded events (the latest are shifted by only seconds), and the made-up traffic.
-                and_(Event.source != "backfill", Event.idempotency_key.not_like("traffic:%")),
-            ),
+            or_(Event.id.is_(None), ~Event.invented()),  # the latest seeded ones are shifted by only seconds
         )
         .order_by(Approval.requested_at)
     )
