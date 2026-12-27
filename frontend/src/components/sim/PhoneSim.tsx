@@ -3,7 +3,7 @@ import { getAuth } from "@/api/client";
 import { cx } from "@/components/ui";
 import { Composer, Thread } from "./ChatSim";
 
-/** Posts the exact form payloads Twilio sends, to the real webhook handlers. */
+/** Posts the exact form payloads Twilio sends, to the real webhook handlers. Returns what is said back, if anything. */
 async function twilio(path: string, form: Record<string, string>): Promise<string> {
   const { token, tenantId } = getAuth();
   const res = await fetch(path, {
@@ -12,7 +12,7 @@ async function twilio(path: string, form: Record<string, string>): Promise<strin
     body: new URLSearchParams(form).toString(),
   });
   const xml = new DOMParser().parseFromString(await res.text(), "application/xml");
-  return [...xml.querySelectorAll("Message, Say")].map((n) => n.textContent).filter(Boolean).join(" ") || `(${res.status})`;
+  return [...xml.querySelectorAll("Message, Say")].map((n) => n.textContent).filter(Boolean).join(" ") || (res.ok ? "" : `(${res.status})`);
 }
 
 export function PhoneSim({ slug }: { slug: string }) {
@@ -38,7 +38,7 @@ export function PhoneSim({ slug }: { slug: string }) {
         }
         reply = await twilio(`/api/webhooks/${slug}/twilio/voice`, { CallSid: sid, From: phone, SpeechResult: text });
       }
-      setLines((l) => [...l, { who: "agent", text: reply }]);
+      if (reply) setLines((l) => [...l, { who: "agent", text: reply }]); // nothing comes back while a person has it
     } finally {
       setBusy(false);
     }

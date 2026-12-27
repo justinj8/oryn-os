@@ -54,6 +54,9 @@ async def test_a_person_sees_the_chat_answers_it_and_hands_it_back(api, temporal
         await _chat(api, "are you there?")
         waiting = await _waiting(api, priya)
         assert waiting["risk_reasons"] == ["They asked for a person"] and waiting["options"] == ["hand_back", "done"]
+        assert waiting["can_decide"] and waiting["customer_message"] == "are you there?"
+        # It waits for as long as it takes: it is never turned down, and never goes out of anyone's hands.
+        assert waiting["expires_at"] is None and waiting["escalates_to"] is None
         url = f"/api/approvals/{waiting['id']}"
         chat = (await api.get(f"{url}/conversation", headers=priya)).json()
         assert chat["channel"] == "chat" and chat["can_reply"] and chat["owes_reply"] and not chat["more"]

@@ -1,6 +1,13 @@
 import { useState } from "react";
 
-export type DecisionDraft = { comment: string; answer: string; editing: boolean; edits: Record<string, string> };
+export type DecisionDraft = {
+  comment: string;
+  answer: string;
+  editing: boolean;
+  edits: Record<string, string>;
+  /** A reply to a customer that was sent, but not confirmed. */
+  sending?: { id: string; text: string };
+};
 const EMPTY: DecisionDraft = { comment: "", answer: "", editing: false, edits: {} };
 
 /** Unsent words, kept while the tab is open, so opening another request (or the run behind this one) doesn't lose them. */

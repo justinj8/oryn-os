@@ -24,6 +24,7 @@ import { useNavigate } from "react-router-dom";
 import { api, ApiError } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import { TeachLesson } from "@/components/agents/TeachLesson";
+import { CustomerChat } from "@/components/approvals/CustomerChat";
 import { RequestFacts } from "@/components/approvals/RequestFacts";
 import { Button, cx, Kbd, PANE, Tag, Toolbar } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
@@ -57,13 +58,13 @@ export const KIND_ICON: Record<RequestKind, LucideIcon> = {
 type Body = { approved: boolean; comment?: string | null; answer?: string; choice?: string; edited_args?: Record<string, unknown> };
 
 const TOAST: Record<RequestKind, (b: Body, res: Request) => string> = {
+  customer: (b, res) => (b.choice === "hand_back" ? `Handed back to ${res.agent_name ?? "the agent"}.` : "Closed. If they write again, an agent answers."),
   action: (b, res) =>
     res.status !== "approved" ? "Rejected — the agent will continue without it." : b.edited_args ? "Approved with your changes — the agent is continuing." : "Approved — the agent is continuing.",
   gate: (_b, res) => (res.status === "approved" ? "Approved — the run is continuing." : "Rejected — the run stops here."),
   question: (b) => (b.approved ? "Answer sent — the agent is continuing." : "Dismissed — the agent will use its own judgment."),
   failure: (b) => ({ retry: "Retrying the step.", skip: "Skipped — the run is moving on." }[b.choice ?? ""] ?? "Stopped the run."),
   budget: (b) => (b.approved ? "Allowed — the agent is continuing." : "Stopped the run."),
-  customer: (b) => (b.approved ? "Done — the agent is continuing." : "Closed."),
 };
 
 function ArgEditor({ a, drafts, setDrafts }: { a: Request; drafts: Record<string, string>; setDrafts: (d: Record<string, string>) => void }) {
@@ -181,7 +182,7 @@ export function RequestDecision({ a, onDecided, onBack, onNext, settle = false, 
   const decide = useMutation({
     mutationFn: (b: Body) => api.post<Request>(`/api/approvals/${a.id}/decision`, b).then((res) => ({ res, b })),
     onSuccess: ({ res, b }) => {
-      toast(TOAST[kind](b, res), "info", { label: "Watch it finish", onClick: () => navigate(`/runs/${a.run_id}`) });
+      toast(TOAST[kind](b, res), "info", { label: kind === "customer" ? "See the run" : "Watch it finish", onClick: () => navigate(`/runs/${a.run_id}`) });
       forget();
       // Gone from the waiting list at once, so nothing offers it again while the list refetches.
       qc.setQueryData<Request[]>(["approvals", "pending", tenant?.tenant_id], (old) => old?.filter((x) => x.id !== a.id));
@@ -190,7 +191,7 @@ export function RequestDecision({ a, onDecided, onBack, onNext, settle = false, 
     },
     onError: (e) => {
       if (e instanceof ApiError && e.status === 409) {
-        toast("Someone else already decided this one.");
+        toast(kind === "customer" ? e.message : "Someone else already decided this one.");
         qc.invalidateQueries({ queryKey: ["approvals"] });
       } else toast((e as Error).message, "error");
     },
@@ -205,6 +206,7 @@ export function RequestDecision({ a, onDecided, onBack, onNext, settle = false, 
     },
     dismiss: () => decide.mutate({ approved: false, comment: note }),
     choose: (choice: "retry" | "skip" | "stop") => decide.mutate({ approved: choice !== "stop", choice, comment: note }),
+    settle: (choice: "hand_back" | "done") => decide.mutate({ approved: true, choice, comment: note }),
   };
 
   useEffect(() => {
@@ -217,7 +219,7 @@ export function RequestDecision({ a, onDecided, onBack, onNext, settle = false, 
   // A is the positive answer, R the negative one; S skips a failed step. Only for a request you can see and decide.
   // A layout effect, so the keys work from the moment the buttons do.
   useLayoutEffect(() => {
-    if (!pending) return;
+    if (!pending || kind === "customer") return; // no single key ends a customer's chat
     const onKey = (e: KeyboardEvent) => {
       if (!isPageKey(e) || e.repeat || off) return;
       if (!pane.current || getComputedStyle(pane.current).display === "none") return;
@@ -261,6 +263,7 @@ export function RequestDecision({ a, onDecided, onBack, onNext, settle = false, 
           {a.about && <p className="mt-2 text-[15px] text-ink-2">{a.about}</p>}
           {!pending && <Decided a={a} late={!!onNext} onNext={onNext} />}
           <RequestFacts a={a} icon={Icon} />
+          {kind === "customer" && <CustomerChat a={a} allowed={allowed} draft={draft} change={change} onSettle={actions.settle} settling={off} />}
 
           {pending && !allowed && (
             <p className="mt-6 flex items-start gap-2.5 rounded-xl bg-fill px-4 py-3 text-[13px] text-ink-2">
@@ -270,7 +273,7 @@ export function RequestDecision({ a, onDecided, onBack, onNext, settle = false, 
               </span>
             </p>
           )}
-          {allowed && (
+          {allowed && kind !== "customer" && (
             <div className="mt-6">
               {kind === "question" ? (
                 <>
@@ -345,7 +348,7 @@ export function RequestDecision({ a, onDecided, onBack, onNext, settle = false, 
                     </Button>
                   </>
                 )}
-                {(kind === "action" || kind === "gate" || kind === "budget" || kind === "customer") && (
+                {(kind === "action" || kind === "gate" || kind === "budget") && (
                   <>
                     <Button size="lg" variant="primary" className="min-w-36" disabled={off} onClick={actions.approve}>
                       <Check size={16} aria-hidden /> {kind === "budget" ? "Allow more" : changes.length ? "Approve with changes" : "Approve"}
