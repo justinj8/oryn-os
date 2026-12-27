@@ -35,12 +35,11 @@ async def list_approvals(
     limit: int = Query(100, ge=1),
     ctx: TenantContext = Depends(require_role(Role.viewer)),
 ) -> list[ApprovalOut]:
-    q = (
-        select(Approval, Run)
-        .join(Run, Run.id == Approval.run_id)
-        .order_by(Approval.requested_at.desc(), Approval.id.desc())
-        .limit(min(limit, 500))
-    )
+    q = select(Approval, Run).join(Run, Run.id == Approval.run_id).limit(min(limit, 500))
+    if status == ApprovalStatus.pending:  # the longest waiting first, so a long list never leaves those out
+        q = q.order_by(Approval.requested_at, Approval.id)
+    else:
+        q = q.order_by(Approval.requested_at.desc(), Approval.id.desc())
     if status:
         q = q.where(Approval.status == status)
     async with tenant_session(ctx.tenant_id) as s:

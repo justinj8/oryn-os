@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 
 let page = "";
-let waiting = 0;
+let waiting = "";
 const write = () => {
   document.title = `${waiting ? `(${waiting}) ` : ""}${page ? `${page} · ` : ""}Oryn OS`;
 };
@@ -14,13 +14,13 @@ export function usePageTitle(title: string) {
   }, [title]);
 }
 
-/** How many requests wait on this person, in front of whatever page is open, so another tab still shows it. */
-export function useWaitingTitle(count: number) {
+/** How many requests wait on this person ("" for none), in front of whatever page is open, so another tab still shows it. */
+export function useWaitingTitle(count: string) {
   useEffect(() => {
     waiting = count;
     write();
     return () => {
-      waiting = 0;
+      waiting = "";
       write();
     };
   }, [count]);

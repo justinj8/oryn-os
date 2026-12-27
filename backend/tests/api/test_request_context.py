@@ -307,3 +307,17 @@ async def test_a_nonsense_limit_is_refused(api, tenant) -> None:
     op = await make_member(tenant, Role.operator)
     for url in ("/api/approvals?limit=-1", "/api/runs?limit=-1", "/api/approvals?limit=0"):
         assert (await api.get(url, headers=auth_headers(op, tenant))).status_code == 422, url
+
+
+async def test_the_longest_waiting_is_never_the_one_left_out(api, tenant) -> None:
+    op = await make_member(tenant, Role.operator)
+    now = datetime.now(UTC)
+    old, mid, new = [await _request(tenant, requested_at=now - timedelta(days=d)) for d in (9, 5, 1)]
+    decided = await _request(tenant, requested_at=now, status=ApprovalStatus.approved, decided_at=now)
+
+    async def ids(query: str) -> list[str]:
+        r = await api.get(f"/api/approvals?{query}", headers=auth_headers(op, tenant))
+        return [a["id"] for a in r.json()]
+
+    assert await ids("status=pending&limit=2") == [str(old), str(mid)]
+    assert await ids("limit=2") == [str(decided), str(new)]  # everything together: the latest

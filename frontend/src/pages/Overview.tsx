@@ -178,7 +178,7 @@ export default function Overview() {
   const agents = useQuery({ queryKey: ["metrics", "agents", tid, range], queryFn: () => api.get<S["AgentLeaderboardRow"][]>("/api/metrics/agents", { range }) });
   const paused = (useAgents().data ?? []).filter((a) => a.enabled && a.paused_at);
   const runs = useQuery({ queryKey: ["runs", "board", tid], queryFn: () => api.get<S["RunPage"]>("/api/runs", { limit: 12 }) });
-  const { query: pending, mine: waiting } = useWaiting();
+  const { query: pending, mine: waiting, count: waitingCount } = useWaiting();
   const activity = useActivity(8);
   const fire = useMutation({
     mutationFn: () => api.post<S["IngestOut"]>("/api/simulate/events", { type: PRESETS[0].type, payload: PRESETS[0].payload(tenant?.slug) }),
@@ -254,7 +254,7 @@ export default function Overview() {
                 <span className="flex h-5 w-5 items-center justify-center rounded-full bg-hold text-white">
                   <Hand size={11} aria-hidden />
                 </span>
-                {waiting.length} waiting on you
+                {waitingCount} waiting on you
               </Link>
             )}
             {paused.length > 0 && (
