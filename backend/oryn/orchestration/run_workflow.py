@@ -535,6 +535,8 @@ class OrynRunWorkflow:
         n, notes = 1, list[str]()
         attempts, past = list[str](), list[str]()  # every earlier one: a retry only knows what it's told here
         while True:
+            if self.cancel_requested and workflow.patched("cancel-stops-retries"):
+                raise _Stop(RunStatus.cancelled, "Run cancelled.")
             key = step_id if n == 1 else f"{step_id}#{n}"
             attempts.append(key)
             try:

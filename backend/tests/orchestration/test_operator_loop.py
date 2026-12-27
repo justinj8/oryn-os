@@ -3,8 +3,11 @@
 import asyncio
 import json
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from sqlalchemy import delete, func, select
+from temporalio import activity
+from temporalio.exceptions import ApplicationError
 
 from oryn.core.db import owner_session
 from oryn.llm.replay.provider import ReplayProvider
@@ -23,7 +26,7 @@ from oryn.models import (
 )
 from oryn.orchestration.activities import OrynActivities
 from oryn.orchestration.conversation_workflow import HOLD_QUESTION, UserMessage
-from oryn.orchestration.models import ApprovalDecisionSignal
+from oryn.orchestration.models import ApprovalDecisionSignal, NotifyInput
 from oryn.orchestration.run_workflow import FAILURE_OPTIONS, OrynRunWorkflow
 from oryn.services.conversations import send_message
 from tests.orchestration.wf_helpers import GOLDEN, start, wait_state, worker
@@ -226,6 +229,33 @@ async def test_every_attempt_is_told_what_all_the_earlier_ones_did(temporal_env,
         assert told.count("Already done by an earlier attempt") == 2
         assert "dana1@example.com" in told and "dana2@example.com" in told
     assert "reason 3" in fourth and "note after 3" in fourth
+
+
+async def test_a_cancelled_run_does_not_try_a_failed_step_again(temporal_env, tenant, acts) -> None:
+    """Someone cancelled while a message was failing to go out, and the customer got it anyway on the next try."""
+
+    @dataclass
+    class FailsWhileCancelled(OrynActivities):
+        @activity.defn(name="send_notification")
+        async def send_notification(self, inp: NotifyInput) -> None:
+            if not cancelled.is_set():
+                sending.set()
+                await cancelled.wait()
+                raise ApplicationError("the mail server is down", non_retryable=True)
+            await OrynActivities.send_notification(self, inp)
+
+    sending, cancelled = asyncio.Event(), asyncio.Event()
+    acts = FailsWhileCancelled(Roles({}), acts.memory, acts.bus, acts.registry, acts.settings)
+    tell = {"id": "tell", "type": "notify", "channel": "email", "template": "nurture", "on_failure": {"retries": 1}}
+    async with worker(temporal_env.client, acts):
+        h, _ = await start(temporal_env.client, tenant, flow(tell))
+        await sending.wait()
+        await h.signal(OrynRunWorkflow.cancel)
+        cancelled.set()
+        res = await h.result()
+    assert res.status == RunStatus.cancelled
+    async with owner_session() as s:
+        assert (await s.execute(select(SbMessage))).first() is None
 
 
 async def test_goto_jumps_to_a_fallback_step(temporal_env, tenant, acts) -> None:
