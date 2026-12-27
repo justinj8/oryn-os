@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import select
 
 from oryn.core.db import owner_session
+from oryn.llm.replay.provider import ReplayProvider
 from oryn.models import Approval, Conversation, Outcome, RequestKind, Run, SbMessage
 from oryn.orchestration.conversation_workflow import CONNECTING, PERSON_WILL_REPLY, ConversationWorkflow, UserMessage
 from oryn.services.approvals import DecisionError, decide
@@ -312,3 +313,16 @@ async def test_done_with_a_customer_who_is_also_owed_a_decision(temporal_env, te
         await decide(c, priya, request_id, True, None, choice="done")
         await decide(c, priya, refund, True, None)
         await hears("Refunded.")
+
+
+async def test_handed_back_offline(temporal_env, tenant, acts, priya) -> None:
+    """The offline model neither takes the team's words for the customer's nor asks for a person all over again."""
+    c = temporal_env.client
+    async with worker(c, with_llm(acts, PairedLLM(ReplayProvider()))):
+        await say(temporal_env, tenant, "blah blah")
+        assert (await say(temporal_env, tenant, "blah blah blah")).status == "escalated"
+        await reply_to_customer(c, priya, (await request()).id, "It's 12 Elm Street.", "m1")
+        await decide(c, priya, (await request()).id, True, "They only wanted the address.", choice="hand_back")
+        await hears("Thanks for waiting. I'm back with you now. What else can I help with?")
+        await say(temporal_env, tenant, "What is your refund policy?")
+        assert "within 30 days" in (await transcript())[-1]

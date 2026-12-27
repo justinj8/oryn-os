@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from oryn.llm.pricing import estimate_tokens
 from oryn.llm.replay.decisions import as_if_on_time
 from oryn.llm.replay.scripts import ops, reporting, sales, scheduler, support
-from oryn.llm.replay.state import ReplayMove, ReplayState
+from oryn.llm.replay.state import ReplayMove, ReplayState, from_the_team, move
 from oryn.llm.types import ChatMessage, LLMResult, ReplayContext, ToolCall, Usage
 from oryn.tools.registry import ToolSpec
 
@@ -27,6 +27,12 @@ SCRIPTS = {
     "reporting": reporting.next_move,
     "ops": ops.next_move,
 }
+# A person handed the chat back and nothing the customer wrote is waiting for an answer.
+PICKED_UP = move(
+    "control.finish",
+    summary="Picked the conversation up again after a person helped.",
+    reply="Thanks for waiting. I'm back with you now. What else can I help with?",
+)
 
 
 class ReplayProvider:
@@ -56,6 +62,8 @@ class ReplayProvider:
         mv: ReplayMove = (
             ReplayMove("control.escalate_to_human", {"reason": f"{failing} kept failing; needs a human"})
             if failing
+            else PICKED_UP
+            if thread and from_the_team(thread[-1])
             else script(state)
         )
         call = ToolCall(id=f"replay_{len(messages)}", name=mv.tool, arguments=mv.args)
