@@ -286,12 +286,12 @@ def condition(text: str, event: str | None = None) -> tuple[str, str] | None:
 
 
 # ------------------------------------------------------------------ messages
-_CUSTOMER = (
-    r"(?:them|him|her|(?:the|this|our)\s+(?:customer|client|lead|contact|caller|patient|homeowner|person|prospect))"
-)
+_PERSON = r"(?:customer|client|lead|contact|caller|patient|homeowner|person|prospect)"
+_CUSTOMER = rf"(?:them|him|her|(?:the|this|our)\s+(?:new\s+)?{_PERSON})"
 _TEAM = r"(?:the|a|an|our|all(?:\s+the)?|every)\s+(?P<role>owner|admin|manager|operator)s?"
 _ADDRESS = r"(?P<address>[^\s@,]+@[^\s@,]+\.[a-z]{2,}|\+\d[\d\s().-]{6,}\d)"
 _WHO = rf"(?:(?P<customer>{_CUSTOMER})|{_TEAM}|(?P<me>me|myself)|{_ADDRESS})(?![\w'])"
+NAMED = rf"\b(?:{_CUSTOMER}|{_TEAM}|{_ADDRESS})(?![\w'])"  # someone a message can go to, by role or address
 _NOTIFY = re.compile(r"^(?P<verb>send|e-?mail|text|sms|notify|tell|alert|let)\s+(?P<rest>.+)$", re.I)
 _WHO_FIRST = re.compile(rf"^{_WHO}\s*(?P<what>.*)$", re.I)
 _WHO_LAST = re.compile(rf"^(?P<head>.*?)\s*\bto\s+{_WHO}(?P<tail>.*)$", re.I)
@@ -301,7 +301,8 @@ _GROUP = re.compile(
 )
 _WHEN = re.compile(
     r"\b(?:before|after|later|until|once|when|if|unless|tomorrow|tonight|today|next|at \d|within|minutes?|hours?|days?|"
-    r"weeks?|months?|morning|evening|every)\b",
+    r"weeks?|months?|morning|evening|every|only|except|during|while|weekdays?|weekends?|"
+    r"(?:mon|tues|wednes|thurs|fri|satur|sun)days?)\b",
     re.I,
 )
 QUOTE = re.compile(r"«(\d+)»")
@@ -322,7 +323,8 @@ _READY_MADE = (
 )  # fmt: skip
 _FILLER = re.compile(
     r"\b(?:a|an|the|our|your|their|my|this|quick|short|friendly|polite|nice|warm|gentle|kind|personal|another|second|"
-    r"final|one more|more|last|message|note|as well|too|again|about|for|with|of|to)\b|[^\w]+",
+    r"final|one more|more|last|message|note|as well|too|again|about|for|with|of|to|please|now|immediately|"
+    r"right away|straight away)\b|[^\w]+",
     re.I,
 )
 READY_MADE = {
@@ -342,6 +344,26 @@ class Message:
     step: dict[str, Any]
     why: str | None = None
     extra: str | None = None  # words the ready-made message won't say
+
+
+def _written(step: dict[str, Any], words: str, around: tuple[str, str], *, known: bool) -> Message:
+    """A message in the person's own words. What stands around them, and would change it, is said."""
+    before, after = (" ".join(_BY.sub(" ", w).split()).strip(" ,.:") for w in around)
+    before = re.sub(r"\s*\b(?:saying|that|which|says)$", "", before, flags=re.I)
+    for part in (before, after):
+        if re.match(r"(?:and|or)\b", part, re.I):
+            return Message(step, "One message goes to one group. Give each its own: 'email the owner a summary'.")
+        if _WHEN.search(part):
+            return Message(step, f"I can't time a message by '{part}'. Put a wait before it: 'wait 2 days, then …'.")
+    if not known and _FILLER.sub("", before):
+        return Message(
+            step,
+            f"I can't tell who '{before}' is. Send it to the customer ('text them …'), to everyone with a role "
+            "('email the owner …') or to an address.",
+        )
+    before = re.sub(r"^(?:an?|another|the|our|your)\s.+|\bback\b", "", before, flags=re.I)  # "a booking confirmation"
+    extra = " ".join(w for w in (before, after) if _FILLER.sub("", w))
+    return Message(step | {"message": words}, extra=extra or None)
 
 
 def message(text: str, quotes: list[str], me: str | None, event: str | None, booked: bool) -> Message | None:
@@ -368,6 +390,7 @@ def message(text: str, quotes: list[str], me: str | None, event: str | None, boo
             {}, "I can send to the customer, to everyone with a role ('email the owner …'), or to an address."
         )
     quote = QUOTE.search(what)
+    around = (what[: quote.start()], what[quote.end() :]) if quote else ("", "")
     said = QUOTE.sub("", what)
     if verb in ("text", "sms") or (verb == "send" and re.search(r"\b(?:text|sms)\b", said, re.I)):
         channel = "sms"
@@ -389,7 +412,7 @@ def message(text: str, quotes: list[str], me: str | None, event: str | None, boo
     if verb in ("notify", "tell", "alert", "let") and not team:
         return Message(step, "Say whether to email or text them: 'text them saying …'.")
     if quote:
-        return Message(step | {"message": quotes[int(quote[1])]})
+        return _written(step, quotes[int(quote[1])], around, known=who is not None)
     if verb in ("notify", "tell", "alert", "let") and (m := re.match(r"(?:that|when)\s+(.+)$", what, re.I)):
         return Message(step | {"message": m[1][:1].upper() + m[1][1:] + "."})
     if team:

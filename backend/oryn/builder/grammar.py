@@ -38,7 +38,7 @@ from oryn.builder.phrases import (
     DURATION,
     MAX_WAIT,
     MONEY,
-    QUOTE,
+    NAMED,
     condition,
     message,
     money,
@@ -204,7 +204,9 @@ R_LIMIT = re.compile(
 
 R_LINK = re.compile(r"^(?:and then|and|also|next|after that|afterwards?|finally|lastly|first|then|please)\b,?\s+", re.I)
 R_JOIN = re.compile(
-    r"(?P<then>,?\s+(?:and\s+)?then\s+|;\s*(?:and\s+)?(?:then\s+)?)|,\s*(?:and\s+)?|\s+(?:and|&)\s+", re.I
+    r"(?P<then>,?\s+(?:and\s+)?then\s+|;\s*(?:and\s+)?(?:then\s+)?)|,\s*(?:and\s+)?|\s+(?:and|&)\s+"
+    r"|(?P<bare>(?<=»)\s+)",  # 'text them "Thanks" wait 2 days'
+    re.I,
 )
 R_STARTS_STEP = re.compile(
     r"^(?:have|ask|let|get|require|request|wait|pause|send|e-?mail|text|notify|tell|alert|spend|if|(?:after|in)\s+"
@@ -221,9 +223,15 @@ R_MARKER = re.compile(r"^\s*(?:[-*•\u2013]|\(?\d{1,2}[.)]|step\s+\d+\s*[:.)-])
 R_SAYING = re.compile(
     r"(?:\b(?:saying|that says|with the (?:message|text|words)|which says)\s*:?\s*"
     r"|(?<=\w)\s*:\s*(?=[\"“])|(?<=\w)\s+(?=[\"“]))"
-    r"(?:[\"“](?P<quoted>[^\"”]+)[\"”]|(?P<plain>[^\n]+?)(?=(?<=[.!?])(?:\s|$)|,?\s+(?:and\s+)?then\s|\n|$))",
+    r"(?:[\"“](?P<quoted>[^\"”]+)[\"”]|['\u2018](?P<single>[^\n]+?)'(?!\w)"
+    r"|(?P<plain>[^\n]+?)(?=(?<=[.!?])(?:\s|$)|,?\s+(?:and\s+)?then\s|\n|$))",
     re.I,
 )
+R_WORDS_IF = re.compile(r",?\s+(?:unless|but only if|only if|if|as long as)\s+(?P<cond>.+)", re.I | re.S)
+R_TO_THEM = re.compile(r"\b(?:you|yours?|us|we|our)\b", re.I)  # talking to the customer, not to the builder
+R_PROMISE = re.compile(r"\b(?:\w+'ll|will|can|could|would|please|to)\b[^,.;]*$", re.I)  # "we'll check and …"
+R_IS_WHEN = re.compile(r"\b(?:is|are|'s|'re|be|due|you)$", re.I)  # "your visit is in 2 days"
+R_THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}\b)")
 
 SUGGESTIONS = (
     "have the sales agent qualify the lead",
@@ -323,13 +331,14 @@ class _State:
     warnings: list[str] = field(default_factory=list)
     left_out: list[LeftOut] = field(default_factory=list)
     quotes: list[str] = field(default_factory=list)  # message text, held as «0» while clauses are split
+    typed: list[str] = field(default_factory=list)  # the same, as it was typed: 'saying "Thanks!"'
     unguarded: list[int] = field(default_factory=list)  # left-out waits and approvals the next step ignores
     refunds: list[tuple[str, float]] = field(default_factory=list)
     reads: dict[tuple[str, bool], "_Read | None"] = field(default_factory=dict)
     cuts: dict[tuple[str, bool], re.Match[str] | None] = field(default_factory=dict)
 
     def words(self, text: str) -> str:
-        return QUOTE.sub(lambda m: self.quotes[int(m[1])], text)
+        return re.sub(r"saying «(\d+)»", lambda m: self.typed[int(m[1])], text)
 
     def skip(self, text: str, reason: str) -> None:
         said = self.words(_clean(text))
@@ -494,9 +503,10 @@ def _read_clause(st: _State, t: str) -> _Read | None:
     if msg := message(t, st.quotes, st.me, st.trigger, st.booked):
         read = _Read("notify", t, msg.step, base=f"notify_{msg.step.get('channel')}", problem=msg.why)
         if msg.extra:
-            read.notes.append(
-                (st.words(msg.extra), "The ready-made message doesn't say that. Write it yourself with 'saying …'.")
-            )
+            reason = "The ready-made message doesn't say that. Write it yourself with 'saying …'."
+            if "message" in msg.step:
+                reason = "The message goes out once, just as you wrote it, so this changes nothing."
+            read.notes.append((st.words(msg.extra), reason))
         return read
     return None
 
@@ -520,10 +530,16 @@ def _find_cut(st: _State, text: str) -> re.Match[str] | None:
         head, tail = _clean(text[: m.start()]), text[m.end() :]
         if not _clean(tail) or not head:
             continue
+        if m["bare"]:
+            if (got := _read(st, _first(st, tail))) and not got.problem:
+                return m
+            continue
         if re.match(r"if\b", tail, re.I):
             return m
         first = _first(st, tail)
-        got = _read(st, first) or _read_when(st, first)
+        got = _read(st, first)
+        if got is None or got.problem:
+            got = _read_when(st, first) or got
         head_read = _read(st, head)
         if head_read is not None and head_read.rule in ("agent", "parallel"):
             # The rest stays in the agent's goal, word for word, unless it's clearly a step of its own.
@@ -543,8 +559,12 @@ def _read_when(st: _State, text: str) -> _Read | None:
     """The step inside 'text them a follow up in 3 days' or 'after 2 days text them …'."""
     if m := R_AFTER.match(_clean(text)):
         return _Read("wait", text, {"type": "wait"}) if not m["rest"] or _read(st, m["rest"]) else None
-    if (m := R_IN_A_WHILE.match(_clean(text)) or R_ONLY_IF.match(_clean(text))) and (got := _read(st, m["head"])):
+    if (m := R_IN_A_WHILE.match(_clean(text))) and (got := _read(st, m["head"])):
         return got if got.rule != "agent" else None
+    if (m := R_ONLY_IF.match(_clean(text))) and (got := _read(st, m["head"])):
+        if got.rule == "agent" or (got.rule == "notify" and not condition(_clean(m["cond"]), st.trigger)):
+            return None  # an agent before it can weigh the words itself
+        return got
     return None
 
 
@@ -848,21 +868,90 @@ def _no_trigger(st: _State, body: str) -> str:
     return NO_TRIGGER
 
 
-def _sentences(st: _State, text: str) -> list[str]:
-    def hold(m: re.Match[str]) -> str:
-        words = (m["quoted"] or m["plain"]).strip()
-        st.quotes.append(_capital(words))
-        return f" saying «{len(st.quotes) - 1}»"
+def _own_step(st: _State, text: str) -> bool:
+    """Whether the words after a message are a step of their own, not more of the message."""
+    if m := re.match(r"if\s+(?P<cond>.+)$", text, re.I | re.S):
+        return condition(_clean(_first(st, m["cond"])), st.trigger) is not None
+    first = _clean(_first(st, text))
+    if m := R_AFTER.match(first):
+        return not m["rest"] or _own_step(st, m["rest"])
+    got = _read(st, first)
+    if (got is None or got.problem) and (when := _read_when(st, first)):
+        got = when
+    if got is None:
+        return False
+    if got.problem is None:
+        return True
+    return not R_TO_THEM.search(first) and (got.rule != "notify" or re.search(NAMED, first, re.I) is not None)
 
+
+def _message_end(st: _State, words: str, n: int) -> int:
+    """Where a message without quotes stops: 'thanks for writing | and email the owner a summary'."""
+    doubts = []
+    end = len(words)
+    joints = [
+        *R_JOIN.finditer(words),
+        *(m for m in re.finditer(r"(?=,?\s+(?:but only |only )?(?:if|unless)\s)", words)),
+    ]
+    for m in sorted(joints, key=lambda m: m.start()):
+        if not _clean(words[: m.start()]) or m.start() >= end:
+            continue
+        tail = R_THOUSANDS.sub("", R_SAYING.sub(f" saying «{n}»", words[m.end() :]))
+        if cond := R_WORDS_IF.match(tail) if not m[0] else None:
+            if condition(_clean(_first(st, cond["cond"])), st.trigger):
+                end = m.start()
+        elif m[0] and _own_step(st, tail):
+            if R_PROMISE.search(words[: m.start()]) and re.search(r"\band\b|&", m[0], re.I):
+                doubts.append(_first(st, words[m.end() :]))  # "we'll look into it and email the owner"
+            else:
+                end = m.start()
+    own = _clean(words[:end])
+    if (late := R_IN_A_WHILE.match(own)) and not (R_PROMISE.search(late["head"]) or R_IS_WHEN.search(late["head"])):
+        doubts.append(own[len(late["head"]) :])
+    st.left_out += [
+        LeftOut(
+            text=_clean(x),
+            reason="This is sent as part of the message. If you meant a step or a time, put the message in quotes.",
+        )
+        for x in doubts
+    ]
+    return end
+
+
+def _hold(st: _State, line: str) -> str:
+    """The line with the words of each message swapped for «0», so nothing inside them is read as a step."""
+    out, at = "", 0
+    while m := R_SAYING.search(line, at):
+        n, end = len(st.quotes), m.end()
+        st.quotes.append("")
+        st.typed.append("")
+        words = m["quoted"] or m["single"]
+        stop = False
+        if words is None:
+            end = m.start("plain") + _message_end(st, m["plain"], n)
+            words = line[m.start("plain") : end]
+            stop = words[-1:] in ".!?"
+        elif words.strip()[-1:] in ".!?":  # '"Thanks!" Wait 2 days.': the full stop is inside the quotes
+            stop = re.match(r"\s*$|\s+[\"“]?[A-Z]", line[end:]) is not None
+        st.quotes[n], st.typed[n] = _capital(words.strip()), line[m.start() : end].strip()
+        out += f"{line[at : m.start()].rstrip()} saying «{n}»{'.' if stop else ''}"
+        at = end
+    return out + line[at:]
+
+
+def _sentences(st: _State, text: str) -> list[str]:
     text = re.sub(r"[«»]", '"', text)
     text = re.sub(r"\b([ap])\.\s?m\b\.?", r"\1m", text.replace("\u2019", "'"), flags=re.I)  # "9 a.m." isn't a full stop
     out: list[str] = []
-    for line in text.splitlines():
+    for i, line in enumerate(text.splitlines()):
         line = R_MARKER.sub("", line)
         line = re.sub(r"(?<=[:.;,])\s+\(?\d{1,2}[.)]\s+(?=[a-z])", " ", line, flags=re.I)  # "… arrives: 1) have …"
-        line = R_SAYING.sub(hold, line)
-        line = re.sub(r"(\d),(\d{3})\b", r"\1\2", line)  # 5,000 → 5000 so commas only separate clauses
+        if i == 0 and (got := _trigger_event(line)):
+            st.trigger = got[0]  # what "it" means in 'if it's over $500'
+        line = R_THOUSANDS.sub("", _hold(st, line))  # 5,000 → 5000 so commas only separate clauses
         out += [s for s in (p.strip() for p in re.split(r"(?<=[.!?;])\s+", line)) if _clean(s)]
+    st.reads.clear()  # read before every message was known
+    st.cuts.clear()
     return out
 
 

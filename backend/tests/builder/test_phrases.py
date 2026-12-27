@@ -173,6 +173,88 @@ def test_words_a_ready_made_message_wont_say_are_listed() -> None:
     assert left_out(LEAD + "email them a nurture email with our price list.") == ["with our price list"]
 
 
+def test_what_follows_a_quoted_message_is_read_like_anything_else() -> None:
+    for after in ("Wait 2 days. Text them a follow up.", "wait 2 days, then text them a follow up."):
+        for words in ('"Thanks!"', '"Thanks"', '"Did we get it right?"'):
+            got = steps(f"{LEAD}text them {words} {after}")
+            assert got[1:] == ["wait 172800", "sms customer: follow_up"], (words, after)
+    r = draft(LEAD + 'text them "Thanks!" Ask the owner before offering discounts over 5%. Have sales send a quote.')
+    assert r.definition is not None and r.left_out == []
+    assert r.definition.policies.approval.discount_role == "owner"
+    assert steps(LEAD + 'if the budget is over $5,000, text them "Thanks!" and email the owner a summary.') == [
+        "if trigger.budget_usd > 5000 → notify_sms | end",
+        "sms customer: Thanks!",
+        "email role:owner: team_update",
+    ]
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        'text them "Your visit is tomorrow" the day before the visit',
+        'text them "Are you still there?" after they stop answering',
+        'text them tomorrow saying "Hello"',
+        'email the owner "New lead" but only on weekdays',
+        'email the owner and the admin "New lead"',
+        'text Bob "New lead"',
+        'text our clients "New lead"',
+    ],
+)
+def test_a_quoted_message_it_cannot_time_or_address_is_left_out_whole(words: str) -> None:
+    r = draft(f"{LEAD}have the sales agent qualify the lead. {words}.")
+    assert r.definition is not None and [s.type for s in r.definition.steps] == ["agent"]
+    assert len(r.left_out) == 1 and r.left_out[0].text.startswith(words.split('"')[0].removesuffix("saying ").strip())
+
+
+def test_words_after_a_quoted_message_that_change_nothing_are_listed() -> None:
+    text = LEAD + 'text the new lead "We got it" with our price list.'
+    assert steps(text) == ["sms customer: We got it"]
+    assert left_out(text) == ["with our price list"]
+    for words in ('send them a booking confirmation saying "See you soon"', 'text them back "See you soon"'):
+        assert left_out(f"{LEAD}{words}.") == []
+
+
+def test_unquoted_words_stop_where_the_next_step_starts() -> None:
+    thanks = "sms customer: Thanks for reaching out"
+    say = LEAD + "text them saying thanks for reaching out"
+    assert steps(f"{say} and email the owner a summary.") == [thanks, "email role:owner: team_update"]
+    assert steps(f"{say}, wait 2 days, and email them a follow up.") == [
+        thanks,
+        "wait 172800",
+        "email customer: follow_up",
+    ]
+    assert steps(f"{say} and email the owner saying a lead came in.")[1] == "email role:owner: A lead came in."
+    assert steps(f"{say} if the budget is over $5,000.") == ["if trigger.budget_usd > 5000 → notify_sms | end", thanks]
+    assert left_out(f"{say} and send them a contract.") == ["send them a contract"]
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "thanks for contacting us, we'll call you today",
+        "we got your request and will call within 2 hours",
+        "thanks for writing, email us any time and ask for Sam",
+        "we're on it, and if you need anything, let us know",
+        "your visit is in 2 days",
+    ],
+)
+def test_unquoted_words_that_only_talk_to_the_customer_stay_whole(words: str) -> None:
+    text = f"{LEAD}text them saying {words}."
+    assert steps(text) == [f"sms customer: {words[0].upper()}{words[1:]}."] and left_out(text) == []
+
+
+@pytest.mark.parametrize(
+    ("words", "doubt"),
+    [
+        ("we'll look into it and email the owner a summary", "email the owner a summary"),
+        ("are you still interested 3 days later", "3 days later"),
+    ],
+)
+def test_words_that_could_be_the_message_or_a_step_are_said(words: str, doubt: str) -> None:
+    r = draft(f"{LEAD}text them saying {words}.")
+    assert [x.text for x in r.left_out] == [doubt] and "part of the message" in r.left_out[0].reason
+
+
 # ---------------------------------------------------------------- waits, rules and approvals
 
 
