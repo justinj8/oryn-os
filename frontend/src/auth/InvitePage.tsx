@@ -35,6 +35,7 @@ export function InvitePage() {
     queryKey: ["invite", token],
     queryFn: () => api.post<S["InviteView"]>("/api/auth/invites/open", { token }),
     retry: (n, e) => !(e instanceof ApiError) && n < 2,
+    enabled: !busy, // once accepted there is nothing left to ask about
   });
 
   async function accept(body: { password?: string; name?: string }) {
@@ -48,7 +49,6 @@ export function InvitePage() {
       setError((e as Error).message);
       // Someone may have made the account, or used the link, since this page was opened.
       if (e instanceof ApiError && [409, 410].includes(e.status)) invite.refetch();
-    } finally {
       setBusy(false);
     }
   }
