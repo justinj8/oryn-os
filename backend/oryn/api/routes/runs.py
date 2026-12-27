@@ -48,10 +48,12 @@ class RunOut(BaseModel):
     error: str | None
     temporal_workflow_id: str
     route: list[str] = []  # agents that held the run, in order (Sales → Scheduler …)
-    rerunnable: bool = False  # it came from an event and a workflow, so POST /rerun can replay it
+    # It came from an event and a workflow, so POST /rerun can replay it; one a schedule started needs that schedule.
+    rerunnable: bool = False
 
     @classmethod
     def of(cls, r: Run) -> "RunOut":
+        orphan = r.schedule_id is None and r.temporal_workflow_id.startswith(f"{r.tenant_id}:schedule:")
         return cls(
             id=r.id,
             title=r.title,
@@ -68,7 +70,7 @@ class RunOut(BaseModel):
             outcome_summary=r.outcome_summary,
             error=r.error,
             temporal_workflow_id=r.temporal_workflow_id,
-            rerunnable=r.kind == "workflow" and r.trigger_event_id is not None and r.workflow_id is not None,
+            rerunnable=r.kind == "workflow" and bool(r.trigger_event_id and r.workflow_id) and not orphan,
         )
 
 
