@@ -2558,6 +2558,7 @@
           "chat"
         ],
         "summary": "New Session",
+        "description": "A visitor is nobody in particular: a name or an address they typed proves nothing, so none is taken.",
         "operationId": "new_session_api_chat__tenant_slug__sessions_post",
         "parameters": [
           {
@@ -2570,16 +2571,6 @@
             }
           }
         ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SessionIn"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -14725,34 +14716,6 @@
         ],
         "title": "SearchHit"
       },
-      "SessionIn": {
-        "properties": {
-          "name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Name"
-          },
-          "email": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Email"
-          }
-        },
-        "type": "object",
-        "title": "SessionIn"
-      },
       "SessionMessagesOut": {
         "properties": {
           "session_id": {
@@ -15270,6 +15233,11 @@
                 "type": "null"
               }
             ]
+          },
+          "agent_changed": {
+            "type": "boolean",
+            "title": "Agent Changed",
+            "default": false
           }
         },
         "type": "object",
