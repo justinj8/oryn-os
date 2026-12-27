@@ -59,6 +59,7 @@ function sales(st: State): Move {
   const name = String(t.name ?? "there");
   const budget = Number(t.budget_usd ?? 0);
   const need = String(t.need || "general inquiry");
+  if (!st.tools.includes("crm.find_contact")) return escalate("This agent isn't allowed to look people up, so it can't take on a new lead. Give it that tool, or a goal that fits what it does.");
   const found = last(st, "crm.find_contact");
   if (!found) return move("crm.find_contact", { email, phone, ...(t.name ? { name } : {}) });
   let contact = result(found).contact as Json | null;

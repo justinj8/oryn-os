@@ -45,6 +45,10 @@ test("every agent can be tried on the goal it comes with", async () => {
     const { run_id } = await post<S["PracticeOut"]>(`/api/agents/${a.id}/practice`, { goal: t.example_goal, details: {} });
     expect(await finished(run_id)).toMatchObject({ status: "completed", outcome_summary: expect.not.stringContaining("there") });
   }
+  // One that writes to past customers can't take on a new lead, and says why.
+  const winback = (await get<S["AgentOut"][]>("/api/agents")).find((a) => a.key === "my_winback")!;
+  const { run_id } = await post<S["PracticeOut"]>(`/api/agents/${winback.id}/practice`, { goal: goals.find((t) => t.id === "sales")!.example_goal, details: {} });
+  expect(await finished(run_id)).toMatchObject({ status: "escalated", outcome_summary: expect.stringContaining("isn't allowed to look people up") });
 });
 
 test("an agent's tests run and are marked, on what's saved or on unsaved changes", async () => {
