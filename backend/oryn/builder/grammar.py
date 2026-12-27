@@ -9,11 +9,13 @@ Supported phrases (``phrases.py`` reads the times, amounts, conditions and messa
   trigger    When a new lead|ticket|call|email|message arrives|comes in|is received · When a customer texts us
              When an invoice is overdue
              Every Monday [and Thursday]|day|weekday|week|month|2 hours [at 4pm] · On the first of the month
+             Every evening at 7                                           (19:00)
   agent      have|ask|let the sales|support|scheduling|reporting|ops agent <goal> · have sales <goal>
              have the sales agent and the support agent <goal>            (both at the same time)
   condition  If the lead is (not) qualified, <steps>[, otherwise <steps>] · Otherwise, <steps>
              If the customer is a VIP, … · If the budget|amount is over|under|at least $N, … · … and|or …
-             <step> if|unless <condition>
+             <step> if|unless <condition> · Unless <condition>, <steps>
+             … stop|end the run|do nothing                                (in an 'if': the run ends there)
   policy     Ask a manager|admin|owner before discounts [over N%] · before refunds [over $N]
              (any phrase in ``approvals.py`` that asks for a yes on refunds or discounts)
   approval   Get a manager's|admin's|owner's approval [before …] · get approval from the owner
@@ -23,6 +25,7 @@ Supported phrases (``phrases.py`` reads the times, amounts, conditions and messa
              email them to ask how it went · check in with them            (both send a follow up)
   failure    If the <role> agent|it fails|gets stuck|can't finish, ask a manager|try again [once|twice|N times]
              [, then ask a manager]|skip it|stop · If anything fails, … (the workflow-wide default)
+             If one of them fails, …                                      (agents at the same time)
   limit      Spend at most $N per run · Keep each run under $N
   model      … have the sales agent qualify the lead using grok-4.7 (any catalog model id)
 """
