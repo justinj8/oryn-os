@@ -315,7 +315,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Runs */
+        /**
+         * List Runs
+         * @description Real runs, newest first. Practice runs and rehearsals are only on the pages that started them.
+         */
         get: operations["list_runs_api_runs_get"];
         put?: never;
         post?: never;
