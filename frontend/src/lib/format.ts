@@ -49,6 +49,24 @@ export function moment(iso: string, now = new Date()): string {
   return `${at.toLocaleDateString("en-US", { month: "short", day: "numeric" })} at ${time}`;
 }
 
+/** The day a moment falls on in a time zone: from its midnight to the next. That's 23 or 25 hours when the clocks change. */
+export function dayIn(at: Date, timeZone: string): [Date, Date] {
+  const clock = new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" });
+  // What the clock there reads, written as if it were UTC.
+  const reads = (ms: number) => {
+    const part = Object.fromEntries(clock.formatToParts(ms).map((p) => [p.type, Number(p.value)]));
+    return Date.UTC(part.year, part.month - 1, part.day, part.hour, part.minute);
+  };
+  const DAY = 86_400_000;
+  // Midnight there is off from UTC by what it was a day before or is a day after. Of the two, the first already on that day.
+  const midnight = (day: number) => {
+    const starts = [day - DAY, day + DAY].map((near) => day - (reads(near) - near)).sort((a, b) => a - b);
+    return new Date(starts.find((ms) => reads(ms) >= day) ?? starts[1]);
+  };
+  const today = Math.floor(reads(at.getTime()) / DAY) * DAY;
+  return [midnight(today), midnight(today + DAY)];
+}
+
 /** Whether the clocks in two time zones read the same at a moment. False for a zone the browser doesn't know. */
 export function sameClock(a: string | undefined, b: string | undefined, at = new Date()): boolean {
   try {
