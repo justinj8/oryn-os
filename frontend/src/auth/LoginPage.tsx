@@ -92,7 +92,7 @@ export function LoginPage() {
             </form>
             <p className="mt-6 text-[13px] text-ink-3">
               {HOSTED_DEMO
-                ? "This hosted demo runs entirely in your browser, starting from a recording of one business. Any password works. Run it locally to see a second, fully isolated business."
+                ? "This hosted demo runs entirely in your browser, starting from a recording of one business. Any password works until you change one. Run it locally to see a second, fully isolated business."
                 : "Every demo account uses the password oryn-demo. This runs on your machine only."}
             </p>
             <div className="mt-5 flex flex-wrap gap-2 lg:hidden">

@@ -161,8 +161,9 @@ async function accept({ body }: Req): Promise<S["JoinedOut"]> {
 // ---- API keys -------------------------------------------------------------------------------------------
 
 function addKey({ body }: Req): S["ApiKeyCreated"] {
-  const secret = `oryn_demo_${uuid().replace(/-/g, "")}`;
-  const key = db.keys.put({ id: uuid(), name: String(body.name || "Key"), prefix: secret.slice(0, 14), created_at: now(), last_used_at: null, revoked_at: null });
+  const prefix = uuid().slice(0, 8);
+  const secret = `oryn_${prefix}_${uuid().replace(/-/g, "")}`;
+  const key = db.keys.put({ id: uuid(), name: String(body.name || "Key"), prefix, created_at: now(), last_used_at: null, revoked_at: null });
   audit("api_key.created", "api_key", key.id, null, { name: key.name });
   return { ...key, key: secret };
 }

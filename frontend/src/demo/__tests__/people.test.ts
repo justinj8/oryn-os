@@ -96,3 +96,12 @@ test("the log can be read by subject, by person and a page at a time", async () 
   for (const line of await log()) expect(line).not.toMatch(/undefined|null|\w\.\w+ed\b|Someone|\bit$/);
   expect((await get<S["AuditPage"]>("/api/audit", { limit: 200 })).next_cursor).toBeNull();
 });
+
+test("a new API key is shown once, and listed by its start", async () => {
+  await signIn("owner");
+  const made = await post<S["ApiKeyCreated"]>("/api/api-keys", { name: "Website" });
+  expect(made.key).toMatch(new RegExp(`^oryn_${made.prefix}_\\w{20,}$`));
+  const [listed] = await get<S["ApiKeyOut"][]>("/api/api-keys");
+  expect(listed).toMatchObject({ name: "Website", prefix: made.prefix, last_used_at: null });
+  expect(JSON.stringify(listed)).not.toContain(made.key);
+});
