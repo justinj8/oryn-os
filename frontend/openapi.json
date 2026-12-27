@@ -2048,6 +2048,191 @@
         }
       }
     },
+    "/api/approvals/{approval_id}/conversation": {
+      "get": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "Conversation",
+        "operationId": "conversation_api_approvals__approval_id__conversation_get",
+        "parameters": [
+          {
+            "name": "approval_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Approval Id"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The first message you have, to get the ones before it",
+              "title": "Before"
+            },
+            "description": "The first message you have, to get the ones before it"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Tenant-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WaitingChat"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/approvals/{approval_id}/reply": {
+      "post": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "Reply",
+        "description": "Answer a waiting customer, on the channel they used. The chat stays with people until the request is decided.",
+        "operationId": "reply_api_approvals__approval_id__reply_post",
+        "parameters": [
+          {
+            "name": "approval_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Approval Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Tenant-Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplyIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/webhooks/{tenant_slug}/events/{event_type}": {
       "post": {
         "tags": [
@@ -4321,6 +4506,316 @@
         "responses": {
           "204": {
             "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agents/{agent_id}/pause": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Pause Agent",
+        "description": "Stop it before its next action. Its work waits, customers go to a person, and practice still works.",
+        "operationId": "pause_agent_api_agents__agent_id__pause_post",
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Agent Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Tenant-Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PauseIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agents/{agent_id}/resume": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Resume Agent",
+        "description": "What was waiting for it carries on by itself.",
+        "operationId": "resume_agent_api_agents__agent_id__resume_post",
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Agent Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Tenant-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agents/pause": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Pause Every Agent",
+        "operationId": "pause_every_agent_api_agents_pause_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Tenant-Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PauseIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AgentOut"
+                  },
+                  "title": "Response Pause Every Agent Api Agents Pause Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agents/resume": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Resume Every Agent",
+        "operationId": "resume_every_agent_api_agents_resume_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Tenant-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AgentOut"
+                  },
+                  "title": "Response Resume Every Agent Api Agents Resume Post"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -8503,6 +8998,39 @@
             "type": "boolean",
             "title": "Enabled"
           },
+          "paused_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paused At"
+          },
+          "paused_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paused By"
+          },
+          "paused_reason": {
+            "type": "string",
+            "title": "Paused Reason",
+            "default": ""
+          },
+          "waiting_runs": {
+            "type": "integer",
+            "title": "Waiting Runs",
+            "default": 0
+          },
           "updated_at": {
             "type": "string",
             "format": "date-time",
@@ -8676,6 +9204,7 @@
               "ok",
               "pending_approval",
               "escalated",
+              "with_person",
               "ended"
             ],
             "title": "Status"
@@ -8788,69 +9317,6 @@
           "practice_runs"
         ],
         "title": "AgentStats"
-      },
-      "AgentStep": {
-        "properties": {
-          "id": {
-            "type": "string",
-            "pattern": "^[a-z0-9_\\-]{1,40}$",
-            "title": "Id"
-          },
-          "next": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Next"
-          },
-          "type": {
-            "type": "string",
-            "const": "agent",
-            "title": "Type",
-            "default": "agent"
-          },
-          "role": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9_]{1,31}$",
-            "title": "Role"
-          },
-          "goal": {
-            "type": "string",
-            "title": "Goal"
-          },
-          "on_failure": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/FailurePolicy"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "model": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Model"
-          }
-        },
-        "type": "object",
-        "required": [
-          "id",
-          "role",
-          "goal"
-        ],
-        "title": "AgentStep"
       },
       "AgentUsage": {
         "properties": {
@@ -9878,6 +10344,52 @@
         ],
         "title": "Change"
       },
+      "ChatLine": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "said_by": {
+            "type": "string",
+            "enum": [
+              "customer",
+              "agent",
+              "person"
+            ],
+            "title": "Said By"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "sent_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Sent At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "said_by",
+          "text",
+          "sent_at"
+        ],
+        "title": "ChatLine"
+      },
       "Check": {
         "properties": {
           "name": {
@@ -10867,6 +11379,7 @@
               "ok",
               "pending_approval",
               "escalated",
+              "with_person",
               "ended"
             ],
             "title": "Status"
@@ -11216,6 +11729,11 @@
               "out"
             ],
             "title": "Direction"
+          },
+          "from_person": {
+            "type": "boolean",
+            "title": "From Person",
+            "default": false
           },
           "text": {
             "type": "string",
@@ -11657,7 +12175,7 @@
           },
           "branches": {
             "items": {
-              "$ref": "#/components/schemas/AgentStep"
+              "$ref": "#/components/schemas/oryn__workflows__dsl__AgentStep"
             },
             "type": "array",
             "maxItems": 5,
@@ -11758,6 +12276,18 @@
           "count"
         ],
         "title": "PathGroup"
+      },
+      "PauseIn": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 300,
+            "title": "Reason",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "PauseIn"
       },
       "PolicySet": {
         "properties": {
@@ -11928,6 +12458,28 @@
         ],
         "title": "ReadyMessage",
         "description": "A message a step can send as it is. ``{{first_name}}`` and the like are filled in when it's sent."
+      },
+      "ReplyIn": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Text"
+          },
+          "message_id": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Message Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text",
+          "message_id"
+        ],
+        "title": "ReplyIn"
       },
       "ResultOut": {
         "properties": {
@@ -13876,6 +14428,11 @@
             "type": "string",
             "format": "date-time",
             "title": "Sent At"
+          },
+          "from_person": {
+            "type": "boolean",
+            "title": "From Person",
+            "default": false
           }
         },
         "type": "object",
@@ -14105,6 +14662,68 @@
         ],
         "title": "WaitStep"
       },
+      "WaitingChat": {
+        "properties": {
+          "conversation_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Conversation Id"
+          },
+          "channel": {
+            "type": "string",
+            "title": "Channel"
+          },
+          "address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address"
+          },
+          "can_reply": {
+            "type": "boolean",
+            "title": "Can Reply"
+          },
+          "owes_reply": {
+            "type": "boolean",
+            "title": "Owes Reply"
+          },
+          "agent_did": {
+            "items": {
+              "$ref": "#/components/schemas/oryn__services__waiting_chat__AgentStep"
+            },
+            "type": "array",
+            "title": "Agent Did"
+          },
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/ChatLine"
+            },
+            "type": "array",
+            "title": "Messages"
+          },
+          "more": {
+            "type": "boolean",
+            "title": "More"
+          }
+        },
+        "type": "object",
+        "required": [
+          "conversation_id",
+          "channel",
+          "address",
+          "can_reply",
+          "owes_reply",
+          "agent_did",
+          "messages",
+          "more"
+        ],
+        "title": "WaitingChat"
+      },
       "WorkflowDefinition": {
         "properties": {
           "name": {
@@ -14118,7 +14737,7 @@
             "items": {
               "oneOf": [
                 {
-                  "$ref": "#/components/schemas/AgentStep"
+                  "$ref": "#/components/schemas/oryn__workflows__dsl__AgentStep"
                 },
                 {
                   "$ref": "#/components/schemas/ConditionStep"
@@ -14139,7 +14758,7 @@
               "discriminator": {
                 "propertyName": "type",
                 "mapping": {
-                  "agent": "#/components/schemas/AgentStep",
+                  "agent": "#/components/schemas/oryn__workflows__dsl__AgentStep",
                   "approval": "#/components/schemas/ApprovalStep",
                   "condition": "#/components/schemas/ConditionStep",
                   "notify": "#/components/schemas/NotifyStep",
@@ -14523,6 +15142,93 @@
           "definition"
         ],
         "title": "PreviewIn"
+      },
+      "oryn__services__waiting_chat__AgentStep": {
+        "properties": {
+          "what": {
+            "type": "string",
+            "title": "What"
+          },
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "what",
+          "ok",
+          "at"
+        ],
+        "title": "AgentStep"
+      },
+      "oryn__workflows__dsl__AgentStep": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9_\\-]{1,40}$",
+            "title": "Id"
+          },
+          "next": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next"
+          },
+          "type": {
+            "type": "string",
+            "const": "agent",
+            "title": "Type",
+            "default": "agent"
+          },
+          "role": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{1,31}$",
+            "title": "Role"
+          },
+          "goal": {
+            "type": "string",
+            "title": "Goal"
+          },
+          "on_failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FailurePolicy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "role",
+          "goal"
+        ],
+        "title": "AgentStep"
       }
     }
   }
