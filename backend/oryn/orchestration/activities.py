@@ -234,7 +234,7 @@ class OrynActivities:
         return waiting
 
     # ------------------------------------------------------------------ approvals
-    async def _email_deciders(self, inp: RequestApprovalInput | UpdateApprovalInput) -> None:
+    async def _email_deciders(self, inp: RequestApprovalInput | UpdateApprovalInput | FlagForHumanInput) -> None:
         if inp.time_offset_seconds == 0:
             await tell_soon(inp.tenant_id, self.settings)
 
@@ -485,6 +485,7 @@ class OrynActivities:
             return HandOver()
         about = {"kind": request.kind.value, "description": request.description, "min_role": request.min_role.value}
         await self._publish("approval.requested", inp.tenant_id, inp.run_id, {"approval_id": str(request.id), **about})
+        await self._email_deciders(inp)
         return HandOver(held=True, approval_id=request.id)
 
     @activity.defn(name="end_hand_over")
