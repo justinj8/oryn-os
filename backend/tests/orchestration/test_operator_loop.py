@@ -100,6 +100,16 @@ async def decide(h, a: Approval, approved: bool = True, response: dict | None = 
     )
 
 
+async def taken_up(h, a: Approval) -> None:
+    async def poll() -> None:
+        while True:
+            if str(a.id) not in await h.query(OrynRunWorkflow.pending_approval_ids):
+                return
+            await asyncio.sleep(0.05)
+
+    await asyncio.wait_for(poll(), 15)
+
+
 async def thread_keys() -> list[str]:
     async with owner_session() as s:
         return sorted((await s.execute(select(AgentThread.step_key))).scalars().all())
@@ -189,6 +199,33 @@ async def test_retry_is_told_what_the_failed_attempt_already_did(temporal_env, t
         assert (await h.result()).status == RunStatus.completed
     note = await first_message("work#2")
     assert "Already done by an earlier attempt" in note and "crm.upsert_contact" in note
+
+
+async def test_every_attempt_is_told_what_all_the_earlier_ones_did(temporal_env, tenant, acts) -> None:
+    """The third attempt only heard about the second, so it did again what the first had done."""
+
+    def sales(ctx, m):
+        attempt = int(ctx.step_key.partition("#")[2] or 1)
+        if attempt == 4:
+            return FINISH
+        if attempt < 3 and turns(m) == 0:
+            return ("crm.upsert_contact", {"name": "Dana", "email": f"dana{attempt}@example.com"})
+        return ("control.escalate_to_human", {"reason": f"reason {attempt}"})
+
+    acts = with_llm(acts, Roles({"sales": sales}))
+    async with worker(temporal_env.client, acts):
+        h, _ = await start(temporal_env.client, tenant, flow(agent("work", on_failure={"retries": 1, "then": "ask"})))
+        for n in (2, 3):  # the first retry is automatic; a person asks for the others
+            a = await pending_request(h)
+            await decide(h, a, response={"choice": "retry"}, comment=f"note after {n}")
+            await taken_up(h, a)
+        assert (await h.result()).status == RunStatus.completed
+    third, fourth = await first_message("work#3"), await first_message("work#4")
+    for told in (third, fourth):
+        assert all(x in told for x in ("reason 1", "reason 2", "note after 2"))
+        assert told.count("Already done by an earlier attempt") == 2
+        assert "dana1@example.com" in told and "dana2@example.com" in told
+    assert "reason 3" in fourth and "note after 3" in fourth
 
 
 async def test_goto_jumps_to_a_fallback_step(temporal_env, tenant, acts) -> None:

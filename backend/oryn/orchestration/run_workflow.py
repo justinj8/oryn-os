@@ -255,15 +255,11 @@ class OrynRunWorkflow:
             keys.append((MemoryScope.contact, f"contact:{phone}"))
         return keys
 
-    def _done_notes(self, step_key: str) -> list[str]:
-        """What an attempt (and agents it handed off to) already changed, so a retry doesn't redo it."""
+    def _done_notes(self, attempts: list[str]) -> list[str]:
+        """What earlier attempts (and agents they handed off to) already changed, so a retry doesn't redo it."""
         assert self.inp
-        prefix = f"{self.inp.run_id}:{step_key}"
-        done = [
-            a
-            for a in self.executed
-            if a.idempotency_key.startswith(prefix + ":") or a.idempotency_key.startswith(prefix + ".")
-        ]
+        prefixes = tuple(f"{self.inp.run_id}:{key}{end}" for key in attempts for end in ":.")
+        done = [a for a in self.executed if a.idempotency_key.startswith(prefixes)]
         return [f"Already done by an earlier attempt (don't repeat it): {a.tool} → {_short(a.result)}" for a in done]
 
     # ------------------------------------------------------------------ budgets
@@ -537,8 +533,10 @@ class OrynRunWorkflow:
         jump to. Raises ``_Stop`` when the run should end."""
         assert self.inp
         n, notes = 1, list[str]()
+        attempts, past = list[str](), list[str]()  # every earlier one: a retry only knows what it's told here
         while True:
             key = step_id if n == 1 else f"{step_id}#{n}"
+            attempts.append(key)
             try:
                 await attempt(key, notes)
                 return None
@@ -560,9 +558,9 @@ class OrynRunWorkflow:
                 },
                 status="error",
             )
-            prior = [f"A previous attempt at this task ended with: {failure.summary}", *self._done_notes(key)]
+            past.append(f"Attempt {n} at this task ended with: {failure.summary}")
             if n <= policy.retries:
-                n, notes = n + 1, prior
+                n, notes = n + 1, [*past, *self._done_notes(attempts)]
                 continue
             if policy.then == "stop":
                 raise _Stop(failure.status, failure.summary, failure.error)
@@ -587,7 +585,9 @@ class OrynRunWorkflow:
                 raise _Stop(RunStatus.cancelled, "Run cancelled while waiting for a decision.")
             choice = (r.response or {}).get("choice") if r.approved else "stop"
             if choice == "retry":
-                n, notes = n + 1, prior + ([f"Note from the team: {r.comment}"] if r.comment else [])
+                if r.comment:
+                    past.append(f"Note from the team: {r.comment}")
+                n, notes = n + 1, [*past, *self._done_notes(attempts)]
                 continue
             if choice == "skip":
                 by = "as chosen for this rehearsal" if self.inp.practice else "decided by a person"
