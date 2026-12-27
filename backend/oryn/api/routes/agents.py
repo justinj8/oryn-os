@@ -1,11 +1,14 @@
 import fnmatch
 import uuid
+from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio.client import Client
 
 from oryn.agents.drafting import AgentDraftResult, draft_agent
@@ -28,8 +31,10 @@ from oryn.models import (
     User,
     agent_key_from,
 )
+from oryn.observability.bus import LiveEvent, get_event_bus
 from oryn.orchestration.client import get_task_queue, temporal_client
 from oryn.services import agents as svc
+from oryn.services import pausing
 from oryn.tools.registry import default_registry
 
 router = APIRouter(prefix="/api", tags=["agents"])
@@ -75,10 +80,15 @@ class AgentOut(BaseModel):
     max_tokens_per_run: int
     max_cost_usd_per_run: Decimal
     enabled: bool
+    # While it's paused its steps wait, and customers in a chat with it go to a person.
+    paused_at: datetime | None = None
+    paused_by: str | None = None  # their name
+    paused_reason: str = ""
+    waiting_runs: int = 0  # how many runs are waiting for it to be resumed
     updated_at: datetime
 
     @classmethod
-    def of(cls, a: Agent) -> "AgentOut":
+    def of(cls, a: Agent, paused_by: str | None = None, waiting_runs: int = 0) -> "AgentOut":
         return cls(
             id=a.id,
             name=a.name,
@@ -94,8 +104,27 @@ class AgentOut(BaseModel):
             max_tokens_per_run=a.max_tokens_per_run,
             max_cost_usd_per_run=a.max_cost_usd_per_run,
             enabled=a.enabled,
+            paused_at=a.paused_at,
+            paused_by=paused_by,
+            paused_reason=a.paused_reason or "",
+            waiting_runs=waiting_runs,
             updated_at=a.updated_at,
         )
+
+
+async def _agents_out(s: AsyncSession, agents: Sequence[Agent]) -> list[AgentOut]:
+    who = {a.paused_by for a in agents if a.paused_by}
+    names = dict((await s.execute(select(User.id, User.name).where(User.id.in_(who)))).tuples().all()) if who else {}
+    waiting = await pausing.runs_waiting(s)
+    return [AgentOut.of(a, names.get(a.paused_by) if a.paused_by else None, waiting.get(a.id, 0)) for a in agents]
+
+
+async def _agent_out(s: AsyncSession, a: Agent) -> AgentOut:
+    return (await _agents_out(s, [a]))[0]
+
+
+class PauseIn(BaseModel):
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)] = ""
 
 
 class AgentIn(BaseModel):
@@ -228,7 +257,7 @@ class AgentVersionOut(BaseModel):
 @router.get("/agents", response_model=list[AgentOut])
 async def list_agents(ctx: TenantContext = Depends(require_role(Role.viewer))) -> list[AgentOut]:
     async with tenant_session(ctx.tenant_id) as s:
-        return [AgentOut.of(a) for a in (await s.execute(select(Agent).order_by(Agent.name))).scalars()]
+        return await _agents_out(s, (await s.execute(select(Agent).order_by(Agent.name))).scalars().all())
 
 
 @router.get("/agents/templates", response_model=list[TemplateOut])
@@ -262,7 +291,7 @@ async def get_agent(agent_id: uuid.UUID, ctx: TenantContext = Depends(require_ro
         a = await s.get(Agent, agent_id)
         if a is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "agent not found")
-        return AgentOut.of(a)
+        return await _agent_out(s, a)
 
 
 @router.post("/agents", response_model=AgentOut, status_code=201)
@@ -306,7 +335,7 @@ async def update_agent(
         await s.flush()
         await s.refresh(a)
         await svc.record_version(s, a, ctx.user_id, body.note)
-        return AgentOut.of(a)
+        return await _agent_out(s, a)
 
 
 @router.delete("/agents/{agent_id}", status_code=204)
@@ -335,6 +364,77 @@ async def _agent(s, agent_id: uuid.UUID) -> Agent:
     if a is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "agent not found")
     return a
+
+
+async def _changed(ctx: TenantContext, agents: Sequence[AgentOut]) -> None:
+    for a in agents:
+        data = {"agent_id": str(a.id), "paused": a.paused_at is not None}
+        await get_event_bus().publish(LiveEvent(type="agent.updated", tenant_id=ctx.tenant_id, data=data))
+
+
+@router.post("/agents/{agent_id}/pause", response_model=AgentOut)
+async def pause_agent(
+    agent_id: uuid.UUID, body: PauseIn, ctx: TenantContext = Depends(require_role(Role.operator))
+) -> AgentOut:
+    """Stop it before its next action. Its work waits, customers go to a person, and practice still works."""
+    async with tenant_session(ctx.tenant_id) as s:
+        a = await _agent(s, agent_id)
+        await pausing.pause(s, ctx, a, body.reason)
+        await s.flush()
+        await s.refresh(a)
+        out = await _agent_out(s, a)
+    await _changed(ctx, [out])
+    return out
+
+
+@router.post("/agents/{agent_id}/resume", response_model=AgentOut)
+async def resume_agent(
+    agent_id: uuid.UUID,
+    ctx: TenantContext = Depends(require_role(Role.operator)),
+    client: Client = Depends(temporal_client),
+) -> AgentOut:
+    """What was waiting for it carries on by itself."""
+    async with tenant_session(ctx.tenant_id) as s:
+        a = await _agent(s, agent_id)
+        await pausing.resume(s, ctx, a)
+        await s.flush()
+        await s.refresh(a)
+        out = await _agent_out(s, a)
+    await pausing.wake_up(client, ctx.tenant_id)
+    await _changed(ctx, [out])
+    return out
+
+
+@router.post("/agents/pause", response_model=list[AgentOut])
+async def pause_every_agent(body: PauseIn, ctx: TenantContext = Depends(require_role(Role.admin))) -> list[AgentOut]:
+    async with tenant_session(ctx.tenant_id) as s:
+        agents = (await s.execute(select(Agent).where(Agent.enabled.is_(True)).order_by(Agent.name))).scalars().all()
+        for a in agents:
+            await pausing.pause(s, ctx, a, body.reason)
+        await s.flush()
+        for a in agents:
+            await s.refresh(a)
+        out = await _agents_out(s, agents)
+    await _changed(ctx, out)
+    return out
+
+
+@router.post("/agents/resume", response_model=list[AgentOut])
+async def resume_every_agent(
+    ctx: TenantContext = Depends(require_role(Role.admin)), client: Client = Depends(temporal_client)
+) -> list[AgentOut]:
+    async with tenant_session(ctx.tenant_id) as s:
+        paused = select(Agent).where(Agent.paused_at.is_not(None)).order_by(Agent.name)
+        agents = (await s.execute(paused)).scalars().all()
+        for a in agents:
+            await pausing.resume(s, ctx, a)
+        await s.flush()
+        for a in agents:
+            await s.refresh(a)
+        out = await _agents_out(s, agents)
+    await pausing.wake_up(client, ctx.tenant_id)
+    await _changed(ctx, out)
+    return out
 
 
 @router.get("/agents/{agent_id}/usage", response_model=list[svc.AgentUsage])
@@ -405,7 +505,7 @@ async def restore_version(
         if await svc.record_version(s, a, ctx.user_id, f"Restored version {version}") is None:
             raise HTTPException(status.HTTP_409_CONFLICT, f"it's already the same as version {version}")
         await record_audit(s, ctx, "agent.restored", "agent", a.id, after={"version": version})
-        return AgentOut.of(a)
+        return await _agent_out(s, a)
 
 
 @router.get("/models", response_model=list[ModelOut])

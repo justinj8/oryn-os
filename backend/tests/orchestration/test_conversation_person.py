@@ -6,15 +6,12 @@ import uuid
 import pytest
 from sqlalchemy import select
 
-from oryn.api.deps import TenantContext
 from oryn.core.db import owner_session
-from oryn.core.tenancy import Role
-from oryn.models import Approval, Conversation, Outcome, RequestKind, Run, SbMessage, User
+from oryn.models import Approval, Conversation, Outcome, RequestKind, Run, SbMessage
 from oryn.orchestration.conversation_workflow import CONNECTING, PERSON_WILL_REPLY, ConversationWorkflow, UserMessage
 from oryn.services.approvals import DecisionError, decide
 from oryn.services.conversations import send_message
 from oryn.services.replies import reply_to_customer
-from tests.factories import make_membership, make_user
 from tests.fakes import PairedLLM
 from tests.orchestration.test_operator_loop import Roles, with_llm
 from tests.orchestration.wf_helpers import worker
@@ -32,13 +29,6 @@ def _support(ctx, messages) -> tuple[str, dict]:
 @pytest.fixture
 def llm():
     return PairedLLM(Roles({"support": _support, "scheduler": _support}))
-
-
-@pytest.fixture
-async def priya(tenant) -> TenantContext:
-    user: User = await make_user("priya@acme.test", name="Priya Shah")
-    await make_membership(tenant, user, Role.operator)
-    return TenantContext(tenant_id=tenant.id, user_id=user.id, role=Role.operator, via="user")
 
 
 async def say(env, tenant, text: str, channel: str = "chat", ext: str = "s1", **kw):

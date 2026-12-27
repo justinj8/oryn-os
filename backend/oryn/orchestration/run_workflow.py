@@ -12,9 +12,11 @@ question, a spent budget or a failed step each become a typed request for a pers
 
 import asyncio
 import contextlib
+import uuid
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from decimal import Decimal
+from functools import partial
 from typing import Any
 
 from temporalio import workflow
@@ -40,6 +42,7 @@ with workflow.unsafe.imports_passed_through():
         RunResult,
         RunState,
         SpanEventInput,
+        WaitForAgentInput,
     )
     from oryn.orchestration.retry import (
         ACTION_RETRY,
@@ -100,6 +103,7 @@ class OrynRunWorkflow:
         self.outcomes: list[OutcomeType] = []
         self.summaries: list[str] = []
         self.cancel_requested = False
+        self.agents_resumed = 0  # wakes the steps that wait for a paused agent
         self.stop_waiting = False  # cancelled: a wait step ends now instead of sleeping to its end
         self.inp: RunInput | None = None
         # Roles that already finished their work because another agent handed off to them. When the
@@ -125,6 +129,10 @@ class OrynRunWorkflow:
         self.cancel_requested = True
         # Checked here rather than at the wait, so a run already asleep when this shipped wakes up too.
         self.stop_waiting = workflow.patched("cancel-ends-wait")
+
+    @workflow.signal
+    def agent_resumed(self) -> None:
+        self.agents_resumed += 1
 
     @workflow.query
     def get_state(self) -> RunState:
@@ -258,6 +266,25 @@ class OrynRunWorkflow:
         self.cost += out.cost_usd
         return out
 
+    def _woken_since(self, heard: int) -> bool:
+        return self.agents_resumed != heard or self.cancel_requested
+
+    async def _until_resumed(self, step_key: str, agent_id: uuid.UUID) -> None:
+        """A paused agent's step waits, however long that takes. There's no timer, so waiting for weeks doesn't fill
+        the history; the recovery loop makes up for a wake-up that got lost."""
+        wait = WaitForAgentInput(**self._base, step_key=step_key, agent_id=agent_id)
+        heard = self.agents_resumed
+        try:
+            while await self._quick(OrynActivities.wait_for_agent, wait):
+                await workflow.wait_condition(partial(self._woken_since, heard))
+                heard = self.agents_resumed
+                if self.cancel_requested:
+                    await self._quick(OrynActivities.wait_for_agent, wait.model_copy(update={"over": True}))
+                    raise _Stop(RunStatus.cancelled, "Run cancelled while waiting for a paused agent.")
+        except asyncio.CancelledError:  # a parallel branch stopped the run
+            await self._quick(OrynActivities.wait_for_agent, wait.model_copy(update={"over": True}))
+            raise
+
     # ------------------------------------------------------------------ agent steps
     async def _agent(
         self,
@@ -386,6 +413,11 @@ class OrynRunWorkflow:
                     )
                 else:
                     resume = ActionOutcome(approved=False, comment=decision.comment, tool_call_id=p.tool_call_id)
+                continue
+
+            if out.status == "paused" and out.agent_id:
+                await self._until_resumed(step_key, out.agent_id)
+                resume = None  # the agent already has it
                 continue
 
             if out.status == "over_budget":

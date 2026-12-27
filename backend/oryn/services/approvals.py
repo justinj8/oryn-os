@@ -21,6 +21,7 @@ from oryn.policies.approval import ProposedAction, WorkflowPolicies, evaluate_ap
 from oryn.policies.edits import EditError, apply_edits
 from oryn.services.decision_rules import blocked_reason, deciders, is_own_sign_off
 from oryn.services.handovers import DONE, HAND_BACK
+from oryn.services.pausing import paused
 from oryn.tools.registry import ToolArgsError, default_registry
 
 MAX_ANSWER_CHARS = 2000
@@ -119,6 +120,9 @@ async def _resolve(
         _only(kind, given, {"choice"})
         if choice not in (a.options or []):
             raise _unprocessable("Hand the chat back to the agent, or close it as done. To answer the customer, reply.")
+        agent = a.requested_by_agent_id if choice == HAND_BACK else None
+        if agent and (why := await paused(s, agent)):
+            raise DecisionError(409, f"{why.rstrip('.')}. Resume it first, or answer the customer yourself.")
         return True, {"choice": choice}
     _only(kind, given, set())  # gate, budget: a plain yes or no
     return approved, None

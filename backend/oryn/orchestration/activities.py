@@ -29,6 +29,7 @@ from oryn.llm.types import LLMProvider
 from oryn.memory.embeddings import HashingEmbedder
 from oryn.memory.store import MemoryStore
 from oryn.models import (
+    Agent,
     Approval,
     ApprovalStatus,
     Conversation,
@@ -64,9 +65,10 @@ from oryn.orchestration.models import (
     SchedulePlan,
     SpanEventInput,
     UpdateApprovalInput,
+    WaitForAgentInput,
 )
 from oryn.orchestration.templates import TEAM_TEMPLATES, is_known, notification_scope, render
-from oryn.services import handovers
+from oryn.services import handovers, pausing
 from oryn.services.run_records import add_up, already_done
 from oryn.tools.registry import ToolArgsError, ToolContext, ToolRegistry, default_registry
 from oryn.workflows.dsl import CUSTOMER, recipient_role
@@ -207,6 +209,28 @@ class OrynActivities:
                     await add_up(s, run)
         except Exception as e:
             log.warning("run.add_up_failed", run_id=str(run_id), error=str(e))
+
+    @activity.defn(name="wait_for_agent")
+    async def wait_for_agent(self, inp: WaitForAgentInput) -> bool:
+        """Shows that a run is waiting for a paused agent. False once it doesn't have to any more."""
+        sink = self._sink(inp.tenant_id, inp.run_id, inp.time_offset_seconds)
+        async with tenant_session(inp.tenant_id) as s:
+            span = await pausing.waiting_step(s, inp.run_id, inp.agent_id, inp.step_key)
+            agent = await s.get(Agent, inp.agent_id)
+        if span is None and agent and not inp.over:
+            what = {"step": inp.step_key, "reason": agent.paused_reason}
+            span = await sink.start(SpanKind.wait, f"Waiting for {agent.name} to be resumed", what, None, agent.id)
+        # Asked after the wait can be seen: whoever resumes the agent from now on finds this run and wakes it.
+        async with tenant_session(inp.tenant_id) as s:
+            waiting = not inp.over and await pausing.paused(s, inp.agent_id) is not None
+        if span and not waiting:
+            await sink.end(span, {"resumed": not inp.over})
+        async with tenant_session(inp.tenant_id) as s:
+            run = await s.get(Run, inp.run_id, with_for_update={"key_share": True})
+            if run and run.ended_at is None:
+                run.outcome_summary = await pausing.waiting_for(s, inp.run_id)
+        await self._publish("run.updated", inp.tenant_id, inp.run_id, {"status": run.status.value if run else None})
+        return waiting
 
     # ------------------------------------------------------------------ approvals
     @activity.defn(name="request_approval")

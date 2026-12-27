@@ -172,6 +172,12 @@ class EndHandOverInput(_TenantRun):
     because: str | None = None  # why the request closes itself; None when a person has settled it
 
 
+class WaitForAgentInput(_TenantRun):
+    agent_id: uuid.UUID
+    step_key: str
+    over: bool = False  # the run no longer needs this agent (it was cancelled)
+
+
 class SpanEventInput(_TenantRun):
     kind: str
     name: str
@@ -209,6 +215,7 @@ class PrepareScheduledRunInput(BaseModel):
 
 
 class PreparedRun(BaseModel):
-    outcome: str  # started | skipped | skipped_overlap | missed | finished | no_target | workflow_off | stale
+    # started | skipped | skipped_overlap | missed | finished | no_target | workflow_off | agent_paused | stale
+    outcome: str
     workflow_id: str | None = None
     run_input: RunInput | None = None

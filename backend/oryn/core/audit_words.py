@@ -44,6 +44,8 @@ def _said(facts: Facts) -> str:
 _WORDS: dict[str, Callable[[str, Facts, Facts], str]] = {
     "agent.created": lambda n, b, a: f"created the agent {n}",
     "agent.updated": lambda n, b, a: _changed(n, a),
+    "agent.paused": lambda n, b, a: f"paused {n}" + (f": “{a['reason']}”" if a.get("reason") else ""),
+    "agent.resumed": lambda n, b, a: f"resumed {n}",
     "agent.deleted": lambda n, b, a: f"deleted the agent {n}",
     "agent.restored": lambda n, b, a: f"put {n} back to version {a.get('version')}",
     "agent.practiced": lambda n, b, a: f"asked {n} to practice: “{a.get('goal')}”",

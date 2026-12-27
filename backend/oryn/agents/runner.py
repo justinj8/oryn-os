@@ -43,6 +43,7 @@ from oryn.models import (
 from oryn.observability.clock import OffsetClock
 from oryn.observability.sink import SpanSink
 from oryn.services.handovers import while_away
+from oryn.services.pausing import paused
 from oryn.tools.registry import ToolRegistry
 
 __all__ = [
@@ -201,6 +202,8 @@ async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
             select(AgentThread).where(AgentThread.run_id == inp.run_id, AgentThread.step_key == inp.step_key)
         )
     ).scalar_one_or_none()
+    if thread is None and not inp.practice and (why := await paused(s, agent.id)):
+        return AgentStepOutput(status="paused", summary=why, agent_id=agent.id)  # it starts when it's back
     memories: list[Memory] | None = None  # recalled once, when the step starts; then they're in its messages
     fresh = thread is None
     if thread is None:

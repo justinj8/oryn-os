@@ -346,7 +346,7 @@ class ConversationWorkflow:
         await self._hand_to_person(out.summary, text, out.agent_id)
         if self.person and self.inp and self.inp.channel == "voice":
             return AgentReply(text=WILL_CALL_BACK, status="escalated")
-        if out.status in ("escalated", "over_budget"):
+        if out.status in ("escalated", "over_budget", "paused"):
             return AgentReply(text=CONNECTING, status="escalated")
         return AgentReply(text=SOMETHING_WRONG, status="escalated")
 
@@ -535,7 +535,13 @@ class ConversationWorkflow:
             else:
                 outcome = ActionOutcome(approved=False, comment=result.comment, tool_call_id=p.tool_call_id)
             try:
-                follow = await self._settle(who, await self._agent(who, None, resume=outcome), None)
+                told = await self._agent(who, None, resume=outcome)
+                if told.status == "paused":  # the customer hears what was decided even so
+                    await self._hand_to_person(told.summary, agent_id=told.agent_id)
+                    text = CONNECTING if question else _told_plainly(outcome)
+                    follow = AgentReply(text=text, status="escalated")
+                else:
+                    follow = await self._settle(who, told, None)
             except ActivityError as e:
                 # The agent can't pass the decision on, so say it plainly and get a person to pick this up.
                 if not workflow.patched("decision-told-without-the-agent"):

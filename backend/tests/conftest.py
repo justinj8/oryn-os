@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import text
 
 from tests.dbutil import migrate_fresh, truncate_all
-from tests.world import acts, invoice, run_row, tenant  # noqa: F401  (shared fixtures)
+from tests.world import acts, invoice, priya, run_row, tenant  # noqa: F401  (shared fixtures)
 
 
 @pytest.fixture(scope="session", autouse=True)
