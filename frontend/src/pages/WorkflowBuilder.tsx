@@ -32,7 +32,7 @@ function Builder({ workflowId, draftKey }: { workflowId?: string; draftKey: stri
   const nav = useNavigate();
   const qc = useQueryClient();
   const { draft, update, discard, restored } = useDraft(draftKey);
-  const { text, result, edited } = draft;
+  const { text, built, result, edited } = draft;
   const [tab, setTab] = useState<Tab>("graph");
   const [selected, setSelected] = useState<string | null>(null);
   const [asking, setAsking] = useState<"rebuild" | "archive" | null>(null);
@@ -51,17 +51,19 @@ function Builder({ workflowId, draftKey }: { workflowId?: string; draftKey: stri
   };
   const build = useMutation({
     mutationFn: (t: string) => api.post<S["DraftOut"]>("/api/workflows/draft", { text: t, workflow_id: workflowId ?? null }),
-    onSuccess: (r) => {
+    onSuccess: (r, t) => {
       // Nothing understood: say so, but keep what's already there.
-      update(r.definition ? { result: r, edited: null, handled: [] } : { result: r }, version);
+      update(r.definition ? { result: r, built: t, edited: null, handled: [] } : { result: r, built: edited && built }, version);
       setSelected(null);
     },
   });
   const save = useMutation({
-    mutationFn: (d: Definition) =>
-      workflowId
-        ? api.post<S["WorkflowDetail"]>(`/api/workflows/${workflowId}/versions`, { definition: d, source_text: text })
-        : api.post<S["WorkflowDetail"]>("/api/workflows", { definition: d, source_text: text }),
+    mutationFn: (d: Definition) => {
+      const body = { definition: d, source_text: built ?? existing.data?.source_text ?? null }; // never words it wasn't built from
+      return workflowId
+        ? api.post<S["WorkflowDetail"]>(`/api/workflows/${workflowId}/versions`, body)
+        : api.post<S["WorkflowDetail"]>("/api/workflows", body);
+    },
     onSuccess: (w) => {
       toast(workflowId ? `Saved version ${w.current_version}` : `Created “${w.name}”`);
       setSelected(null);
@@ -109,6 +111,12 @@ function Builder({ workflowId, draftKey }: { workflowId?: string; draftKey: stri
       : errors.length
         ? `${errors.length} problem${errors.length > 1 ? "s" : ""} to fix before saving`
         : "Your changes aren't saved yet";
+  const unbuilt =
+    built !== null && text.trim() !== built.trim()
+      ? "The description has changed since this draft was built, and the draft doesn't follow the new words. Saving keeps the draft and the description it was built from. To use the new words, build it again."
+      : built === null && text.trim()
+        ? "The description you typed hasn't been built, so saving doesn't use it or keep it."
+        : null;
   const start = () => {
     setAsking(null);
     build.mutate(text);
@@ -318,7 +326,10 @@ function Builder({ workflowId, draftKey }: { workflowId?: string; draftKey: stri
                     <LeftOut items={leftOut} onHandled={(t) => update({ handled: [...draft.handled, t] })} />
                     <Findings findings={edited ? checked?.findings : result?.findings} />
                     <Notice role="status" className="mb-0">
-                      <span className="flex-1">{status}</span>
+                      <span className="flex-1 basis-60">
+                        {status}
+                        {unbuilt && <span className="mt-1 block text-ink-2">{unbuilt}</span>}
+                      </span>
                       {edited && (
                         <Button
                           size="sm"
