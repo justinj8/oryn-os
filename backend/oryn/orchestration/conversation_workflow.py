@@ -58,6 +58,7 @@ IDLE_WITH_A_PERSON = timedelta(days=1)
 # A customer left waiting is brought to more people's attention: after an hour, then after two more.
 TELL_MORE_PEOPLE_AFTER = (timedelta(hours=1), timedelta(hours=2))
 MAX_TURNS_PER_RUN = 50
+MAX_TURNS_WITH_A_PERSON = 500  # a restart waits until the person who has the chat is done with it, up to here
 # Every SEGMENT_TURNS turns the agent starts a fresh thread seeded with a short recap, so prompts stay
 # bounded without editing past messages (which would invalidate preserved thinking blocks).
 SEGMENT_TURNS = 15
@@ -150,6 +151,7 @@ class ConversationWorkflow:
         self.ending: str | None = None  # why the chat ended with a person still on it
         self.changes = 0  # wakes the main loop when something it times has moved
         self.closed = False
+        self.restarts_when_quiet = False  # chats that restarted at 50 turns whatever was going on replay that way
         self.cancels = 0
         self.cancelled = False
 
@@ -603,8 +605,11 @@ class ConversationWorkflow:
             if self.changes != seen and self._busy() and not self.closed:
                 continue
             if self.turns >= MAX_TURNS_PER_RUN and not (self.closed and workflow.patched("ended-means-ended")):
+                self.restarts_when_quiet = workflow.patched("restart-only-when-quiet")
                 await workflow.wait_condition(workflow.all_handlers_finished)
                 if self._settled() is not None:
+                    continue
+                if self.restarts_when_quiet and not self._restart_due():  # a message just now changed that
                     continue
                 recent = dict(list(self.replies.items())[-20:])
                 workflow.continue_as_new(
@@ -647,7 +652,14 @@ class ConversationWorkflow:
 
     def _something_to_do(self, seen: int) -> bool:
         new = self.changes != seen or self._settled() is not None
-        return self.closed or new or (self.turns >= MAX_TURNS_PER_RUN and not self._busy())
+        return self.closed or new or self._restart_due()
+
+    def _restart_due(self) -> bool:
+        """A long history starts over, but not while someone is deciding something or a person has the chat: what
+        they do next would land on a chat that no longer knows about it."""
+        held = self.person is not None and self.restarts_when_quiet
+        limit = MAX_TURNS_WITH_A_PERSON if held else MAX_TURNS_PER_RUN
+        return self.turns >= limit and not self.closed and not self._busy()
 
     def _settled(self) -> ApprovalDecisionSignal | None:
         """What the person who has this chat decided to do with it, once they have."""

@@ -9,9 +9,18 @@ from sqlalchemy import select
 from oryn.core.db import owner_session
 from oryn.llm.replay.provider import ReplayProvider
 from oryn.models import AgentThread, Approval, Conversation, Outcome, RequestKind, Run, SbInvoice, SbMessage
-from oryn.orchestration.conversation_workflow import CONNECTING, PERSON_WILL_REPLY, ConversationWorkflow, UserMessage
+from oryn.orchestration.client import get_task_queue
+from oryn.orchestration.conversation_workflow import (
+    CONNECTING,
+    MAX_TURNS_PER_RUN,
+    MAX_TURNS_WITH_A_PERSON,
+    PERSON_WILL_REPLY,
+    ConversationInput,
+    ConversationWorkflow,
+    UserMessage,
+)
 from oryn.services.approvals import DecisionError, decide
-from oryn.services.conversations import send_message
+from oryn.services.conversations import get_or_create_conversation, send_message
 from oryn.services.replies import reply_to_customer
 from tests.fakes import PairedLLM
 from tests.orchestration.test_operator_loop import Roles, with_llm
@@ -372,15 +381,49 @@ async def test_a_reply_after_someone_else_closed_it_is_refused(temporal_env, ten
     assert e.value.status_code == 409 and "wasn't sent" in e.value.detail
 
 
-async def test_a_long_held_chat_carries_on_in_a_new_execution(temporal_env, tenant, acts, llm, priya) -> None:
-    """At 50 messages the history restarts; who has the chat must survive that."""
+async def _started_at(env, tenant, turns: int):
+    conv, run, role = await get_or_create_conversation(tenant.id, "chat", "s1")
+    inp = ConversationInput(
+        tenant_id=tenant.id, conversation_id=conv.id, run_id=run.id, channel="chat", agent_role=role, turns=turns
+    )
+    return await env.client.start_workflow(
+        ConversationWorkflow.run, inp, id=conv.temporal_workflow_id, task_queue=get_task_queue()
+    )
+
+
+async def test_a_long_chat_restarts_its_history_once_the_person_is_done_with_it(
+    temporal_env, tenant, acts, llm, priya
+) -> None:
     c = temporal_env.client
     async with worker(c, with_llm(acts, llm)):
-        await say(temporal_env, tenant, "I want a person")
-        h = await handle(temporal_env)
+        h = await _started_at(temporal_env, tenant, MAX_TURNS_PER_RUN - 2)
         first = (await h.describe()).run_id
-        for i in range(50):
+        await say(temporal_env, tenant, "I want a person")
+        for i in range(5):
             assert (await say(temporal_env, tenant, f"line {i}")).status == "with_person"
+        assert (await h.describe()).run_id == first
+        a = await request()
+        await reply_to_customer(c, priya, a.id, "Still here", "m1")
+        await say(temporal_env, tenant, "ok")
+        await decide(c, priya, a.id, True, None, choice="hand_back")
+        await hears("Agent: ok")
+
+        async def restarted() -> bool:
+            return (await h.describe()).run_id != first
+
+        await until(restarted)
+        assert (await say(temporal_env, tenant, "thanks")).text == "Agent: thanks"
+
+
+async def test_a_very_long_held_chat_carries_on_in_a_new_execution(temporal_env, tenant, acts, llm, priya) -> None:
+    """A history can't grow for ever, so in the end it restarts; who has the chat must survive that."""
+    c = temporal_env.client
+    async with worker(c, with_llm(acts, llm)):
+        h = await _started_at(temporal_env, tenant, MAX_TURNS_WITH_A_PERSON - 2)
+        first = (await h.describe()).run_id
+        await say(temporal_env, tenant, "I want a person")
+        assert (await say(temporal_env, tenant, "hello?")).status == "with_person"
+        assert (await say(temporal_env, tenant, "are you there?")).status == "with_person"
         assert (await h.describe()).run_id != first
         a = await request()
         await reply_to_customer(c, priya, a.id, "Still here", "m1")
