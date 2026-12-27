@@ -265,6 +265,8 @@ body {
   font-feature-settings: "tnum" 1;
 }
 
+/* Every blur below is written prefixed first: given the other order, the build keeps only Safari's and Chrome gets none. */
+
 /* A card: raised glass on the scene, with a bright rim along the top edge where light catches it. */
 @utility card {
   /* In a grid, wide content scrolls or wraps inside the card instead of pushing it past the edge of a phone. */
@@ -272,15 +274,15 @@ body {
   background: var(--group);
   border-radius: 18px;
   box-shadow: inset 0 0 0 1px var(--rim), inset 0 1px 0 var(--edge), 0 0 0 0.5px var(--hair), var(--glass-shadow);
-  backdrop-filter: var(--blur);
   -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
 }
 
 /* A frosted pane: the sidebar, toolbars, list and inspector panes, the website's sections. */
 @utility glass {
   background: var(--pane);
-  backdrop-filter: var(--blur);
   -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
 }
 
 /* A pane that floats over the scene with a gap around it, like a window. Pair with glass. */
@@ -292,8 +294,8 @@ body {
 /* Menus, popovers and dialogs: denser glass that reads over anything. */
 @utility material {
   background: var(--material);
-  backdrop-filter: var(--blur);
   -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
 }
 
 /* Text set straight on the scene, with no glass behind it: a soft halo keeps it legible over any light. */
