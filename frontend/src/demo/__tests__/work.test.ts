@@ -23,6 +23,30 @@ test("a practice run works on the details it's given and changes nothing", async
   expect((await get<S["AgentStats"]>(`/api/agents/${id}/stats`)).practice_runs).toBe(1);
 });
 
+test("every agent can be tried on the goal it comes with", async () => {
+  const agents = await get<S["AgentOut"][]>("/api/agents");
+  const goals = await get<S["TemplateOut"][]>("/api/agents/templates");
+  const endings: Record<string, string> = {};
+  for (const a of agents) {
+    const { run_id } = await post<S["PracticeOut"]>(`/api/agents/${a.id}/practice`, { goal: goals.find((t) => t.id === a.role)!.example_goal, details: {} });
+    const r = await finished(run_id);
+    endings[a.key] = `${r.status}: ${r.outcome_summary}`;
+  }
+  expect(endings).toMatchObject({
+    sales: "completed: Lead Dana Reyes not yet qualified (budget $0); added to nurture.",
+    scheduler: expect.stringMatching(/^completed: Booked Dana Reyes for /),
+    support: expect.stringMatching(/^completed: Answered from /),
+    ops: expect.stringMatching(/^completed: Sent \d payment reminders/),
+    reporting: expect.stringMatching(/^completed: Weekly report delivered/),
+  });
+  // And so can one made from any template.
+  for (const t of goals) {
+    const a = await post<S["AgentOut"]>("/api/agents", { ...t, key: `my_${t.id}`, name: `My ${t.name}`, system_prompt: t.instructions });
+    const { run_id } = await post<S["PracticeOut"]>(`/api/agents/${a.id}/practice`, { goal: t.example_goal, details: {} });
+    expect(await finished(run_id)).toMatchObject({ status: "completed", outcome_summary: expect.not.stringContaining("there") });
+  }
+});
+
 test("an agent's tests run and are marked, on what's saved or on unsaved changes", async () => {
   const id = await agentId("support");
   const t = await post<S["TestOut"]>(`/api/agents/${id}/tests`, {

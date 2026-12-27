@@ -54,7 +54,7 @@ function choice(text: string): number | null {
 
 function sales(st: State): Move {
   const t = st.trigger;
-  if (!t.name && !t.email && !t.phone) return outreach(st);
+  if (!t.name && !t.email && !t.phone && st.tools.includes("messaging.send_email")) return outreach(st);
   const { email = null, phone = null } = t;
   const name = String(t.name ?? "there");
   const budget = Number(t.budget_usd ?? 0);
@@ -121,6 +121,7 @@ const taken = (booked: Call | undefined) => !!result(booked).error;
 function scheduler(st: State): Move {
   if (talking(st)) return schedulerTalking(st);
   const c = who(st);
+  const customer = c.name === "there" ? "new customer" : c.name;
   const tries = turn(st).filter((x) => x.name === "calendar.book");
   const booked = tries[tries.length - 1];
   // Look again when a slot went to someone else: the openings have changed.
@@ -128,13 +129,13 @@ function scheduler(st: State): Move {
   if (!booked || taken(booked)) {
     const [s] = slotsFound(last(st, "calendar.find_slots")).filter((x) => !tries.some((b) => b.args.starts_at === x.starts_at));
     if (!s || tries.length > 2) return escalate("No availability in the next 5 business days.");
-    return move("calendar.book", { title: `Consultation: ${c.name}`, starts_at: s.starts_at, ends_at: s.ends_at, contact_id: c.id });
+    return move("calendar.book", { title: `Consultation: ${customer}`, starts_at: s.starts_at, ends_at: s.ends_at, contact_id: c.id });
   }
   const when = spoken(String(result(booked).starts_at));
   const body = `Hi ${first(c.name)}, you're booked for ${when}. Reply to this ${c.email ? "email" : "text"} to reschedule.`;
   if (c.email && !last(st, "messaging.send_email")) return move("messaging.send_email", { to: c.email, body, subject: "Your appointment is confirmed" });
   if (!c.email && c.phone && !last(st, "messaging.send_sms")) return move("messaging.send_sms", { to: c.phone, body });
-  return finish(`Booked ${c.name} for ${when}.`, { reply: `You're booked for ${when}.`, outcome: "meeting_booked", outcome_value_usd: Number(st.blackboard.deal_amount_usd ?? 0) });
+  return finish(`Booked ${c.name === "there" ? "a visit" : c.name} for ${when}.`, { reply: `You're booked for ${when}.`, outcome: "meeting_booked", outcome_value_usd: Number(st.blackboard.deal_amount_usd ?? 0) });
 }
 
 function schedulerTalking(st: State): Move {

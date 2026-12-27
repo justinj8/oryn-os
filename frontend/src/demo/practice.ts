@@ -12,7 +12,10 @@ type Expectation = S["Expectation"];
 function about(goal: string, details: Json): Json {
   if (Object.keys(details).length) return details;
   const c = db.contacts.all().find((x) => goal.toLowerCase().includes(x.name.toLowerCase()));
-  return c ? { name: c.name, email: c.email, phone: c.phone, company: c.company, ...c.attributes } : {};
+  if (c) return { name: c.name, email: c.email, phone: c.phone, company: c.company, ...c.attributes };
+  // Someone new: "Qualify Dana Reyes, who wants a heat pump installed, and propose a quote."
+  const [, name, need] = /^\w+ ([A-Z][\w'-]+ [A-Z][\w'-]+)\b(?:, who wants an? ([\w -]+))?/.exec(goal) ?? [];
+  return name ? { name, ...(need && { need }) } : {};
 }
 
 function practise(a: Agent, title: string, goal: string, details: Json, changes?: Partial<Agent>): Run {
