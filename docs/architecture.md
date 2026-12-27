@@ -73,6 +73,11 @@ that changes something is a row in `agent_versions`. `POST /api/agents/{id}/prac
 simulated results, would-be approvals and questions become decision spans, and the run (`kind =
 "practice"`) is left out of metrics and the run list. See [ADR 0007](adr/0007-agent-keys-and-practice-runs.md).
 
+### Who hears what an agent says
+In a conversation the reply an agent finishes with goes to the customer. In a workflow nobody is there to read it, so an
+agent working on a ticket writes to the customer with its messaging tools, and its instructions say so. The built-in
+Support agent can send email for this. A note left with a decision goes to the agent, which may pass it on; the page says so.
+
 ### Agent tests
 An agent's tests (`agent_tests`) are a goal, what came in, and expectations. `POST
 /api/agents/{id}/tests/run` creates a suite and one practice run per test; `changes`, when given, travel
@@ -177,6 +182,8 @@ and returns the reply synchronously. A pending approval returns a holding reply 
 follow-up is delivered over the channel when the decision comes in.
 
 ### A person takes over a chat
+Why it works this way: [ADR 0010](adr/0010-a-person-takes-the-chat.md).
+
 When a chat needs a person, `flag_for_human` opens one `customer` request for it (`services/handovers.py`) and answers
 `held`. Only then does the workflow hold the chat: the agent stays quiet, the customer hears once that a person will
 reply, and what they write is stored and shown in the request. An idle chat doesn't end while someone owes a reply.
