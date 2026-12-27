@@ -27,6 +27,8 @@ export const FACTS: Record<string, [yes: string, no: string]> = {
   "blackboard.vip": ["the customer is a VIP", "the customer isn't a VIP"],
 };
 export const AMOUNTS: Record<string, string> = { "trigger.budget_usd": "the budget", "trigger.amount_usd": "the amount" };
+/** How a sentence starts when it already says what it follows from. */
+const JOINED = /^(?:then |otherwise, |unless |either way, |whether or not |if [^,]+ fails, |if the run is still going, |and so on)/;
 const MAX_SENTENCES = 60; // a hand-made graph can cross itself; a page of prose is already too much
 
 export const dollars = (n: number) => `$${n.toLocaleString("en-US", Number.isInteger(n) ? {} : { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -35,7 +37,7 @@ const sentence = (text: string) => text.slice(0, 1).toUpperCase() + text.slice(1
 /** "Qualify the lead" → "qualify the lead", but "KPI report" stays. */
 const lowerFirst = (text: string) => (/^.\p{Lu}/u.test(text) ? text : text.slice(0, 1).toLowerCase() + text.slice(1));
 /** What follows inside a branch: "then" says it belongs to the sentence before it. */
-const then = (sentences: string[]) => sentences.map((x) => (/^(?:then |if |otherwise, |either way, |and so on)/.test(x) ? x : `then ${x}`));
+const then = (sentences: string[]) => sentences.map((x) => (JOINED.test(x) ? x : `then ${x}`));
 
 function field(path: string): string {
   const [where, ...rest] = path.split(".");
@@ -65,6 +67,9 @@ function failure(p: FailurePolicy): string {
   return (["", "it's tried once more, then "][p.retries] ?? `it's tried ${p.retries} more times, then `) + what;
 }
 
+/** Part of a workflow in sentences: whether there's an "if" in it, and whether some runs end in it, before what comes next. */
+type Told = { sentences: string[]; checks: boolean; ends: boolean };
+
 class Reader {
   left = MAX_SENTENCES;
   constructor(
@@ -80,9 +85,9 @@ class Reader {
     const body = (s.message ?? TEMPLATES[s.template!]?.[1] ?? s.template!).replace(/\{\{\s*(?:trigger\.|blackboard\.)?([\w.]+)\s*\}\}/g, (_, x: string) => `[${x.replace(/_/g, " ")}]`);
     return `${sent}: “${body.trim().split(/\s+/).join(" ")}”`;
   }
+  agent = (role: string) => this.names[role] ?? role.replace(/_/g, " ").toLowerCase().replace(/^./, (x) => x.toUpperCase());
   ask(s: FlowStep): string {
-    const name = this.names[s.role!] ?? s.role!.replace(/_/g, " ").toLowerCase().replace(/^./, (x) => x.toUpperCase());
-    return `${name} is asked to ${lowerFirst(s.goal!.trim().replace(/\.+$/, ""))}${s.model ? ` (using ${s.model})` : ""}`;
+    return `${this.agent(s.role!)} is asked to ${lowerFirst(s.goal!.trim().replace(/\.+$/, ""))}${s.model ? ` (using ${s.model})` : ""}`;
   }
   /** One step as sentences without their capital letter or full stop. */
   step(s: FlowStep): string[] {
@@ -92,49 +97,77 @@ class Reader {
     else if (s.type === "wait") out.push(`the run waits ${duration(s.seconds!)}`);
     else if (s.type === "notify") out.push(this.message(s));
     else if (s.type === "approval") out.push(`${ROLE_WORDS[s.min_role!]}${s.min_role === "owner" ? "" : " or above"} has to say yes to “${s.description}” (if they say no, the run ends)`);
-    if (s.on_failure) out.push(`if that fails, ${failure(s.on_failure)}`);
+    const own = (s.branches ?? []).filter((b) => b.on_failure);
+    out.push(...own.map((b) => `if ${this.agent(b.role!)} fails, ${failure(b.on_failure!)}`));
+    if (s.on_failure) out.push(`if ${own.length ? "another of them" : s.type === "parallel" ? "one of them" : "that"} fails, ${failure(s.on_failure)}`);
     return out;
   }
-  reachable(start: string): string[] {
+  /** Every step a run can get to from `start`, itself included, nearest first. */
+  reachable(start: string, avoiding = END): string[] {
     const seen: string[] = [];
     const todo = [start];
     for (let id = todo.shift(); id; id = todo.shift()) {
-      if (id === END || seen.includes(id)) continue;
+      if (id === END || id === avoiding || seen.includes(id)) continue;
       seen.push(id);
       const s = this.at(id);
       todo.push(...(s.type === "condition" ? [s.then!, s.else!] : [nextOf(this.d, id)]));
     }
     return seen;
   }
-  /** Where two branches come back together: the first step on both, or the end. */
-  meets(a: string, b: string): string {
-    const [one, two] = [this.reachable(a), this.reachable(b)];
-    const both = one.filter((x) => two.includes(x));
-    return both.find((x) => both.every((y) => this.reachable(x).includes(y))) ?? END;
+  /** Where two branches come back together, before `stop`. `stop` when there's no such place. */
+  meets(a: string, b: string, stop: string): string {
+    const other = this.reachable(b, stop);
+    for (const x of this.reachable(a, stop).filter((id) => other.includes(id))) {
+      const around = [...this.reachable(a, x), ...this.reachable(b, x)]; // what a run can do without coming past x
+      const after = this.reachable(x);
+      if (!around.includes(stop) && !around.some((id) => after.includes(id))) return x;
+    }
+    return stop;
   }
-  path(start: string, stop: string): string[] {
-    const out: string[] = [];
-    for (let id = start; id !== END && id !== stop; ) {
-      if (this.left-- <= 0) return [...out, "and so on; the diagram has the rest"];
+  /** What happens from `start` until `stop`. A run that ends before it is said to end. */
+  path(start: string, stop: string): Told {
+    const out: Told = { sentences: [], checks: false, ends: false };
+    for (let id = start; id !== stop; ) {
+      if (this.left <= 0) {
+        out.sentences.push("and so on; the diagram has the rest");
+        return out;
+      }
+      if (id === END) {
+        out.sentences.push("the run ends");
+        out.ends = true;
+        return out;
+      }
+      this.left--;
       const s = this.at(id);
       if (s.type !== "condition") {
-        out.push(...this.step(s));
+        out.sentences.push(...this.step(s));
         id = nextOf(this.d, id);
         continue;
       }
-      const join = this.meets(s.then!, s.else!);
-      const outer = join !== END ? join : stop;
-      const [yes, no] = [this.path(s.then!, outer), this.path(s.else!, outer)];
-      const when = conditionWords(s.if!);
-      // When both branches meet again, "either way, …" says what happens to the one with no steps.
-      const ends = outer === END ? ["the run ends"] : join === stop ? ["it goes straight on"] : [];
-      if (yes.length) out.push(`if ${when}, ${yes[0]}`, ...then(yes.slice(1)), ...(no.length ? no : ends).slice(0, 1).map((x) => `otherwise, ${x}`), ...then(no.slice(1)));
-      else if (no.length) out.push(`if ${when}, ${ends[0] ?? "it goes straight on"}`, `otherwise, ${no[0]}`, ...then(no.slice(1)));
-      if (join !== END && join !== stop) {
-        const rest = this.path(join, stop);
-        return rest.length ? [...out, `either way, ${rest[0]}`, ...then(rest.slice(1))] : out;
+      const join = this.meets(s.then!, s.else!, stop);
+      const [yes, no] = [this.path(s.then!, join), this.path(s.else!, join)];
+      if (!yes.sentences.length && !no.sentences.length) {
+        id = join; // it goes on the same either way
+        continue;
       }
-      id = join;
+      const when = conditionWords(s.if!);
+      const nothing = join === END ? "the run ends" : "it goes straight on";
+      // "Otherwise" and "either way" go with the nearest "if". Past another one, name the check again.
+      const other = yes.checks ? `unless ${when}` : "otherwise";
+      let both = yes.checks || no.checks ? `whether or not ${when}` : "either way";
+      if (join === stop && stop === END && yes.sentences.length && !yes.checks && !yes.ends && no.sentences.length > 1) yes.sentences.push("the run ends"); // or the "then …" after "otherwise" sounds like it's for everyone
+      const did = yes.sentences.length ? yes.sentences : [nothing];
+      const didnt = no.sentences.length ? no.sentences : join === stop ? [nothing] : [];
+      out.checks = true;
+      out.sentences.push(`if ${when}, ${did[0].startsWith("if ") ? "then " : ""}${did[0]}`, ...then(did.slice(1)));
+      if (didnt.length) out.sentences.push(`${other}, ${didnt[0]}`, ...then(didnt.slice(1))); // or "either way, …" says it
+      out.ends ||= yes.ends || no.ends;
+      if (join === stop) return out;
+      const rest = this.path(join, stop);
+      if (yes.ends || no.ends) both = both === "either way" ? "if the run is still going" : `${both}, if the run is still going`;
+      if (rest.sentences.length) out.sentences.push(`${both}, ${rest.sentences[0]}`, ...then(rest.sentences.slice(1)));
+      out.ends ||= rest.ends;
+      return out;
     }
     return out;
   }
@@ -166,6 +199,17 @@ function rules(d: Definition): string[] {
 
 /** The workflow in sentences, in the order things happen. `names` is agent key → name. Assumes it has no errors. */
 export function explain(d: Definition, names: Record<string, string>, tz: string): string[] {
-  const did = new Reader(d, names).path(d.steps[0]?.id ?? END, END);
-  return [...[start(d, tz) + (did.length ? `, ${did[0]}` : ""), ...did.slice(1)].map(sentence), ...rules(d)];
+  const reader = new Reader(d, names);
+  const first = d.steps[0]?.id ?? END;
+  const did = reader.path(first, END).sentences;
+  const told = [start(d, tz) + (did.length ? `, ${did[0]}` : ""), ...did.slice(1)];
+  const usual = new Set(reader.reachable(first));
+  for (const { on_failure } of d.steps) {
+    const goto = on_failure?.goto;
+    if (!goto || usual.has(goto)) continue;
+    for (const id of reader.reachable(goto)) usual.add(id);
+    const after = reader.path(goto, END).sentences;
+    told.push(`after a jump to '${goto}', ${after[0]}`, ...then(after.slice(1)));
+  }
+  return [...told.map(sentence), ...rules(d)];
 }

@@ -6,12 +6,13 @@
  * __tests__/builder.test.ts holds it to answers recorded from the real one.
  */
 import type { S } from "@/api/client";
+import { APPROVER, aboutMoney, advice, adviceOnly, alreadyDoes, asked, cannotRead, isWork, moneyRules, onceApproved, oneAction, onePerson, roleOf, titleOf, type Asked, type MoneyRule } from "./asked";
 import type { Cadence } from "./cadence";
 import { closest } from "./closest";
 import { read as readDefinition } from "./definitions";
 import type { Definition, FailurePolicy, FlowStep } from "./flow";
 import { knownModel } from "./models";
-import { COUNT, DURATION, MAX_WAIT, MONEY, capital, condition, message, money, seconds, timetable, type Cond } from "./phrases";
+import { CHECK_IN, COUNT, DURATION, MAX_WAIT, MONEY, NAMED, capital, condition, message, money, seconds, timetable, type Cond } from "./phrases";
 import type { Json } from "./world";
 
 /** Prompts shown in the builder (backend/oryn/builder/examples.py, for this company's trade). */
@@ -37,9 +38,10 @@ const EVENT_NAMES: Record<string, string> = {
   "schedule.monthly": "Monthly schedule",
   "schedule.interval": "Repeating schedule",
 };
+/** Who such work usually goes to; a schedule's goes to reporting. */
+const USUAL_AGENT: Record<string, string> = { "lead.created": "sales", "ticket.created": "support", "invoice.overdue": "ops", "call.received": "support", "email.received": "support", "message.received": "support" };
 const NOUN_EVENTS: Record<string, string> = { lead: "lead.created", ticket: "ticket.created", call: "call.received", email: "email.received", message: "message.received", text: "message.received" };
 const ROLES: Record<string, string> = { sales: "sales", support: "support", scheduling: "scheduler", scheduler: "scheduler", reporting: "reporting", ops: "ops", operations: "ops", billing: "ops" };
-const APPROVER: Record<string, S["Role"]> = { manager: "operator", operator: "operator", admin: "admin", owner: "owner" };
 
 const rx = (source: string, flags = "i") => new RegExp(source, flags);
 const NOUN = "(?<noun>lead|ticket|call|email|message|text)(?:\\s+message)?";
@@ -59,46 +61,36 @@ const TOGETHER = rx(`^(?:have|ask|let|get)\\s+(?<who>the\\s+${NAME}\\s+agent(?:,
 const IF_NOT = /,?\s*\b(?:otherwise|or else|else|if not)\b\s*,?\s*/i;
 const ONLY_IF = /^(?<head>.+?),?\s+(?<kw>unless|but only if|only if|if|as long as)\s+(?<cond>.+)$/i;
 
-const PERSON = "manager|admin|owner|operator";
-const A = "(?:a|an|the|our|any)\\s+";
-const YES = "(?:approval|sign[- ]?off|permission|go[- ]ahead|ok|okay)";
-const BEFORE = "(?:\\s+(?:first|(?<link>before|to|for)\\s+(?<what>.+)))?$";
-const APPROVALS = [
-  `^(?:get|require|request|obtain|need|wait for)\\s+(?:${A})?(?<who>${PERSON})(?:'s?|s'?)?\\s+${YES}${BEFORE}`,
-  `^(?:get|require|request|obtain|need|wait for)\\s+(?:an?\\s+|the\\s+)?${YES}\\s+from\\s+${A}(?<who>${PERSON})${BEFORE}`,
-  `^ask\\s+${A}(?<who>${PERSON})\\s+for\\s+(?:an?\\s+|their\\s+)?${YES}${BEFORE}`,
-  `^(?:have|let|ask|get)\\s+${A}(?<who>${PERSON})\\s+(?:to\\s+)?(?:approve|sign off on|ok)(?:\\s+(?<what>.+))?$`,
-  `^${A}(?<who>${PERSON})\\s+(?:must|has to|needs to|should)\\s+(?:approve|sign off on|ok)(?:\\s+(?<what>.+))?$`,
-  `^(?:get|require|request)\\s+(?:an?\\s+)?${YES}${BEFORE}`,
-].map((s) => rx(s));
-const APPROVAL_OTHER = rx(`^(?:get|require|request|wait for)\\s+.*\\b${YES}\\b`);
-
-/** "over 10%", "of at least $200", "$200 or more" */
-const line = (n: string) => `(?:\\s+(?:over|above|of more than|more than|greater than|bigger than)\\s+(?<over>${n})|\\s+(?:of\\s+)?(?:at least\\s+(?<least>${n})|(?<ormore>${n})\\s+or\\s+(?:more|over|above)))?`;
-const DISCOUNTS = `(?:any\\s+|a\\s+|the\\s+)?(?<kind>discount)s?${line("\\d+(?:\\.\\d+)?\\s*%")}`;
-const REFUNDS = `(?:any\\s+|a\\s+|the\\s+)?(?<kind>refund)s?${line("\\$?\\s?(?:\\d+(?:\\.\\d+)?)\\s?(?:k)?\\b")}`;
-const GIVING = "(?:offering|giving|applying|approving|making|issuing|processing|sending)\\s+(?:them\\s+|customers?\\s+|anyone\\s+)?";
-const ASK_FIRST = `^(?:(?:ask|check with)\\s+${A}(?<who>${PERSON})\\s+(?:first\\s+)?|(?:get|require)\\s+(?:${A})?(?<who2>${PERSON})(?:'s?|s'?)?\\s+${YES}\\s+|(?:get|require)\\s+${YES}\\s+from\\s+${A}(?<who3>${PERSON})\\s+)before\\s+${GIVING}`;
-const NEVER = "^(?:never|don'?t|do not)\\s+(?:offer|give|apply|issue|approve|process|make)\\s+(?:them\\s+|customers?\\s+|anyone\\s+)?";
-const WITHOUT = `\\s+without\\s+(?:(?:asking|checking with|(?:approval|permission) from)\\s+${A}(?<who>${PERSON})|${A}(?<who2>${PERSON})'?s'?\\s+${YES})$`;
-const POLICIES = [DISCOUNTS, REFUNDS].flatMap((what) => [rx(`${ASK_FIRST}${what}$`), rx(`${NEVER}${what}${WITHOUT}`)]);
 const WAIT = rx(`^(?:wait|pause|hold(?: off)?)\\s+(?:for\\s+)?(?<time>${DURATION})$`);
 const AFTER = rx(`^(?:(?:after|in)\\s+(?<time>${DURATION})|(?<later>${DURATION})\\s+(?:later|after that))\\b,?\\s*(?<rest>.*)$`, "is");
 const IN_A_WHILE = rx(`^(?<head>.+?),?\\s+(?:(?:after|in)\\s+(?<time>${DURATION})|(?<later>${DURATION})\\s+later)$`, "is");
-const FAILURE = rx(`^if\\s+(?:(?:the\\s+)?(?<role>${NAME})\\s+agent|(?<it>it|that|this step)|(?<any>anything))\\s+(?:fails|gets stuck|is stuck|can'?t finish|cannot finish|escalates|goes wrong)\\s*,?\\s*(?<action>.+)$`, "is");
+const FAILURE = rx(
+  `^if\\s+(?:(?<some>they|both(?:\\s+of\\s+them)?|(?:either|one|any)(?:\\s+(?:agent|step)|\\s+of\\s+(?:them|those|the\\s+\\w+))?)|(?:the\\s+)?(?<role>${NAME})\\s+agent|(?<it>it|that|this step)|(?<any>anything))\\s+` +
+    "(?:fails?|gets? stuck|(?:is|are) stuck|can'?t finish|cannot finish|escalates?|goes wrong)\\s*,?\\s*(?<action>.+)$",
+  "is",
+);
 const USING = /,?\s+(?:using|with|on)\s+(?<model>(?:open\/)?[a-z][\w.:-]*\d[\w.:-]*)$/i;
 const RETRY = /^(?:try again|retry(?: it)?)(?:\s+(?<count>once|twice|(?<n>\d)\s+times))?$/i;
 const ASK = /^ask\s+(?:a|an|the)\s+(?<who>manager|admin|owner)(?:\s+what to do)?$/i;
 const SKIP = /^(?:skip it|skip the step|skip that step|move on|carry on|continue)$/i;
-const STOP = /^(?:stop|stop the run|end the run|give up)$/i;
+const HERE = "(?:\\s+it)?\\s+(?:there|here|the (?:run|workflow))";
+const STOP = rx(`^(?:stop(?:${HERE})?|(?:end|finish)${HERE}|give up)$`);
+const NOTHING = /^(?:do nothing|don'?t do anything|do not do anything)(?:\s+(?:else|more))?$/i;
+const AMOUNT = /\b(?:over|above|under|below|more than|less than|at least|of|up to)\s+\$?\d[\d.]*\s*[k%]?.*$/i;
 const LIMIT = rx(`^(?:spend at most|spend no more than|don'?t spend more than|do not spend more than|keep (?:each|every|the) run under|cap (?:each|every) run at)\\s+${MONEY}(?:\\s+(?:per|a|each|on (?:each|a))\\s+run)?$`);
 
-const LINK = /^(?:and then|and|also|next|after that|afterwards?|finally|lastly|first|then|please)\b,?\s+/i;
-const JOIN = /(?<then>,?\s+(?:and\s+)?then\s+|;\s*(?:and\s+)?(?:then\s+)?)|,\s*(?:and\s+)?|\s+(?:and|&)\s+/gi;
+const LINK = /^(?:and then|and|but|also|next|after that|afterwards?|finally|lastly|first|then|please)\b,?\s+/i;
+const JOIN = /(?<then>,?\s+(?:and\s+)?then\s+|;\s*(?:and\s+)?(?:then\s+)?)|,\s*(?:(?:and|but)\s+)?|\s+(?:and|but|&)\s+|(?<bare>(?<=»)\s+)/gi; // the last is 'text them "Thanks" wait 2 days'
 const STARTS_STEP = rx(`^(?:have|ask|let|get|require|request|wait|pause|send|e-?mail|text|notify|tell|alert|spend|if|(?:after|in)\\s+${COUNT})\\b`);
 const GUARD = /^(?:wait|pause|hold|after|once|until|get|require|request|ask|check|make sure|(?:a|an|the)\s+(?:manager|admin|owner)\b)/i;
 const MARKER = /^\s*(?:[-*•\u2013]|\(?\d{1,2}[.)]|step\s+\d+\s*[:.)-])\s+/i;
-const SAYING = /(?:\b(?:saying|that says|with the (?:message|text|words)|which says)\s*:?\s*|(?<=\w)\s*:\s*(?=["“])|(?<=\w)\s+(?=["“]))(?:["“](?<quoted>[^"”]+)["”]|(?<plain>[^\n]+?)(?=(?<=[.!?])(?:\s|$)|,?\s+(?:and\s+)?then\s|\n|$))/gi;
+const SAYING = /(?:\b(?:saying|that says|with the (?:message|text|words)|which says)\s*:?\s*|(?<=\w)\s*:\s*(?=["“])|(?<=\w)\s+(?=["“]))(?:["“](?<quoted>[^"”]+)["”]|['\u2018](?<single>[^\n]+?)'(?!\w)|(?<plain>[^\n]+?)(?=(?<=[.!?])(?:\s|$)|,?\s+(?:and\s+)?then\s|\n|$))/gi;
+
+const WORDS_IF = /^,?\s+(?:unless|but only if|only if|if|as long as)\s+(?<cond>.+)/is;
+const TO_THEM = /\b(?:you|yours?|us|we|our)\b/i; // talking to the customer, not to the builder
+const PROMISE = /\b(?:\w+'ll|will|can|could|would|please|to)\b[^,.;]*$/i; // "we'll check and …"
+const IS_WHEN = /\b(?:is|are|'s|'re|be|due|you)$/i; // "your visit is in 2 days"
+const THOUSANDS = /(?<=\d),(?=\d{3}\b)/g;
 
 const SUGGESTIONS = [
   "have the sales agent qualify the lead",
@@ -123,10 +115,18 @@ const SUGGESTIONS = [
   "spend at most $1 per run",
 ];
 const STARTS = ["When a new lead arrives", "When a new ticket comes in", "When a new call is received", "When a new email comes in", "When a new message comes in", "When an invoice is overdue", "Every Monday at 9am", "Every weekday at 9am"];
+/** Not a step: it ends the branch it's in, and `assemble` takes it out. */
+const ENDS = { id: "end", type: "stop" } as unknown as FlowStep;
+const ends = (step?: FlowStep | Branch) => step === ENDS;
 const MAX_PARTS = 40; // "and"s and commas in one sentence, before it's asked to be split up
+const AFTER_STOP = "This comes after 'stop', and the run has ended by then. Put it before 'stop', or in a sentence of its own if it's for the runs that go on.";
+const IN_AN_IF = "An 'if' inside an 'if' can't be drafted from words. Add it in the step editor.";
+const ONLY_IN_AN_IF = "The run goes on to the next step. To end some runs early, put it in an 'if', like 'if the lead isn't qualified, stop'.";
 const NO_TRIGGER = "Missing trigger — start with 'When …' (e.g. 'When a new lead arrives') or 'Every …'.";
 const CONDITIONS = "'if the lead is qualified', 'if the customer is a VIP' or 'if the budget is over $5,000'";
 
+/** Something the person asked for that the draft doesn't do: their words, and why. */
+type Left = { text: string; reason: string };
 /** What one clause means, before anything is added to the draft. */
 type Read = {
   rule: string;
@@ -134,12 +134,15 @@ type Read = {
   step?: Partial<FlowStep>;
   /** The step's id, made unique when it's added. */
   base?: string;
-  policy?: [kind: string, role: S["Role"], over: number];
+  /** An approval step, and what it is about. */
+  ask?: Asked;
+  /** Who approves which refunds and discounts. */
+  policies?: MoneyRule[];
   limit?: number;
   /** Understood, but can't be done as asked. */
   problem?: string;
   /** Left out of a step that was added. */
-  note?: { text: string; reason: string };
+  notes?: Left[];
   warnings?: string[];
 };
 /** An "if". A gate has no "otherwise": when it isn't true, the run ends there. */
@@ -149,9 +152,13 @@ class Branch {
     public then: FlowStep[],
     public otherwise: FlowStep[] | null = null,
     public gate = false,
+    /** Said as "unless": the steps it leads with are the ones in `otherwise`. */
+    public unless = false,
   ) {}
 }
 type Into = (FlowStep | Branch)[];
+const goalOf = (step: Partial<FlowStep>) => (step.type === "notify" ? (step.channel === "email" ? "email them" : "text them") : (step.goal ?? ""));
+const isOneAction = (step: Partial<FlowStep>) => step.type === "notify" || (step.type === "agent" && oneAction(step.goal!));
 
 const clean = (s: string) => s.trim().replace(/^[.!?;,:]+|[.!?;,:]+$/g, "").trim();
 const spaced = (s: string) => s.trim().split(/\s+/).join(" ");
@@ -182,11 +189,18 @@ class Compiler {
   ids = new Set<string>();
   clauses: S["ClauseMatch"][] = [];
   warnings: string[] = [];
-  leftOut: { text: string; reason: string }[] = [];
+  leftOut: Left[] = [];
   /** Message text, held as «0» while clauses are split. */
   quotes: string[] = [];
+  /** The same, as it was typed: 'saying "Thanks!"'. */
+  typed: string[] = [];
   /** Left-out waits and approvals the next step ignores. */
-  unguarded: { reason: string }[] = [];
+  unguarded: Left[] = [];
+  /** A "stop" outside an "if", until something follows it. */
+  stopped: string | null = null;
+  /** Whether the clause being read starts its sentence, and whether the sentence goes on after it. */
+  leads = true;
+  more = false;
   refunds: [role: string, over: number][] = [];
   reads = new Map<string, Read | null>();
   cuts = new Map<string, RegExpExecArray | null>();
@@ -196,7 +210,7 @@ class Compiler {
     public me: string | null,
   ) {}
 
-  words = (text: string) => text.replace(/«(\d+)»/g, (_, n) => this.quotes[Number(n)]);
+  words = (text: string) => text.replace(/saying «(\d+)»/g, (_, n) => this.typed[Number(n)]);
   saw = (text: string, rule: string | null, step_id: string | null = null) => void this.clauses.push({ text, rule, step_id });
   skip(text: string, reason: string) {
     const left = { text: this.words(clean(text)), reason };
@@ -224,8 +238,22 @@ class Compiler {
     this.ids.add(id);
     return id;
   }
-  agentSteps = () => this.entries.flatMap((e) => (e instanceof Branch ? [...e.then, ...(e.otherwise ?? [])] : [e])).flatMap((s) => (s.type === "parallel" ? s.branches! : [s])).filter((s) => s.type === "agent");
+  /** Every step so far; with `into`, only the ones that can have run before a step added there. */
+  allSteps(into?: Into): FlowStep[] {
+    const out = this.entries.flatMap((e) => (!(e instanceof Branch) ? [e] : into && (into === e.then || into === e.otherwise) ? [] : [...e.then, ...(e.otherwise ?? [])]));
+    if (into && into !== this.entries) out.push(...(into as FlowStep[]).filter((s) => !out.includes(s))); // a branch still being read
+    return out;
+  }
+  agentSteps = (into?: Into) => this.allSteps(into).flatMap((s) => (s.type === "parallel" ? s.branches! : [s])).filter((s) => s.type === "agent");
   booked = () => this.agentSteps().some((a) => a.role === "scheduler");
+
+  /** How to ask for work that didn't say who does it. The agent named is one the workspace has. */
+  giveToAnAgent(text: string): string {
+    if (!isWork(text)) return "";
+    const [usual, has] = [USUAL_AGENT[this.trigger ?? ""] ?? "reporting", [...this.agents.values()]];
+    const who = has.length && !has.includes(usual) ? has[0] : usual;
+    return ` If an agent should do it, say which: 'have the ${who === "ops" ? "billing" : who.replace(/_/g, " ")} agent ${text.slice(0, 1).toLowerCase()}${text.slice(1)}'.`;
+  }
 
   // ---- reading one clause --------------------------------------------------------------------------------------
 
@@ -268,28 +296,20 @@ class Compiler {
   }
 
   readApproval(t: string): Read | null {
-    for (const pattern of APPROVALS) {
-      const m = pattern.exec(t)?.groups;
-      if (!m) continue;
-      const who = (m.who ?? "manager").toLowerCase();
-      const what = clean(m.what ?? "");
-      const about = what && !["it", "this", "that"].includes(what.toLowerCase()) ? ` ${(m.link ?? "for").toLowerCase()} ${what}` : "";
-      return { rule: "approval", text: t, step: { type: "approval", description: `${who === "operator" ? "Manager" : capital(who)} approval${about}`, min_role: APPROVER[who] }, base: "approval" };
-    }
-    return APPROVAL_OTHER.test(t) ? { rule: "approval", text: t, problem: "Requests go to a role, not one person. Say 'get an owner's approval', for example." } : null;
+    const ask = asked(t);
+    if (!ask) return onePerson(t) ? { rule: "approval", text: t, problem: "Requests go to a role, not one person. Say 'get an owner's approval', for example." } : null;
+    if (!aboutMoney(ask.what)) return this.approvalStep(t, ask);
+    const policies = moneyRules(ask); // a rule every agent is held to, never a step
+    return policies ? { rule: "policy", text: t, policies } : { rule: "policy", text: t, problem: cannotRead(ask) };
   }
 
-  readPolicy(t: string): Read | null {
-    for (const pattern of POLICIES) {
-      const m = pattern.exec(t)?.groups;
-      if (!m) continue;
-      const who = m.who ?? m.who2 ?? m.who3;
-      const least = m.least ?? m.ormore;
-      const n = rx(MONEY).exec(m.over ?? least ?? "0")!;
-      const value = money(n[1], n[2]);
-      return { rule: "policy", text: t, policy: [m.kind.toLowerCase(), APPROVER[who.toLowerCase()], least ? Number((value - 0.01).toFixed(2)) : value] }; // rules fire above their line, so "$200 or more" is "over $199.99"
-    }
-    return null;
+  approvalStep(t: string, ask: Asked): Read {
+    const about = ask.what && !["it", "this", "that"].includes(ask.what.toLowerCase()) ? ` ${ask.link} ${ask.what}` : "";
+    const amount = AMOUNT.exec(ask.what)?.[0].trim();
+    const notes = amount
+      ? [{ text: amount, reason: "An approval step asks every time: it can't look at an amount. To ask only for some, put it in an 'if', like 'if the budget is over $5,000, get the owner's approval'." }]
+      : [];
+    return { rule: "approval", text: t, step: { type: "approval", description: `${titleOf(ask)} approval${about}`, min_role: roleOf(ask) }, base: "approval", ask, notes };
   }
 
   readWait(t: string, time: string): Read {
@@ -308,8 +328,9 @@ class Compiler {
   }
 
   readClause(t: string): Read | null {
-    const got = this.readTogether(t) ?? this.readPolicy(t) ?? this.readApproval(t) ?? this.readAgent(t);
+    const got = this.readTogether(t) ?? this.readApproval(t) ?? this.readAgent(t);
     if (got) return got;
+    if (STOP.test(t) || NOTHING.test(t)) return { rule: "stop", text: t, step: ENDS };
     let m = WAIT.exec(t);
     if (m) return this.readWait(t, m.groups!.time);
     if ((m = LIMIT.exec(t))) {
@@ -318,8 +339,9 @@ class Compiler {
     }
     const msg = message(t, this.quotes, this.me, this.trigger, this.booked());
     if (!msg) return null;
-    const note = msg.extra ? { text: this.words(msg.extra), reason: "The ready-made message doesn't say that. Write it yourself with 'saying …'." } : undefined;
-    return { rule: "notify", text: t, step: msg.step, base: `notify_${msg.step.channel}`, problem: msg.why, note };
+    const why = "message" in msg.step ? "The message goes out once, just as you wrote it, so this changes nothing." : "The ready-made message doesn't say that. Write it yourself with 'saying …'.";
+    const problem = msg.unknown ? msg.why! + this.giveToAnAgent(this.words(t)) : msg.why;
+    return { rule: "notify", text: t, step: msg.step.type && msg.step, base: `notify_${msg.step.channel}`, problem, notes: msg.extra ? [{ text: this.words(msg.extra), reason: why }] : [] };
   }
 
   // ---- splitting a sentence ------------------------------------------------------------------------------------
@@ -338,16 +360,32 @@ class Compiler {
       if (m.index < Math.max(start, 1)) continue;
       const [head, tail] = [clean(text.slice(0, m.index)), text.slice(m.index + m[0].length)];
       if (!clean(tail) || !head) continue;
-      if (/^if\b/i.test(tail)) return m;
+      if (m.groups!.bare) {
+        const got = this.read(this.first(tail));
+        if (got && !got.problem) return m;
+        continue;
+      }
+      if (/^if\b/i.test(tail) || this.askedFirst(tail)) return m;
       const first = this.first(tail);
-      const got = this.read(first) ?? this.readWhen(first);
+      let got = this.read(first);
+      if (!got || got.problem) got = this.readWhen(first) ?? got;
       const before = this.read(head)?.rule;
       if (before === "agent" || before === "parallel") {
         // The rest stays in the agent's goal, word for word, unless it's clearly a step of its own.
+        if (CHECK_IN.test(clean(first))) continue; // "call them and follow up with them" is all the agent's work
         if (got && (!got.problem || got.rule !== "notify")) return m;
       } else if (m.groups!.then || got || STARTS_STEP.test(tail)) return m;
     }
     return null;
+  }
+
+  /** "before booking, get a manager's approval" → "get a manager's approval before booking". */
+  askedFirst(text: string): string | null {
+    const m = /^before\s+(?<what>[^,]+),\s*(?<ask>.+)$/is.exec(text)?.groups;
+    if (!m) return null;
+    const ask = clean(this.first(m.ask));
+    const said = `${ask} before ${m.what}`;
+    return asked(ask)?.what || !asked(said) ? null : said + m.ask.slice(ask.length);
   }
 
   first(text: string): string {
@@ -360,9 +398,13 @@ class Compiler {
     const t = clean(text);
     const after = AFTER.exec(t)?.groups;
     if (after) return !after.rest || this.read(after.rest) ? { rule: "wait", text, step: { type: "wait" } } : null;
-    const m = (IN_A_WHILE.exec(t) ?? ONLY_IF.exec(t))?.groups;
-    const got = m ? this.read(m.head) : null;
-    return got?.rule === "agent" ? null : got;
+    const soon = IN_A_WHILE.exec(t)?.groups;
+    const later = soon ? this.read(soon.head) : null;
+    if (later) return later.rule === "agent" ? null : later;
+    const only = ONLY_IF.exec(t)?.groups;
+    const got = only ? this.read(only.head) : null;
+    if (!got || got.rule === "agent" || (got.rule === "notify" && !condition(clean(only!.cond), this.trigger))) return null; // an agent before it can weigh the words itself
+    return got;
   }
 
   // ---- adding to the draft -------------------------------------------------------------------------------------
@@ -372,19 +414,46 @@ class Compiler {
     this.warnings.push(...(read.warnings ?? []));
     const said = this.words(read.text);
     if (read.problem) return this.lose(read.text, read.problem);
-    if (read.policy || read.limit !== undefined) {
+    if (read.policies || read.limit !== undefined) {
       if (inside) return this.lose(read.text, "A rule like this covers every run, so it can't sit inside an 'if'. Give it its own sentence.");
       if (read.limit !== undefined) this.limits.max_cost_usd = read.limit;
-      else if (!this.policy(...read.policy!)) return this.lose(read.text, "The workflow already has a rule for that, and it can hold one line per role.");
+      else if (read.policies!.map((r) => this.policy(r.kind, r.role, r.over)).includes(false)) {
+        const kinds = [...new Set(read.policies!.map((r) => `${r.kind}s`))].join(" and ");
+        return this.lose(read.text, `A workflow holds one rule for ${kinds}. The first one stays, and this one isn't used.`);
+      }
       return this.saw(said, read.rule);
     }
+    if (read.rule === "stop") {
+      if (inside) into.push(ENDS);
+      else this.stopped = read.text;
+      return this.saw(said, "stop");
+    }
+    if (this.stopped && !inside) {
+      this.skip(this.stopped, ONLY_IN_AN_IF);
+      this.stopped = null;
+    }
+    const [before, sure] = read.ask ? this.workAskedAbout(read.ask, into) : [null, true];
+    if (before && !(sure && into[into.length - 1] === before && isOneAction(before))) return this.lose(read.text, tooLate(before));
     const step = { id: this.uid(read.base!), ...read.step } as FlowStep;
     if (step.type === "parallel") step.branches = step.branches!.map((b) => ({ ...b, id: this.uid(b.role!) }));
     this.saw(said, read.rule, step.id);
     for (const x of this.unguarded) x.reason += ` Without it, '${said}' happens straight away.`;
     this.unguarded = [];
-    into.push(step);
-    if (read.note) this.leftOut.push(read.note);
+    into.splice(before ? into.length - 1 : into.length, 0, step);
+    this.leftOut.push(...(read.notes ?? []));
+  }
+
+  /** The earlier step that already does what this yes is about, if there is one, and whether that's certain. */
+  workAskedAbout(ask: Asked, into: Into): [step: FlowStep | null, sure: boolean] {
+    const last = into[into.length - 1];
+    // "Get a manager's approval first, then …" is about what comes next
+    if (ask.link === "first") return [last && !(last instanceof Branch) && !(this.leads && this.more) ? last : null, true];
+    if (!ask.what) return [null, true];
+    for (const step of this.allSteps(into).reverse()) {
+      const found = (step.type === "parallel" ? step.branches!.map(goalOf) : [goalOf(step)]).map((goal) => alreadyDoes(goal, ask));
+      if (found.some((x) => x !== false)) return [step, found.includes(true)];
+    }
+    return [null, true];
   }
 
   policy(kind: string, role: S["Role"], over: number): boolean {
@@ -422,6 +491,17 @@ class Compiler {
       if (rest) this.steps(rest, into);
       return;
     }
+    const once = onceApproved(t);
+    const work = once && this.read(once.what);
+    if (once && work?.step && !work.problem) {
+      const goal = goalOf(work.step);
+      const policies = moneyRules({ ...once, what: goal });
+      if (policies || isOneAction(work.step)) {
+        // "send a quote once the owner approves"
+        this.add(policies ? { rule: "policy", text: t, policies } : this.approvalStep(t, { ...once, what: goal.slice(0, 1).toLowerCase() + goal.slice(1) }), into);
+        return this.add(work, into);
+      }
+    }
     const only = ONLY_IF.exec(t)?.groups;
     const head = only ? this.read(only.head) : null;
     if (only && head && !/\b(?:check|see|ask(?: them)?|find out|know|decide|verify|confirm|determine|tell)$/i.test(only.head)) {
@@ -434,7 +514,7 @@ class Compiler {
         return;
       }
       // An agent can weigh the words itself; a message can't.
-      if (head.rule !== "agent" && head.rule !== "parallel") return this.lose(t, `Didn't understand the condition '${this.words(clean(only.cond))}', so the whole thing was left out. Try ${CONDITIONS}.`);
+      if (head.rule !== "agent" && head.rule !== "parallel") return this.lose(t, cond && into !== this.entries ? IN_AN_IF : `Didn't understand the condition '${this.words(clean(only.cond))}', so the whole thing was left out. Try ${CONDITIONS}.`);
     }
     const soon = IN_A_WHILE.exec(t)?.groups;
     const later = soon ? this.read(soon.head) : null;
@@ -445,14 +525,18 @@ class Compiler {
     const read = this.read(t);
     if (read) return this.add(read, into);
     const said = this.words(t);
-    this.lose(t, `Didn't understand: '${said}' — it was not added.${suggest(said)}`);
+    this.lose(t, `Didn't understand: '${said}' — it was not added.${suggest(said) || this.giveToAnAgent(said)}`);
   }
 
   /** Every clause of a sentence, in order. */
   steps(text: string, into: Into) {
+    let all = into === this.entries;
     for (let rest = clean(text).replace(LINK, ""); rest; rest = clean(rest).replace(LINK, "")) {
-      if (/^if\b/i.test(rest)) return this.if(rest, into);
+      if (ends(into[into.length - 1])) return this.lose(rest, AFTER_STOP);
+      if (/^(?:if|unless)\b/i.test(rest)) return this.if(rest, into);
+      rest = this.askedFirst(rest) ?? rest;
       const cut = this.nextCut(rest);
+      [this.leads, this.more, all] = [all, !!cut, false];
       this.clause(cut ? rest.slice(0, cut.index) : rest, into);
       rest = cut ? rest.slice(cut.index + cut[0].length) : "";
     }
@@ -461,21 +545,33 @@ class Compiler {
   // ---- failures and conditions ---------------------------------------------------------------------------------
 
   /** "If the support agent gets stuck, ask a manager." True if the sentence was handled. */
-  failure(t: string): boolean {
+  failure(t: string, into: Into): boolean {
     const m = FAILURE.exec(t)?.groups;
     if (!m) return false;
-    const policy = whenItFails(m.action);
+    const got = whenItFails(m.action);
     const said = this.words(t);
-    if (!policy) {
+    if (!got) {
       this.lose(t, `Didn't understand what to do when it fails: '${this.words(clean(m.action))}' — try 'ask a manager', 'try again once', 'skip it' or 'stop'.`);
       return true;
     }
+    const [policy, unused] = got;
     if (m.any) {
       this.onFailure = policy;
+      this.leftOut.push(...unused);
       this.saw(said, "on_failure");
       return true;
     }
-    let agents = this.agentSteps();
+    let agents = this.agentSteps(into);
+    const last = this.allSteps(into).filter((s) => s.type === "agent" || s.type === "parallel").pop();
+    if (/^both/i.test(m.some ?? "")) {
+      this.lose(t, "What to do is decided as soon as one of them fails. Say 'if one of them fails, …'.");
+      return true;
+    }
+    if ((m.some || m.it) && last?.type === "parallel") agents = [last];
+    else if (m.some && agents.length > 1) {
+      this.lose(t, "I can't tell which steps this is about. Say 'if the sales agent fails, …' or 'if anything fails, …'.");
+      return true;
+    }
     if (m.role) {
       const [role, warning] = this.agent(m.role);
       if (warning) this.warnings.push(warning);
@@ -485,6 +581,7 @@ class Compiler {
     if (!target) this.lose(t, `'${said}' has no earlier step for ${m.role ? `the ${m.role.toLowerCase()} agent` : "an agent"} to apply to, so it was not added.`);
     else {
       target.on_failure = policy;
+      this.leftOut.push(...unused);
       this.saw(said, "on_failure", target.id);
     }
     return true;
@@ -499,11 +596,12 @@ class Compiler {
   /** "If the lead is qualified, <steps>, otherwise <steps>." The whole sentence hangs on the condition. */
   if(text: string, into: Into) {
     const t = clean(text);
-    if (this.failure(t)) return;
-    if (into !== this.entries) return this.lose(t, "An 'if' inside an 'if' can't be drafted from words. Add it in the step editor.");
-    const body = t.replace(/^(?:if|when|whenever)\s+/i, "");
+    if (this.failure(t, into)) return;
+    if (into !== this.entries) return this.lose(t, IN_AN_IF);
+    const unless = /^unless\b/i.test(t);
+    const body = t.replace(/^(?:if|unless|when|whenever)\s+/i, "");
     let found: { cond: Cond; said: string; rest: string } | null = null;
-    for (const m of body.matchAll(/,\s*(?:then\s+)?|\s+then\s+|:\s*|\s+(?=(?:have|ask|get|send|text|email|wait)\s)/gi)) {
+    for (const m of body.matchAll(/,\s*(?:then\s+)?|\s+then\s+|:\s*|\s+(?=(?:have|ask|get|send|text|email|wait|stop)\b)/gi)) {
       const said = body.slice(0, m.index);
       const cond = condition(clean(said), this.trigger);
       if (cond) {
@@ -512,11 +610,13 @@ class Compiler {
       }
     }
     if (!found) return this.lose(t, `Didn't understand the condition '${this.words(clean(body.split(/,|\s+then\s+/)[0]))}' — try ${CONDITIONS}.`);
-    const branch = new Branch(this.branch(found.cond, found.said), []);
+    const branch = new Branch(this.branch(found.cond, found.said), [], null, false, unless);
     const not = IF_NOT.exec(found.rest);
+    const [does, other] = not ? [found.rest.slice(0, not.index), found.rest.slice(not.index + not[0].length)] : [found.rest, null];
     const before = this.leftOut.length;
-    this.steps(not ? found.rest.slice(0, not.index) : found.rest, branch.then);
-    if (not) this.steps(found.rest.slice(not.index + not[0].length), (branch.otherwise = []));
+    if (unless) this.steps(does, (branch.otherwise = []));
+    else this.steps(does, branch.then);
+    if (other !== null) this.steps(other, unless ? branch.then : (branch.otherwise = []));
     if (branch.then.length || branch.otherwise?.length || this.leftOut.length === before) this.entries.push(branch);
   }
 
@@ -526,7 +626,8 @@ class Compiler {
     if (!m) return false;
     const last = this.entries[this.entries.length - 1];
     const rest = body.slice(m[0].length);
-    if (last instanceof Branch && !last.otherwise && !last.gate && clean(rest)) this.steps(rest, (last.otherwise = []));
+    if (last instanceof Branch && last.unless && !last.then.length && clean(rest)) this.steps(rest, last.then);
+    else if (last instanceof Branch && !last.otherwise && !last.gate && clean(rest)) this.steps(rest, (last.otherwise = []));
     else this.lose(body, "'Otherwise' needs an 'if …' just before it.");
     return true;
   }
@@ -569,23 +670,81 @@ class Compiler {
     return NO_TRIGGER;
   }
 
+  /** Whether the words after a message are a step of their own, not more of the message. */
+  ownStep(text: string): boolean {
+    const cond = /^if\s+(.+)$/is.exec(text)?.[1];
+    if (cond) return !!condition(clean(this.first(cond)), this.trigger);
+    const first = clean(this.first(text));
+    const after = AFTER.exec(first)?.groups;
+    if (after) return !after.rest || this.ownStep(after.rest);
+    let got = this.read(first);
+    if (!got || got.problem) got = this.readWhen(first) ?? got;
+    if (!got?.problem) return !!got;
+    return !TO_THEM.test(first) && (got.rule !== "notify" || NAMED.test(first));
+  }
+
+  /** Where a message without quotes stops: "thanks for writing | and email the owner a summary". */
+  messageEnd(words: string, n: number): number {
+    const doubts: string[] = [];
+    let end = words.length;
+    const joints = [...words.matchAll(JOIN), ...words.matchAll(/(?=,?\s+(?:but only |only )?(?:if|unless)\s)/g)].sort((a, b) => a.index - b.index);
+    for (const m of joints) {
+      if (!clean(words.slice(0, m.index)) || m.index >= end) continue;
+      const rest = words.slice(m.index + m[0].length);
+      const tail = rest.replace(SAYING, ` saying «${n}»`).replace(THOUSANDS, "");
+      if (!m[0]) {
+        const cond = WORDS_IF.exec(tail)?.groups!.cond;
+        if (cond && condition(clean(this.first(cond)), this.trigger)) end = m.index;
+      } else if (this.ownStep(tail)) {
+        if (PROMISE.test(words.slice(0, m.index)) && /\band\b|&/i.test(m[0])) doubts.push(this.first(rest)); // "we'll look into it and email the owner"
+        else end = m.index;
+      }
+    }
+    const own = clean(words.slice(0, end));
+    const late = IN_A_WHILE.exec(own)?.groups;
+    if (late && !PROMISE.test(late.head) && !IS_WHEN.test(late.head)) doubts.push(own.slice(late.head.length));
+    this.leftOut.push(...doubts.map((x) => ({ text: clean(x), reason: "This is sent as part of the message. If you meant a step or a time, put the message in quotes." })));
+    return end;
+  }
+
+  /** The line with the words of each message swapped for «0», so nothing inside them is read as a step. */
+  hold(line: string): string {
+    const saying = new RegExp(SAYING);
+    let [out, at] = ["", 0];
+    for (let m = saying.exec(line); m; m = saying.exec(line)) {
+      const n = this.quotes.push("") - 1;
+      this.typed.push("");
+      let end = m.index + m[0].length;
+      let words = m.groups!.quoted ?? m.groups!.single;
+      let stop = false;
+      if (words === undefined) {
+        const start = end - m.groups!.plain.length;
+        end = start + this.messageEnd(m.groups!.plain, n);
+        words = line.slice(start, end);
+        stop = /[.!?]$/.test(words);
+      } else if (/(?:^|[.!?])$/.test(words.trim())) stop = /^\s*$|^\s+["“]?[A-Z]/.test(line.slice(end)); // '"Thanks!" Wait 2 days.': the full stop is inside the quotes
+      this.quotes[n] = capital(words.trim());
+      this.typed[n] = line.slice(m.index, end).trim();
+      out += `${line.slice(at, m.index).trimEnd()} saying «${n}»${stop ? "." : ""}`;
+      saying.lastIndex = at = end;
+    }
+    return out + line.slice(at);
+  }
+
   sentences(text: string): string[] {
     const plain = text.replace(/[«»]/g, '"').replace(/\u2019/g, "'").replace(/\b([ap])\.\s?m\b\.?/gi, "$1m"); // "9 a.m." isn't a full stop
-    return plain.split(/\r\n|[\n\r\v\f\u2028\u2029]/).flatMap((raw) =>
-      raw
-        .replace(MARKER, "")
-        .replace(/(?<=[:.;,])\s+\(?\d{1,2}[.)]\s+(?=[a-z])/gi, " ") // "… arrives: 1) have …"
-        .replace(SAYING, (...args) => {
-          const { quoted, plain: said } = args[args.length - 1] as Record<string, string>;
-          const words = (quoted ?? said).trim();
-          // The full stop inside the message also ends the sentence; without it the next one would be swallowed.
-          return ` saying «${this.quotes.push(capital(words)) - 1}»${/[.!?]$/.test(words) ? "." : ""}`;
-        })
-        .replace(/(\d),(\d{3})\b/g, "$1$2") // 5,000 → 5000 so commas only separate clauses
+    const out = plain.split(/\r\n|[\n\r\v\f\u2028\u2029]/).flatMap((raw, i) => {
+      const line = raw.replace(MARKER, "").replace(/(?<=[:.;,])\s+\(?\d{1,2}[.)]\s+(?=[a-z])/gi, " "); // "… arrives: 1) have …"
+      if (!i) this.trigger = triggerEvent(line)?.event ?? null; // what "it" means in "if it's over $500"
+      return this.hold(line)
+        .replace(THOUSANDS, "") // 5,000 → 5000 so commas only separate clauses
         .split(/(?<=[.!?;])\s+/)
         .map((s) => s.trim())
-        .filter(clean),
-    );
+        .filter(clean);
+    });
+    this.reads.clear(); // read before every message was known
+    this.cuts.clear();
+    return out;
   }
 
   /** The steps in order, with each "if" pointing at its branches and at whatever comes after it. */
@@ -595,7 +754,11 @@ class Compiler {
       const later = this.entries[i + 1];
       const after = !later ? "end" : later instanceof Branch ? later.step.id : later.id;
       const { step, then, otherwise, gate } = entry;
-      const last = (steps: FlowStep[]) => steps.map((s, n) => (n === steps.length - 1 ? { ...s, next: after } : s));
+      const last = (all: FlowStep[]) => {
+        const over = ends(all[all.length - 1]);
+        const steps = over ? all.slice(0, -1) : all;
+        return steps.map((s, n) => (n === steps.length - 1 ? { ...s, next: over ? "end" : after } : s));
+      };
       return [{ ...step, then: then[0]?.id ?? after, else: otherwise?.[0]?.id ?? (gate ? "end" : after) }, ...last(then), ...last(otherwise ?? [])];
     });
   }
@@ -625,6 +788,10 @@ class Compiler {
       else this.steps(body, this.entries);
     }
 
+    for (const { goal } of this.agentSteps()) {
+      const said = advice(goal!);
+      if (said) this.leftOut.push({ text: said, reason: adviceOnly(goal!) });
+    }
     const out = { definition: null, warnings: [...this.warnings, ...this.leftOut.map((x) => x.reason)], errors: [] as string[], clauses: this.clauses, left_out: [] as S["DraftOut"]["left_out"], findings: [], explanation: [] };
     if (!this.trigger) return { ...out, errors: [error ?? NO_TRIGGER] };
     out.left_out = this.leftOut;
@@ -643,19 +810,36 @@ function suggest(text: string): string {
   return close ? ` The closest I know is '${close}'.` : "";
 }
 
-/** "try again twice, then ask a manager" */
-function whenItFails(action: string): FailurePolicy | null {
-  const policy: FailurePolicy = { then: "stop", retries: 0, goto: null, ask_role: "operator" };
-  for (const part of clean(action).split(/,?\s+(?:and\s+)?then\s+|,\s*/).filter(Boolean).map(clean)) {
+/** Why a yes that comes after the work it's about is left out. */
+function tooLate(step: FlowStep): string {
+  if (step.type === "notify") return "This yes would come too late: the message has gone out by then. Ask for it before the message.";
+  if (step.type !== "agent" && step.type !== "parallel") return "I can't tell what this yes is about. Say it in full, like 'get the owner's approval before sending the quote'."; // the real one fails on this
+  const names = (step.type === "parallel" ? step.branches! : [step]).map((b) => b.role).join(" and ");
+  return `This yes would come too late: by then the ${names} agent has been asked to do it. Split that step: have the agent prepare the work, then ask for the yes, then have it do the rest.`;
+}
+
+/** What to do for "try again twice, then ask a manager", and the words that don't fit in it. */
+function whenItFails(action: string): [policy: FailurePolicy, unused: Left[]] | null {
+  let retries = 0;
+  const unused: Left[] = [];
+  const last: [said: string, policy: Partial<FailurePolicy>][] = []; // what to do in the end: only one of these can happen
+  for (const part of clean(action).split(/,?\s+(?:and\s+)?then\s+|,\s*(?:and\s+)?|\s+and\s+/).map(clean).filter(Boolean)) {
     const again = RETRY.exec(part)?.groups;
     const ask = ASK.exec(part)?.groups;
-    if (again) policy.retries = Math.min(3, again.count?.toLowerCase() === "twice" ? 2 : Number(again.n ?? 1));
-    else if (ask) Object.assign(policy, { then: "ask", ask_role: APPROVER[ask.who.toLowerCase()] });
-    else if (SKIP.test(part)) policy.then = "skip";
-    else if (STOP.test(part)) policy.then = "stop";
+    if (again) {
+      const n = Number(again.n ?? (again.count?.toLowerCase() === "twice" ? 2 : 1));
+      retries = Math.min(3, n);
+      if (n > 3) unused.push({ text: part, reason: "3 is the most, so it's tried 3 more times." });
+    } else if (ask) last.push([part, { then: "ask", ask_role: APPROVER[ask.who.toLowerCase()] }]);
+    else if (SKIP.test(part)) last.push([part, { then: "skip" }]);
+    else if (STOP.test(part)) last.push([part, { then: "stop" }]);
     else return null;
   }
-  return policy;
+  // Someone who is asked chooses what happens, so asking wins over the rest.
+  const [said, end] = last.find(([, p]) => p.then === "ask") ?? last[0] ?? ["", {}];
+  const reason = `Only one thing can happen in the end, and here that's '${said}'.${end.then === "ask" ? " The person asked chooses: try again, skip it or stop." : ""}`;
+  unused.push(...last.filter(([other]) => other !== said).map(([text]) => ({ text, reason })));
+  return [{ then: "stop", goto: null, ask_role: "operator", ...end, retries }, unused];
 }
 
 /** The event, the words after it, and words about how overdue an invoice is. */

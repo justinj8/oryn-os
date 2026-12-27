@@ -38,6 +38,13 @@ const DAY_LIST = at(`(?:on\\s+)?(?<days>${DAY}(?:${AND}(?:every\\s+|on\\s+)?${DA
 const CLOCK = "(?:noon|midnight|\\d{1,2}(?::\\d{2})?\\s*[ap]m|\\d{1,2}(?::\\d{2})?)\\b";
 const TIMES = at(`(?:at|@)\\s+(?<times>${CLOCK}(?:${AND}(?:at\\s+)?${CLOCK})*)`);
 const PART: Record<string, string> = { afternoon: "15:00", evening: "18:00", night: "21:00" };
+/** What a bare hour means in each part of the day: "evening at 7" is 19:00. 24 is no hour at all. */
+const HOURS: Record<string, (h: number) => number> = {
+  morning: (h) => (h < 12 ? h : 24),
+  afternoon: (h) => (h === 12 ? 12 : h < 8 ? h + 12 : 24),
+  evening: (h) => (h > 3 && h < 12 ? h + 12 : 24),
+  night: (h) => (h === 12 ? 0 : h < 6 ? h : h + 12),
+};
 const ORDINALS: Record<string, number> = { first: 1, second: 2, third: 3, fourth: 4, fifth: 5, tenth: 10, fifteenth: 15, twentieth: 20, last: -1 };
 const NTH = `(?:\\d{1,2}(?:st|nd|rd|th)?|${Object.keys(ORDINALS).join("|")})`;
 const NTH_LIST = at(`(?:on\\s+)?the\\s+(?<nth>${NTH}(?:${AND}(?:the\\s+)?${NTH})*)(?:\\s+day)?(?<of>\\s+of\\s+(?:the|every|each)\\s+month)?\\b`);
@@ -47,8 +54,8 @@ const all = (source: string, text: string) => text.match(new RegExp(source, "gi"
 export type Problem = [words: string, reason: string];
 export type Timetable = { cadence: Cadence; event: string; said: string; rest: string; problems: Problem[] };
 
-/** "4pm" → "16:00". Null when it isn't a time, or could be morning or evening ("4"). */
-function clock(word: string): string | null {
+/** "4pm" → "16:00". Null when it isn't a time, or could be morning or evening ("4", "4:30"). */
+function clock(word: string, part: string): string | null {
   const w = word.toLowerCase().replace(/ /g, "");
   if (w === "noon" || w === "midnight") return w === "noon" ? "12:00" : "00:00";
   const half = /[ap]m$/.exec(w)?.[0];
@@ -58,35 +65,32 @@ function clock(word: string): string | null {
   if (half) {
     if (h < 1 || h > 12) return null;
     h = (h % 12) + (half === "pm" ? 12 : 0);
-  } else if (!minute && h <= 12) return null;
+  } else if (h >= 1 && h <= 12 && !hour.startsWith("0")) {
+    if (HOURS[part]) h = HOURS[part](h);
+    else if (!minute || h < 7) return null; // "9:30" is a time of day; "4:30" is nearly always in the afternoon
+  }
   return h < 24 && mm < 60 ? `${String(h).padStart(2, "0")}:${String(mm).padStart(2, "0")}` : null;
 }
 
 /** "Every Tuesday and Thursday at 4pm, have …" → when it runs, and the words after it. */
 export function timetable(text: string): Timetable | null {
   let s = text;
-  let times: string[] | null = null;
+  let part = "";
   const problems: Problem[] = [];
   const take = (pattern: RegExp) => {
     const m = pattern.exec(s.trimStart());
     if (m) s = s.trimStart().slice(m[0].length);
     return m;
   };
-  const readTimes = () => {
-    const m = take(TIMES);
-    if (!m) return;
-    const found = all(CLOCK, m.groups!.times).map(clock);
-    const said = m[0].trim();
-    if (found.includes(null)) problems.push([said, `I couldn't read '${said}' as a time. Say it like 'at 4pm' or 'at 16:00'.`]);
-    else times = found as string[];
+  const readPart = () => {
+    part = take(/^(?:(?:in the|at)\s+)?(morning|afternoon|evening|night)s?\b/i)?.[1].toLowerCase() ?? part;
   };
 
-  readTimes();
+  let times = take(TIMES);
   let kind: Cadence["kind"] | null = null;
   let [days, nth]: number[][] = [[], []];
   let every: number | null = null;
   let unit = "hours";
-  let part = "";
   const readDays = () => {
     const m = take(DAY_LIST);
     if (m) days = [...new Set(all(DAY, m.groups!.days).map((d) => DAYS.indexOf(d.toLowerCase().replace(/s$/, ""))))].sort((a, b) => a - b);
@@ -122,12 +126,19 @@ export function timetable(text: string): Timetable | null {
   if (!kind) return null;
   if (kind === "weekly" && !days.length) readDays();
   if (kind === "monthly" && !nth.length) readNth(false);
-  if ((m = take(/^(?:in the\s+)?(morning|afternoon|evening|night)s?\b/i))) part = m[1].toLowerCase();
-  if (times === null) readTimes();
+  readPart();
+  if (!times) {
+    times = take(TIMES);
+    readPart();
+  }
   if (every === 0) return null;
-  const said = times as string[] | null; // set by readTimes, which the compiler can't see
-  const when = said ?? [PART[part] ?? (kind === "daily" ? "08:00" : "09:00")];
-  if (kind === "interval" && said) problems.push([`at ${said.join(" and ")}`, "A repeat like this counts from when you save it, not from a set time."]);
+  let when = [PART[part] ?? (kind === "daily" ? "08:00" : "09:00")];
+  if (times) {
+    const [said, found] = [times[0].trim(), all(CLOCK, times.groups!.times).map((w) => clock(w, part))];
+    if (kind === "interval") problems.push([said, "A repeat like this counts from when you save it, not from a set time."]);
+    else if (found.includes(null)) problems.push([said, `I can't tell what time '${said}' means, so it runs at ${when[0]}. Say it like 'at 4pm' or 'at 16:00'.`]);
+    else when = found as string[];
+  }
   const cadence: Cadence =
     kind === "interval"
       ? { kind, every: every!, unit: unit as Cadence["unit"] }
@@ -213,37 +224,62 @@ export function condition(raw: string, event: string | null): Cond | null {
 
 // ---- messages --------------------------------------------------------------------------------------------------
 
-const CUSTOMER = "(?:them|him|her|(?:the|this|our)\\s+(?:customer|client|lead|contact|caller|patient|homeowner|person|prospect))";
+const PERSON = "(?:customer|client|lead|contact|caller|patient|homeowner|person|prospect)";
+const CUSTOMER = `(?:them|him|her|(?:the|this|our)\\s+(?:new\\s+)?${PERSON})`;
 const TEAM = "(?:the|a|an|our|all(?:\\s+the)?|every)\\s+(?<role>owner|admin|manager|operator)s?";
 const ADDRESS = "(?<address>[^\\s@,]+@[^\\s@,]+\\.[a-z]{2,}|\\+\\d[\\d\\s().-]{6,}\\d)";
 const WHO = `(?:(?<customer>${CUSTOMER})|${TEAM}|(?<me>me|myself)|${ADDRESS})(?![\\w'])`;
+/** Someone a message can go to, by role or address. */
+export const NAMED = new RegExp(`\\b(?:${CUSTOMER}|${TEAM}|${ADDRESS})(?![\\w'])`, "i");
 const NOTIFY = /^(?<verb>send|e-?mail|text|sms|notify|tell|alert|let)\s+(?<rest>.+)$/i;
 const WHO_FIRST = new RegExp(`^${WHO}\\s*(?<what>.*)$`, "i");
 const WHO_LAST = new RegExp(`^(?<head>.*?)\\s*\\bto\\s+${WHO}(?<tail>.*)$`, "i");
 const GROUP = /(?:^|\bto\s+)(?:(?:the|our|my|your)\s+(?:[\w-]+\s+){0,2}(?:team|staff|office|group|department|crew|boss)|every(?:one|body)|us)\b/i;
-const WHEN = /\b(?:before|after|later|until|once|when|if|unless|tomorrow|tonight|today|next|at \d|within|minutes?|hours?|days?|weeks?|months?|morning|evening|every)\b/i;
+const WHEN = /\b(?:before|after|later|until|once|when|if|unless|tomorrow|tonight|today|next|at \d|within|minutes?|hours?|days?|weeks?|months?|morning|evening|every|only|except|during|while|weekdays?|weekends?|(?:mon|tues|wednes|thurs|fri|satur|sun)days?)\b/i;
 export const QUOTE = /«(\d+)»/;
 const BY = /\s*\b(?:(?:by|via|in|as|with)\s+)?(?:an?\s+)?(?:e-?mail|text message|text|sms)\b/gi;
 const TEAM_WORDS = /\b(?:summary|update|heads[- ]?up|recap|notification|notice|alert|details|know|note|about (?:it|this)|copy)\b/gi;
+/** "how it went" */
+const HOW = "how (?:it|things|everything|that|they|(?:the|their) \\w+)(?:'s|'re)?(?: (?:is|are|was|were|went|has been|have been))?(?: (?:going|doing|feeling))?";
+/** "check in with them", "ask them how it went" */
+export const CHECK_IN = new RegExp(`^(?:(?:check in|follow up|touch base)\\s+with\\s+(?<who>.+)|ask\\s+(?<them>${CUSTOMER})\\s+${HOW}(?<more>.*))$`, "i");
 const READY_MADE: [template: string, words: string][] = [
   ["appointment_reminder", "appointment reminder|reminder (?:about|of|for) (?:the|their|an|your) (?:upcoming )?(?:appointment|visit|booking)"],
   ["payment_reminder", "(?:payment|invoice|billing|past[- ]due|overdue) reminder|reminder (?:to pay|(?:about|of|for) (?:the|their|an|your) (?:overdue |unpaid )?(?:invoice|payment|balance|bill))"],
   ["nurture", "nurture|nurturing|welcome|(?:helpful )?resources"],
   ["thank_you", "thank[- ]?you|thanks"],
-  ["follow_up", "follow[- ]?ups?|check[- ]?in"],
+  ["follow_up", `follow[- ]?ups?|check[- ]?in|ask(?:ing)? ${HOW}`],
 ];
-const FILLER = /\b(?:a|an|the|our|your|their|my|this|quick|short|friendly|polite|nice|warm|gentle|kind|personal|another|second|final|one more|more|last|message|note|as well|too|again|about|for|with|of|to)\b|[^\p{L}\p{N}_]+/giu;
+const FILLER = /\b(?:a|an|the|our|your|their|my|this|quick|short|friendly|polite|nice|warm|gentle|kind|personal|another|second|final|one more|more|last|message|note|as well|too|again|about|for|with|of|to|please|now|immediately|right away|straight away)\b|[^\p{L}\p{N}_]+/giu;
 const SAY_IT = "Use a nurture email, a follow up, an appointment reminder, a payment reminder or a thank you, or write it: 'text them saying …'.";
 
-/** What a "text them …" clause means. `why` is set when it can't be sent as asked. */
-export type Message = { step: Partial<FlowStep>; why?: string; extra?: string };
+const nothing = (s: string) => !s.replace(FILLER, "");
+const ONE_GROUP = "One message goes to one group. Give each its own: 'email the owner a summary'.";
+const cannotTime = (words: string) => `I can't time a message by '${words}'. Put a wait before it: 'wait 2 days, then …'.`;
+
+/** What a "text them …" clause means. `why` is set when it can't be sent as asked; `unknown`, when an agent might do it. */
+export type Message = { step: Partial<FlowStep>; why?: string; extra?: string; unknown?: boolean };
+
+/** A message in the person's own words. What stands around them, and would change it, is said. */
+function written(step: Partial<FlowStep>, words: string, around: string[], known: boolean): Message {
+  const [lead, after] = around.map((w) => squash(w.replace(BY, " ")).replace(/^[ ,.:]+|[ ,.:]+$/g, ""));
+  const before = lead.replace(/\s*\b(?:saying|that|which|says)$/i, "");
+  for (const part of [before, after]) {
+    if (/^(?:and|or)\b/i.test(part)) return { step, why: ONE_GROUP };
+    if (WHEN.test(part)) return { step, why: cannotTime(part) };
+  }
+  if (!known && !nothing(before)) return { step, why: `I can't tell who '${before}' is. Send it to the customer ('text them …'), to everyone with a role ('email the owner …') or to an address.` };
+  const more = before.replace(/^(?:an?|another|the|our|your)\s.+|\bback\b/gi, ""); // "a booking confirmation"
+  return { step: { ...step, message: words }, extra: [more, after].filter((w) => !nothing(w)).join(" ") || undefined };
+}
 
 /**
  * "text them a follow up", "email the owner a summary", "text them saying «0»". Null: not a message at all.
  * `me` is the address of the person writing; `booked` says an agent has booked something earlier.
  */
 export function message(text: string, quotes: string[], me: string | null, event: string | null, booked: boolean): Message | null {
-  const m = NOTIFY.exec(text);
+  const check = CHECK_IN.exec(text)?.groups;
+  const m = NOTIFY.exec(check ? `send a follow up to ${check.who ?? check.them + check.more}` : text);
   if (!m) return null;
   const [verb, rest] = [m.groups!.verb.toLowerCase().replace("-", ""), m.groups!.rest];
   const first = WHO_FIRST.exec(rest);
@@ -255,6 +291,7 @@ export function message(text: string, quotes: string[], me: string | null, event
   }
   if (!who && GROUP.test(rest)) return { step: {}, why: "I can send to the customer, to everyone with a role ('email the owner …'), or to an address." };
   const quote = QUOTE.exec(what);
+  const around = quote ? [what.slice(0, quote.index), what.slice(quote.index + quote[0].length)] : [];
   const said = what.replace(/«\d+»/g, "");
   const channel = verb === "text" || verb === "sms" || (verb === "send" && /\b(?:text|sms)\b/i.test(said)) ? "sms" : "email";
   what = squash(said.replace(BY, " ")).replace(/^[ ,.]+|[ ,.]+$/g, "");
@@ -270,12 +307,11 @@ export function message(text: string, quotes: string[], me: string | null, event
   }
   const tells = ["notify", "tell", "alert", "let"].includes(verb);
   if (tells && !team) return { step, why: "Say whether to email or text them: 'text them saying …'." };
-  if (quote) return { step: { ...step, message: quotes[Number(quote[1])] } };
+  if (quote) return written(step, quotes[Number(quote[1])], around, !!who);
   const that = tells && /^(?:that|when)\s+(.+)$/i.exec(what);
   if (that) return { step: { ...step, message: `${capital(that[1])}.` } };
-  const nothing = (s: string) => !s.replace(FILLER, "");
   if (team) {
-    if (/^(?:and|or|,)/i.test(what)) return { step, why: "One message goes to one group. Give each its own: 'email the owner a summary'." };
+    if (/^(?:and|or|,)/i.test(what)) return { step, why: ONE_GROUP };
     if (nothing(what.replace(TEAM_WORDS, ""))) return { step: { ...step, template: "team_update" } };
     return { step, why: "I can send your team a summary of the run, or your own words: 'email the owner saying …'." };
   }
@@ -285,10 +321,10 @@ export function message(text: string, quotes: string[], me: string | null, event
     if (!found) continue;
     const [before, after] = [what.slice(0, found.index).trim(), what.slice(found.index + found[0].length).trim()];
     const extra = [after, before].find((x) => !nothing(x));
-    if (extra && WHEN.test(extra)) return { step, why: `I can't time a message by '${extra}'. Put a wait before it: 'wait 2 days, then …'.` };
+    if (extra && WHEN.test(extra)) return { step, why: cannotTime(extra) };
     return { step: { ...step, template }, extra };
   }
   if (/^(?:an?\s+)?(?:\w+\s+)?reminder$/i.test(what) && (booked || event === "invoice.overdue")) return { step: { ...step, template: event === "invoice.overdue" ? "payment_reminder" : "appointment_reminder" } };
   if (new RegExp(TEAM_WORDS.source, "i").test(what)) return { step, why: "A summary is for your team. Say who gets it: 'email the owner a summary'." };
-  return { step, why: `There's no ready-made message for that. ${SAY_IT}` };
+  return { step, why: `There's no ready-made message for that. ${SAY_IT}`, unknown: true };
 }
