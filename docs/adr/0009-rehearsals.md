@@ -36,7 +36,7 @@ and it has to be impossible for that to reach anyone.
 | `run_agent_step` | reads are real; anything with a side effect, a question or a memory is simulated |
 | `send_notification` | writes down the message and who it's for; returns before any provider is used |
 | `execute_action` | answers with a simulated result |
-| `request_approval` | not called; refuses if it is |
+| `request_approval` | not called; refuses if it is, before anyone is emailed (and the emails skip practice runs too) |
 | `read_approval`, `update_approval_status` | only follow `request_approval` |
 | `record_outcome`, `compensate` | not called; do nothing if they are |
 | `mark_run`, `finalize_run`, `record_span_event` | only the run's own row and trace; it never gets a wake-up time |
