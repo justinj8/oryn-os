@@ -112,9 +112,8 @@ test("a chat resolves one ticket however many questions it answers, and none onc
   expect((await run(id)).outcomes.map((o) => o.type)).toEqual(["ticket_resolved"]);
   await say("Can I talk to a real person?");
   await say("What are your business hours?");
-  expect(await run(id)).toMatchObject({ status: "escalated", outcomes: [], ended_at: null });
   await wait(31 * 60_000);
-  expect(await run(id)).toMatchObject({ status: "escalated", outcome_summary: "Escalated: The customer asked for a person.", ended_at: expect.any(String) });
+  expect(await run(id)).toMatchObject({ status: "escalated", outcomes: [], outcome_summary: "Escalated: The customer asked for a person.", ended_at: null }); // it never ends while they wait
 });
 
 test("cancelling a chat withdraws what it was asking, and the customer hears nothing more", async () => {

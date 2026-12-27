@@ -12,8 +12,9 @@ import raw from "./snapshot.json";
 export type Json = Record<string, unknown>;
 export type Role = S["Role"];
 export type Span = S["SpanOut"];
-/** A request as it's kept. What a person needs to see to decide it is gathered each time it's read (context.ts). */
-export type Approval = Omit<S["ApprovalOut"], keyof Context>;
+/** A request as it's kept. What a person needs to see to decide it is gathered each time it's read (context.ts).
+ * `asked_by`: the agent that couldn't go on with a customer. */
+export type Approval = Omit<S["ApprovalOut"], keyof Context> & { asked_by?: string | null };
 export type Context = Pick<S["ApprovalOut"], "can_decide" | "blocked_reason" | "customer" | "customer_message" | "about" | "agent_id" | "agent_name" | "agent_note" | "decided_by_name" | "escalates_to">;
 export type Agent = S["AgentOut"];
 /** `made_by`: who made it, or null when the workflow builder did (then it follows the workflow's timetable). */
@@ -25,7 +26,8 @@ export type Contact = { id: string; created_at: string; name: string; email: str
 export type Deal = { id: string; created_at: string; contact_id: string | null; title: string; amount_usd: string; stage: string; discount_pct: string };
 export type Invoice = { id: string; created_at: string; contact_id: string; number: string; amount_usd: string; status: string; due_date: string; refunded_usd: string };
 export type Booking = { id: string; created_at: string; title: string; contact_id: string | null; starts_at: string; ends_at: string; status: string };
-export type Message = { id: string; created_at: string; channel: string; direction: string; to_addr: string | null; from_addr: string | null; subject: string | null; body: string; conversation_id: string | null; sent_at: string };
+/** `person`: who wrote it, when it wasn't the agent, and the page's own id for it. */
+export type Message = { id: string; created_at: string; channel: string; direction: string; to_addr: string | null; from_addr: string | null; subject: string | null; body: string; conversation_id: string | null; sent_at: string; person?: { name: string; reply_id: string } };
 export type Ticket = { id: string; created_at: string; contact_id: string | null; subject: string; body: string; status: string; resolution: string | null };
 export type Doc = { id: string; created_at: string; title: string; body: string };
 export type Block = { id: string; title: string; starts_at: string; ends_at: string };
@@ -119,8 +121,12 @@ export const db = {
 export type Job = { id: string; run_id: string; program: string; input: Json; log: unknown[]; approval_id: string | null; wake_at: string | null; waits_for: string | null; at: number; tab: string };
 export type Suite = { id: string; agent_id: string; draft: boolean; version: number | null; created_at: string; results: S["ResultOut"][] };
 export type Call = { id: string; name: string; args: Json; result: Json | null };
-export type Thread = { calls: Call[]; texts: string[]; turn: number; tokens: number; cost: number; extensions: number };
-export type Chat = { id: string; key: string; run_id: string; channel: string; address: string | null; contact: Json; role: string; blackboard: Json; threads: Record<string, Thread>; turns: number; last_at: string; escalated: string | null; resolved_at: string | null };
+/** `helped`: how many of the times a person had this chat the agent has been told about, and `news` whether that came just
+ * before the customer's latest message, or is all that's new. */
+export type Thread = { calls: Call[]; texts: string[]; turn: number; tokens: number; cost: number; extensions: number; helped?: number; news?: "before" | "only" };
+/** A person has a chat, and the agent is quiet until they hand it back. `told`: the customer knows a person will reply. */
+export type Held = { request_id: string; unanswered: string[]; owes_reply: boolean; told: boolean; level: number; tell_more_at: string | null };
+export type Chat = { id: string; key: string; run_id: string; channel: string; address: string | null; contact: Json; role: string; blackboard: Json; threads: Record<string, Thread>; turns: number; last_at: string; escalated: string | null; held: Held | null; handed_back: boolean; helped: number; resolved_at: string | null };
 
 export function omit<T extends object, K extends keyof T>(row: T, ...keys: K[]): Omit<T, K> {
   const out = { ...row };

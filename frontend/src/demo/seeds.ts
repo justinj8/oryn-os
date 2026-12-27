@@ -6,6 +6,7 @@
 import { seedAgents } from "./agents";
 import { occurrences, windowOf, type Cadence } from "./cadence";
 import { knew, type Definition } from "./flow";
+import { send } from "./channels";
 import { fire } from "./runs";
 import { schedule, startScheduled } from "./scheduling";
 import { audit, db, now, nowMs, onSeed, pretend, uuid, type Role, type Schedule } from "./world";
@@ -15,6 +16,9 @@ const DAY = 1440 * MINUTE;
 const someone = (role: Role) => db.members.all().find((m) => m.role === role)!.id;
 /** The operator account sent these, so an owner or admin can decide them. */
 const operator = () => someone("operator");
+
+/** Victor Tran of Tran Auto Repair, who is in the CRM. */
+const VICTOR = "+12025550135";
 
 const PARTNER_LEADS: Definition = {
   name: "Partner lead workflow",
@@ -92,5 +96,9 @@ onSeed(() => {
   before(12, 2, () => fire("lead.created", { name: "Maya Chen", email: "maya.chen@example.com", phone: "+12025550148", company: "Chen Residence", need: "heat pump install", budget_usd: 9600, requested_discount_pct: 15, source: "web" }, operator()));
   before(26, 3, () => fire("ticket.created", { name: "Nina Alvarez", email: "nina.alvarez@example.com", subject: "Refund", body: "I was charged twice for my tune-up. Please refund $95 on INV-1043" }, operator()));
   before(40, 4, () => startScheduled(db.schedules.all().find((s) => s.name === "Morning invoice sweep")!, null, operator(), { down: "messaging.send_sms" }));
+  // A customer the agent couldn't help any further: they wrote twice, and wait for a person.
+  const texts = (minutes: number, seed: number, words: string) => before(minutes, seed, () => void send("sms", VICTOR, words, uuid(), { phone: VICTOR }, null));
+  texts(21, 7, "My furnace has started rattling. Is that a problem?");
+  texts(17, 8, "The panels are all tight and it still rattles. Can I speak to someone today, please?");
   before(8, 5, () => fire("lead.created", { name: "Hannah Brooks", email: "hannah.brooks@example.com", phone: "+12025550173", company: "Brooks Hardware", need: "rooftop unit replacement", budget_usd: 14500, source: "partner", preferred_time: "morning" }, operator()));
 });

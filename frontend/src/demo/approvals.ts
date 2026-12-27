@@ -5,6 +5,7 @@
  */
 import type { S } from "@/api/client";
 import { decided, isLive, people, span, type Decision } from "./engine";
+import { paused } from "./pausing";
 import { DemoError, TOOLS, audit, db, emit, me, now, nowMs, quietly, rank, uuid, type Approval, type Job, type Json, type Role } from "./world";
 
 export type Policy = { discount_pct_over: number; refund_usd_over: number; admin_refund_usd_over: number; owner_amount_usd_over: number; discount_role?: Role | null; refund_role?: Role | null };
@@ -62,6 +63,7 @@ type Escalation = { timeout_seconds: number; final_wait_seconds: number };
 
 /** When the people at a role have had their time: at least a day for the last ones, or never when only a person can answer. */
 function expiry(job: Job, a: Pick<Approval, "kind" | "min_role">, level: number, from: number): string | null {
+  if (a.kind === "customer") return null; // it stays anyone's to answer
   const { timeout_seconds, final_wait_seconds } = escalation(job);
   const seconds = timeout_seconds * 2 ** Math.max(0, level - 1);
   const last = !LADDER.some((r) => rank(r) > rank(a.min_role));
@@ -88,7 +90,7 @@ people.request = (job, ask) => {
   };
   db.approvals.put(a);
   const about = { reasons: a.risk_reasons, min_role: a.min_role, approval_id: id };
-  span(job.run_id, { kind: "approval", name: `approval requested: ${a.description}`, input: about, output: about });
+  if (a.kind !== "customer") span(job.run_id, { kind: "approval", name: `approval requested: ${a.description}`, input: about, output: about }); // the trace says so already
   waiting(job.run_id);
   emit("approval.requested", job.run_id);
   return id;
@@ -172,6 +174,12 @@ function verdict(a: Approval, b: Json): { approved: boolean; response: Json | nu
     if (!a.options.includes(String(b.choice))) throw new DemoError(422, `choose one of: ${a.options.join(", ")}`);
     return { approved: b.choice !== "stop", response: { choice: b.choice } };
   }
+  if (a.kind === "customer") {
+    if (!a.options.includes(String(b.choice))) throw new DemoError(422, "Hand the chat back to the agent, or close it as done. To answer the customer, reply.");
+    const why = b.choice === "hand_back" && a.asked_by ? paused(a.asked_by) : null;
+    if (why) throw new DemoError(409, `${why.replace(/\.$/, "")}. Resume it first, or answer the customer yourself.`);
+    return { approved: true, response: { choice: b.choice } };
+  }
   if (a.kind === "action" && b.edited_args) {
     if (!b.approved) throw new DemoError(422, "edits only apply when approving; reject without edited_args");
     const args = edits(a, b.edited_args as Json);
@@ -183,6 +191,7 @@ function verdict(a: Approval, b: Json): { approved: boolean; response: Json | nu
   return { approved: !!b.approved, response: null };
 }
 
+const AUDITED: Record<string, string> = { hand_back: "customer.handed_back", done: "customer.closed" };
 const SIGN_OFFS = ["action", "gate", "budget"];
 
 /** Why whoever is signed in can't decide this, or null when they can (services/decision_rules.py). */
@@ -209,7 +218,7 @@ export function decide(id: string, b: Json): Approval {
   const { approved, response } = verdict(a, b);
   const comment = (b.comment as string | undefined)?.trim() || null;
   close(a, approved ? "approved" : "rejected", { decided_by: who.id, comment, response });
-  audit(approved ? "approval.approved" : "approval.rejected", "approval", id, { status: "pending" }, { status: a.status, comment, response });
+  audit((a.kind === "customer" && AUDITED[String(response?.choice)]) || (approved ? "approval.approved" : "approval.rejected"), "approval", id, { status: "pending" }, { status: a.status, comment, response });
   decided(id, { approved, comment, response });
   return a;
 }

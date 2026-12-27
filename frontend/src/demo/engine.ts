@@ -8,7 +8,7 @@
 import type { S } from "@/api/client";
 import { STATE_KEY, db, emit, nowMs, now, openWorld, settle, skip, tell, uuid, type Job, type Json, type Run, type Span } from "./world";
 
-export type Ask = Pick<S["ApprovalOut"], "step_id" | "kind" | "action_tool" | "action_args" | "options" | "description" | "risk_reasons" | "min_role">;
+export type Ask = Pick<S["ApprovalOut"], "step_id" | "kind" | "action_tool" | "action_args" | "options" | "description" | "risk_reasons" | "min_role"> & { asked_by?: string | null };
 export type Decision = { approved: boolean; comment: string | null; response: Json | null; timed_out?: boolean };
 export type Step = { ms?: number; do: () => unknown } | { ask: Ask } | { until: number } | { resumed: string };
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- each step hands back whatever it produced
@@ -148,6 +148,12 @@ const isBack = (agentId: string) => !db.agents.get(agentId)?.paused_at;
 /** Everything that waited for an agent who is back, or gone, carries on. */
 export function wakeRuns() {
   for (const job of db.jobs.all()) if (job.waits_for && isBack(job.waits_for)) guard(job, () => finish(job, null));
+}
+
+/** Starts a program of a run over, in place of the one that was going. */
+export function restart(name: string, runId: string, input: Json) {
+  for (const job of jobsOf(runId)) if (job.program === name) forgetJob(job, "");
+  start(name, runId, input);
 }
 
 /** Stops everything a run is doing: its timers, and the requests nobody needs to answer any more. */

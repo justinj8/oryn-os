@@ -1,7 +1,7 @@
 /** The workspace's own things: connectors, the sandbox's records, and what the agents remember. */
 import { DEMO_MODELS } from "./models";
 import type { Req, Route } from "./router";
-import { DemoError, TOOLS, audit, db, newestFirst, type Json } from "./world";
+import { DemoError, TOOLS, audit, db, newestFirst, omit, type Json, type Message } from "./world";
 
 // ---- connectors and what they hold ------------------------------------------------------------------
 
@@ -19,7 +19,7 @@ function browse({ id, query }: Req) {
   if (!kind) throw new DemoError(404, `unknown sandbox resource '${id}'`);
   const rows = newestFirst(db[kind].all() as { created_at: string }[]);
   const from = Number(query.offset ?? 0);
-  return { items: rows.slice(from, from + Number(query.limit ?? 50)), total: rows.length };
+  return { items: rows.slice(from, from + Number(query.limit ?? 50)).map((r) => omit(r as Message, "person")), total: rows.length };
 }
 
 function forgetMemory({ id }: Req) {

@@ -54,7 +54,7 @@ type FlowInput = {
 
 // ---- one agent working ------------------------------------------------------------------------------
 
-export type Ctx = { runId: string; trigger: Json; policy: Policy; practice: boolean; overrides: Record<string, Partial<Agent>>; down?: string; blackboard: Json; threads: Record<string, Thread>; done: Record<string, Json>; conversation?: string };
+export type Ctx = { runId: string; trigger: Json; policy: Policy; practice: boolean; overrides: Record<string, Partial<Agent>>; down?: string; blackboard: Json; threads: Record<string, Thread>; done: Record<string, Json>; conversation?: string; helped?: number };
 export type Pending = { kind: "action" | "question"; tool: string; args: Json; need: Need; options: string[] };
 export type Result =
   | { status: "finished"; summary: string; reply: string | null; outcome: string | null; value: number; cost: number }

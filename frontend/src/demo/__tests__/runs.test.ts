@@ -202,7 +202,7 @@ const waiting = async () => (await get<S["ApprovalOut"][]>("/api/approvals", { s
 
 test("a first-time visitor finds one request of each kind", async () => {
   await signIn("owner");
-  expect((await waiting()).map((a) => a.kind)).toEqual(["action", "budget", "failure", "question"]);
+  expect((await waiting()).map((a) => a.kind)).toEqual(["action", "budget", "customer", "failure", "question"]);
 });
 
 test("a failed step can be tried again, skipped or stopped", async () => {

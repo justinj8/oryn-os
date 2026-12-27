@@ -74,7 +74,7 @@ test("Reset puts everything back", async () => {
   await finished(id);
   resetDemo();
   await expect(run(id)).rejects.toThrow("run not found");
-  expect(await get<S["ApprovalOut"][]>("/api/approvals", { status: "pending" })).toHaveLength(4);
+  expect(await get<S["ApprovalOut"][]>("/api/approvals", { status: "pending" })).toHaveLength(5);
 });
 
 test("search finds an agent, a run and a request by the customer's name", async () => {

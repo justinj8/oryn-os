@@ -4,7 +4,7 @@
  */
 import type { S } from "@/api/client";
 import { blocked, nextUp } from "./approvals";
-import { db, type Approval, type Contact, type Json, type Message, type Run } from "./world";
+import { db, omit, type Approval, type Contact, type Json, type Message, type Run } from "./world";
 
 type Customer = S["CustomerOut"];
 const LONGEST_MESSAGE = 4000;
@@ -90,6 +90,7 @@ function about({ invoice, deal, booking, owner }: ReturnType<typeof records>, cu
 
 /** The agent that asked: the last one at work on that step when it did. Steps and failures aren't asked by an agent. */
 function asker(a: Approval, run: Run) {
+  if (a.kind === "customer") return db.agents.get(a.asked_by);
   if (a.kind === "gate" || a.kind === "failure" || "limit_usd" in a.action_args) return undefined;
   const worked = run.spans.filter((s) => s.kind === "agent" && s.name.endsWith(` · ${a.step_id}`) && s.started_at <= a.requested_at);
   return db.agents.get(worked[worked.length - 1]?.agent_id);
@@ -105,7 +106,7 @@ export function shown(a: Approval): S["ApprovalOut"] {
   const customer = customerOf(sender(run, words), found.owner);
   const agent = asker(a, run);
   return {
-    ...a,
+    ...omit(a, "asked_by"),
     can_decide: pending && !why,
     blocked_reason: why,
     customer: customer && known(customer) ? customer : null,
@@ -115,6 +116,6 @@ export function shown(a: Approval): S["ApprovalOut"] {
     agent_name: agent?.name ?? null,
     agent_note: null, // the scripted agents only act; they write nothing next to it
     decided_by_name: db.members.get(a.decided_by)?.name ?? null,
-    escalates_to: pending ? nextUp(a) : null,
+    escalates_to: pending && a.kind !== "customer" ? nextUp(a) : null,
   };
 }

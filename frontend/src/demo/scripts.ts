@@ -255,11 +255,20 @@ function reporting(st: State): Move {
   return finish(`Weekly report delivered: ${lines.join("; ")}`, { outcome: "report_delivered" });
 }
 
+/** A person handed the chat back, and there's nothing the scripts can answer: don't ask for a person all over again. */
+const PICKED_UP = finish("Picked the conversation up again after a person helped.", { reply: "Thanks for waiting. I'm back with you now. What else can I help with?" });
+
 const ROLES: Record<S["AgentRole"], (st: State) => Move> = { sales, scheduler, support, ops, reporting };
 /** Some failures have an answer of their own in the script; any other call is simply made again. */
 const HANDLED: Record<string, string> = { scheduler: "calendar.book", support: "billing.issue_refund" };
 
 export function nextMove(role: S["AgentRole"], st: State): Move {
+  const { news } = st.thread;
+  const next = news === "only" ? PICKED_UP : script(role, st);
+  return news && next.name === "control.escalate_to_human" ? PICKED_UP : next;
+}
+
+function script(role: S["AgentRole"], st: State): Move {
   const failures = turn(st).filter((c) => c.result?.error);
   // Losing a slot to someone else isn't a fault: there are other times to offer.
   const failing = failures.find(({ name }) => failures.filter((c) => c.name === name).length >= (name === "calendar.book" ? 3 : 2));
