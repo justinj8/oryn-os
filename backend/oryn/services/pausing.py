@@ -7,7 +7,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import ColumnElement, Select, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio.client import Client
 from temporalio.service import RPCError
@@ -29,17 +29,24 @@ async def paused(s: AsyncSession, agent_id: uuid.UUID) -> str | None:
 
 
 async def pause(s: AsyncSession, ctx: TenantContext, a: Agent, reason: str) -> None:
-    if a.paused_at is not None:
-        return
-    a.paused_at, a.paused_by, a.paused_reason = datetime.now(UTC), ctx.user_id, reason
-    await record_audit(s, ctx, "agent.paused", "agent", a.id, after={"reason": reason})
+    """Whoever pauses it first is who paused it, and why."""
+    now = datetime.now(UTC)
+    if await _set(s, a, Agent.paused_at.is_(None), paused_at=now, paused_by=ctx.user_id, paused_reason=reason):
+        await record_audit(s, ctx, "agent.paused", "agent", a.id, after={"reason": reason})
 
 
 async def resume(s: AsyncSession, ctx: TenantContext, a: Agent) -> None:
-    if a.paused_at is None:
-        return
-    a.paused_at, a.paused_by, a.paused_reason = None, None, ""
-    await record_audit(s, ctx, "agent.resumed", "agent", a.id)
+    if await _set(s, a, Agent.paused_at.is_not(None), paused_at=None, paused_by=None, paused_reason=""):
+        await record_audit(s, ctx, "agent.resumed", "agent", a.id)
+
+
+async def _set(s: AsyncSession, a: Agent, when: ColumnElement[bool], **values: Any) -> bool:
+    """Whether this changed it. Its settings stay as they were, so ``updated_at`` does too: a page where someone is
+    editing them must not start over."""
+    q = update(Agent).where(Agent.id == a.id, when).values(**values, updated_at=Agent.updated_at)
+    changed = (await s.execute(q.returning(Agent.id))).first() is not None
+    await s.refresh(a)
+    return changed
 
 
 def _waits() -> Select[Any]:

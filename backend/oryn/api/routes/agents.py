@@ -381,8 +381,6 @@ async def pause_agent(
     async with tenant_session(ctx.tenant_id) as s:
         a = await _agent(s, agent_id)
         await pausing.pause(s, ctx, a, body.reason)
-        await s.flush()
-        await s.refresh(a)
         out = await _agent_out(s, a)
     await _changed(ctx, [out])
     return out
@@ -398,8 +396,6 @@ async def resume_agent(
     async with tenant_session(ctx.tenant_id) as s:
         a = await _agent(s, agent_id)
         await pausing.resume(s, ctx, a)
-        await s.flush()
-        await s.refresh(a)
         out = await _agent_out(s, a)
     await pausing.wake_up(client, ctx.tenant_id)
     await _changed(ctx, [out])
@@ -412,9 +408,6 @@ async def pause_every_agent(body: PauseIn, ctx: TenantContext = Depends(require_
         agents = (await s.execute(select(Agent).where(Agent.enabled.is_(True)).order_by(Agent.name))).scalars().all()
         for a in agents:
             await pausing.pause(s, ctx, a, body.reason)
-        await s.flush()
-        for a in agents:
-            await s.refresh(a)
         out = await _agents_out(s, agents)
     await _changed(ctx, out)
     return out
@@ -429,9 +422,6 @@ async def resume_every_agent(
         agents = (await s.execute(paused)).scalars().all()
         for a in agents:
             await pausing.resume(s, ctx, a)
-        await s.flush()
-        for a in agents:
-            await s.refresh(a)
         out = await _agents_out(s, agents)
     await pausing.wake_up(client, ctx.tenant_id)
     await _changed(ctx, out)

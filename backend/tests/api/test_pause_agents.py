@@ -1,5 +1,6 @@
 """Pausing and resuming agents over the API: who may, what everyone sees, and that it's on the record."""
 
+import asyncio
 from datetime import UTC, datetime
 
 import pytest
@@ -36,8 +37,10 @@ async def test_an_operator_pauses_and_resumes_an_agent(api, tenant, operator, ru
     got = r.json()
     assert got["paused_at"] and (got["paused_by"], got["paused_reason"]) == ("Priya Shah", "Wrong prices")
     assert got["enabled"]  # paused isn't off
-    again = await api.post(f"/api/agents/{a.id}/pause", headers=operator, json={"reason": "Something else"})
-    assert again.json() == got  # it was already paused: who did it, and why, stay as they were
+    assert got["updated_at"] == a.updated_at.isoformat().replace("+00:00", "Z")  # nobody changed its settings
+    more = [api.post(f"/api/agents/{a.id}/pause", headers=operator, json={"reason": "Else"}) for _ in range(3)]
+    for again in await asyncio.gather(*more):
+        assert again.json() == got  # it was already paused: who did it, and why, stay as they were
 
     async with owner_session() as s:
         now = datetime.now(UTC)

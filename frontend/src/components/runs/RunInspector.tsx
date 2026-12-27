@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronLeft, ExternalLink, Hand, RotateCcw, ShieldCheck, ShieldX, Square } from "lucide-react";
+import { ChevronLeft, ExternalLink, Hand, Pause, RotateCcw, ShieldCheck, ShieldX, Square } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api, ApiError, type S } from "@/api/client";
@@ -13,6 +13,7 @@ import { useToast } from "@/components/ui/toast";
 import { useNow } from "@/hooks/useNow";
 import { ago, cost, duration, humanize, moment, num, usd } from "@/lib/format";
 import { decidedWords, kindOf, type RequestKind } from "@/lib/requests";
+import { waitingWords } from "@/lib/status";
 
 export const TEMPORAL_UI = import.meta.env.VITE_TEMPORAL_UI ?? "http://localhost:8233";
 const LIVE = ["running", "waiting_approval"];
@@ -117,6 +118,8 @@ export function RunInspector({ runId, onBack }: { runId: string; onBack?: () => 
       </div>
     );
 
+  const held = waitingWords(r);
+  const heldBy = spans.data?.findLast((s) => s.kind === "wait" && s.status === "running" && s.agent_id)?.agent_id;
   const elapsed = r.duration_s ?? (now - new Date(r.started_at).getTime()) / 1000;
   const stopped = r.status === "failed" || r.status === "escalated";
   const rerunnable = !live && r.rerunnable && can("operator");
@@ -182,6 +185,18 @@ export function RunInspector({ runId, onBack }: { runId: string; onBack?: () => 
             </Link>
           )}
 
+          {held && (
+            <div className="mt-3 flex items-center gap-3 rounded-xl bg-hold/10 px-4 py-3 text-[13px]">
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-hold text-white">
+                <Pause size={11} fill="currentColor" aria-hidden />
+              </span>
+              <span className="min-w-0 flex-1">{held} It carries on by itself after that.</span>
+              <Link to={heldBy ? `/agents/${heldBy}` : "/agents"} className="shrink-0 font-medium text-accent hover:underline">
+                Open the agent
+              </Link>
+            </div>
+          )}
+
           {stopped && <WhatHappened run={r} spans={spans.data ?? []} onRerun={rerunnable ? () => rerun.mutate() : undefined} rerunning={rerun.isPending} />}
 
           <dl className="mt-5 grid grid-cols-2 gap-px overflow-hidden rounded-xl bg-line/70 shadow-[inset_0_0_0_0.5px_var(--line)] sm:grid-cols-4">
@@ -203,7 +218,7 @@ export function RunInspector({ runId, onBack }: { runId: string; onBack?: () => 
           {r.outcomes.length > 0 && (
             <p className="mt-2 text-[12.5px] text-clear">{r.outcomes.map((o) => `${humanize(o.type)}${Number(o.value_usd) ? ` (${usd(o.value_usd)})` : ""}`).join(", ")}</p>
           )}
-          {r.outcome_summary && <p className="mt-4 max-w-2xl text-[14px] leading-relaxed text-ink-2">{r.outcome_summary}</p>}
+          {r.outcome_summary && !held && <p className="mt-4 max-w-2xl text-[14px] leading-relaxed text-ink-2">{r.outcome_summary}</p>}
           {r.error && !stopped && (
             <div className="mt-4">
               <ErrorNote error={new Error(r.error)} />
