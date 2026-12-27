@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
-import { api, DEMO, type S } from "@/api/client";
+import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import { AgentForm, AUTONOMY_SHORT, BUILT_ON, fieldsOf, useAgents, useTools, type AgentFields } from "@/components/agents/form";
 import { LessonsPanel } from "@/components/agents/lessons";
@@ -79,7 +79,7 @@ function Settings({ agent, tools }: { agent: S["AgentOut"]; tools: S["ToolOut"][
             >
               <Trash2 size={15} />
             </Button>
-            {changed && !!tests.data?.tests?.length && !DEMO && (
+            {changed && !!tests.data?.tests?.length && (
               <Button onClick={() => tryChanges.mutate()} disabled={tryChanges.isPending || !!suite.data?.running || !agent.enabled}>
                 Test these changes
               </Button>

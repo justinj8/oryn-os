@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ExternalLink, Hand, Pause, RotateCcw, ShieldCheck, ShieldX, Square } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { api, ApiError, type S } from "@/api/client";
+import { api, ApiError, DEMO, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import { RunRoute } from "@/components/runs/RouteBoard";
 import { WhatHappened } from "@/components/runs/WhatHappened";
@@ -144,16 +144,18 @@ export function RunInspector({ runId, onBack }: { runId: string; onBack?: () => 
             <Square size={11} fill="currentColor" aria-hidden /> Cancel run
           </Button>
         )}
-        <a
-          className="flex h-7 w-7 items-center justify-center rounded-md text-ink-2 hover:bg-fill hover:text-ink"
-          href={`${TEMPORAL_UI}/namespaces/default/workflows/${encodeURIComponent(r.temporal_workflow_id)}`}
-          target="_blank"
-          rel="noreferrer"
-          title="Open in Temporal"
-          aria-label="Open in Temporal"
-        >
-          <ExternalLink size={14} />
-        </a>
+        {!DEMO && (
+          <a
+            className="flex h-7 w-7 items-center justify-center rounded-md text-ink-2 hover:bg-fill hover:text-ink"
+            href={`${TEMPORAL_UI}/namespaces/default/workflows/${encodeURIComponent(r.temporal_workflow_id)}`}
+            target="_blank"
+            rel="noreferrer"
+            title="Open in Temporal"
+            aria-label="Open in Temporal"
+          >
+            <ExternalLink size={14} />
+          </a>
+        )}
         <span className="mx-1 h-4 w-px bg-line" aria-hidden />
       </Toolbar>
 

@@ -1,49 +1,70 @@
 import { useState } from "react";
-import { getAuth } from "@/api/client";
+import { ApiError, DEMO, api, getAuth, type S } from "@/api/client";
 import { cx } from "@/components/ui";
 import { Composer, Thread } from "./ChatSim";
+import { useKept, useSentTo, withLater, type Line } from "./lines";
 
-/** Posts the exact form payloads Twilio sends, to the real webhook handlers. Returns what is said back, if anything. */
-async function twilio(path: string, form: Record<string, string>): Promise<string> {
+/** Posts the exact form payloads Twilio sends, to the real webhook handlers, and returns what is said back, if anything.
+ * A call's turns are numbered, as Twilio's are. */
+async function twilio(path: string, form: Record<string, string>, turn = 0): Promise<string> {
+  if (DEMO) return (await api.post<S["AgentReply"]>(path, form)).text;
   const { token, tenantId } = getAuth();
-  const res = await fetch(path, {
+  const res = await fetch(turn ? `${path}?turn=${turn}` : path, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded", ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(tenantId ? { "X-Tenant-Id": tenantId } : {}) },
     body: new URLSearchParams(form).toString(),
   });
-  const xml = new DOMParser().parseFromString(await res.text(), "application/xml");
-  return [...xml.querySelectorAll("Message, Say")].map((n) => n.textContent).filter(Boolean).join(" ") || (res.ok ? "" : `(${res.status})`);
+  const text = await res.text();
+  if (!res.ok) throw new ApiError(res.status, detail(text));
+  const xml = new DOMParser().parseFromString(text, "application/xml");
+  return [...xml.querySelectorAll("Message, Say")].map((n) => n.textContent).filter(Boolean).join(" ");
 }
 
+function detail(text: string): unknown {
+  try {
+    return JSON.parse(text).detail;
+  } catch {
+    return null;
+  }
+}
+
+const HUNG_UP = { sid: "", turn: 0 };
+const NONE: Line[] = [];
+
 export function PhoneSim({ slug }: { slug: string }) {
-  const [mode, setMode] = useState<"sms" | "voice">("sms");
-  const [phone] = useState(() => `+1555${Math.floor(1000000 + Math.random() * 8999999)}`);
-  const [callSid, setCallSid] = useState<string | null>(null);
-  const [lines, setLines] = useState<{ who: "you" | "agent"; text: string }[]>([]);
+  const [mode, setMode] = useKept<"sms" | "voice">(`${slug}/phone/mode`, "sms");
+  const [fresh] = useState(() => `+1555${Math.floor(1000000 + Math.random() * 8999999)}`);
+  const [phone, setPhone] = useKept(`${slug}/phone/number`, fresh);
+  const [call, setCall] = useKept(`${slug}/phone/call`, HUNG_UP);
+  const [lines, setLines] = useKept<Line[]>(`${slug}/phone`, NONE);
   const [busy, setBusy] = useState(false);
+  const add = (line: Omit<Line, "at">) => setLines((l) => [...l, { ...line, at: Date.now() }]);
+  const answer = (text: string) => text && add({ who: "agent", text }); // nothing comes back while a person has it
+  const later = useSentTo(phone, mode, lines[0]?.at ?? null);
 
   async function send(text: string) {
     setBusy(true);
-    setLines((l) => [...l, { who: "you", text }]);
+    setPhone(phone);
     try {
-      let reply: string;
       if (mode === "sms") {
-        reply = await twilio(`/api/webhooks/${slug}/twilio/sms`, { From: phone, To: "+15550000000", Body: text, MessageSid: `SM${crypto.randomUUID().replace(/-/g, "")}` });
-      } else {
-        const sid = callSid ?? `CA${crypto.randomUUID().replace(/-/g, "")}`;
-        if (!callSid) {
-          setCallSid(sid);
-          const greeting = await twilio(`/api/webhooks/${slug}/twilio/voice`, { CallSid: sid, From: phone });
-          setLines((l) => [...l.slice(0, -1), { who: "agent", text: `📞 ${greeting}` }, l[l.length - 1]]);
-        }
-        reply = await twilio(`/api/webhooks/${slug}/twilio/voice`, { CallSid: sid, From: phone, SpeechResult: text });
+        add({ who: "you", text });
+        answer(await twilio(`/api/webhooks/${slug}/twilio/sms`, { From: phone, To: "+15550000000", Body: text, MessageSid: `SM${crypto.randomUUID().replace(/-/g, "")}` }));
+        return;
       }
-      if (reply) setLines((l) => [...l, { who: "agent", text: reply }]); // nothing comes back while a person has it
+      const sid = call.sid || `CA${crypto.randomUUID().replace(/-/g, "")}`;
+      if (!call.sid) answer(await twilio(`/api/webhooks/${slug}/twilio/voice`, { CallSid: sid, From: phone }));
+      const turn = call.turn + 1;
+      setCall({ sid, turn });
+      add({ who: "you", text });
+      answer(await twilio(`/api/webhooks/${slug}/twilio/voice`, { CallSid: sid, From: phone, SpeechResult: text }, turn));
+    } catch (e) {
+      add({ who: "agent", text: (e as Error).message, status: "Not sent" });
     } finally {
       setBusy(false);
     }
   }
 
+  const all = withLater(lines, later);
   return (
     <div>
       <div className="mb-2 flex items-center justify-between text-sm">
@@ -54,7 +75,7 @@ export function PhoneSim({ slug }: { slug: string }) {
               onClick={() => {
                 setMode(m);
                 setLines([]);
-                setCallSid(null);
+                setCall(HUNG_UP);
               }}
               className={cx("rounded px-2 py-0.5", mode === m ? "bg-ink text-paper" : "text-ink-2")}
             >
@@ -64,7 +85,7 @@ export function PhoneSim({ slug }: { slug: string }) {
         </div>
         <span className="text-ink-3">from {phone}</span>
       </div>
-      <Thread lines={lines.length ? lines : [{ who: "agent", text: mode === "sms" ? "Text the business as a customer would." : "Speak (type) what the caller says." }]} />
+      <Thread lines={all.length ? all : [{ who: "agent", text: mode === "sms" ? "Text the business as a customer would." : "Speak (type) what the caller says." }]} />
       <Composer onSend={send} busy={busy} placeholder={mode === "sms" ? "Text message" : "What the caller says"} />
     </div>
   );

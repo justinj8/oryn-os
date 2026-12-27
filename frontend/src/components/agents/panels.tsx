@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRightLeft, CircleHelp, Eye, FlaskConical, ListChecks, ShieldQuestion, Sparkles, Wrench } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, DEMO, type S } from "@/api/client";
+import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import { Button, Empty, ErrorNote, Figure, Section, Skeleton, StatusPill, Tag } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
@@ -98,82 +98,78 @@ export function PracticePanel({ agent, example, onSaveAsTest }: { agent: S["Agen
       }
       aside="Reads real data · sends, books and changes nothing"
     >
-      {DEMO ? (
-        <p className="text-sm text-ink-3">Practice runs need the real system; this hosted demo replays a recording.</p>
-      ) : (
-        <div className="space-y-3">
-          <label className="block text-sm">
-            <span className="font-medium">Goal</span>
-            <textarea rows={2} className="mt-1 w-full field" value={goal} onChange={(e) => setGoal(e.target.value)} placeholder="What should it do?" />
-          </label>
-          <label className="block text-sm">
-            <span className="font-medium">What came in</span>
-            <span className="ml-2 text-ink-3">Optional, as JSON: the lead, ticket or invoice it's working from</span>
-            <textarea
-              rows={3}
-              className="mt-1 w-full field font-mono text-[12.5px]"
-              value={details}
-              aria-invalid={parsed === null}
-              onChange={(e) => setDetails(e.target.value)}
-              placeholder='{"name": "Dana Reyes", "email": "dana@example.com", "need": "heat pump install"}'
-            />
-            {parsed === null && <span className="mt-1 block text-[12.5px] text-fail">That isn't a JSON object yet.</span>}
-          </label>
-          <div className="flex flex-wrap items-center gap-3">
-            <Button variant="primary" onClick={() => start.mutate()} disabled={!canRun}>
-              {start.isPending ? "Starting…" : runId ? "Try again" : "Run a practice"}
-            </Button>
-            {!agent.enabled && <span className="text-[13px] text-ink-3">Turn it on to try it.</span>}
-            {!can("operator") && <span className="text-[13px] text-ink-3">Operators and above can run practices.</span>}
-          </div>
-          {runId && (
-            <div className="rounded-xl border border-line p-4" aria-live="polite">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                {run.data ? <StatusPill status={run.data.status} /> : <Skeleton className="h-5 w-24" />}
-                <span className="text-[13px] text-ink-3">
-                  {run.data && Number(run.data.total_cost_usd) > 0 && `${cost(run.data.total_cost_usd)} · `}
-                  <Link className="text-accent hover:underline" to={`/runs/${runId}`}>
-                    Open the full trace
-                  </Link>
-                </span>
-              </div>
-              {steps.length > 0 && (
-                <ol className="mt-3 space-y-1.5 text-sm">
-                  {steps.map((sp) => {
-                    const Icon = stepIcon(sp);
-                    const t = stepText(sp);
-                    return (
-                      <li key={sp.id} className="flex items-start gap-2.5">
-                        <Icon size={15} className="mt-0.5 shrink-0 text-ink-3" aria-hidden />
-                        <span className="min-w-0 flex-1 break-words">{t.title}</span>
-                        {t.tag && <Tag tone={t.tag === "would do" ? "accent" : t.tag === "failed" ? "fail" : "neutral"}>{t.tag}</Tag>}
-                      </li>
-                    );
-                  })}
-                </ol>
-              )}
-              {finished && onSaveAsTest && can("admin") && (
-                <div className="mt-3 flex items-center gap-2">
-                  <Button size="sm" onClick={() => asTest.mutate()} disabled={asTest.isPending}>
-                    <ListChecks size={14} aria-hidden /> Save as a test
-                  </Button>
-                  <span className="text-[12.5px] text-ink-3">Keeps this goal and what happened, to check after every change.</span>
-                </div>
-              )}
-              {finished && run.data?.outcome_summary && (
-                <p className="mt-3 flex items-start gap-2 text-sm text-ink-2">
-                  <Sparkles size={15} className="mt-0.5 shrink-0 text-ink-3" aria-hidden />
-                  <span>
-                    <span className="font-medium text-ink">How it would have ended: </span>
-                    {run.data.outcome_summary}
-                    <span className="block text-[12.5px] text-ink-3">Practice only: nothing above was sent, booked or changed.</span>
-                  </span>
-                </p>
-              )}
-            </div>
-          )}
+      <div className="space-y-3">
+        <label className="block text-sm">
+          <span className="font-medium">Goal</span>
+          <textarea rows={2} className="mt-1 w-full field" value={goal} onChange={(e) => setGoal(e.target.value)} placeholder="What should it do?" />
+        </label>
+        <label className="block text-sm">
+          <span className="font-medium">What came in</span>
+          <span className="ml-2 text-ink-3">Optional, as JSON: the lead, ticket or invoice it's working from</span>
+          <textarea
+            rows={3}
+            className="mt-1 w-full field font-mono text-[12.5px]"
+            value={details}
+            aria-invalid={parsed === null}
+            onChange={(e) => setDetails(e.target.value)}
+            placeholder='{"name": "Dana Reyes", "email": "dana@example.com", "need": "heat pump install"}'
+          />
+          {parsed === null && <span className="mt-1 block text-[12.5px] text-fail">That isn't a JSON object yet.</span>}
+        </label>
+        <div className="flex flex-wrap items-center gap-3">
+          <Button variant="primary" onClick={() => start.mutate()} disabled={!canRun}>
+            {start.isPending ? "Starting…" : runId ? "Try again" : "Run a practice"}
+          </Button>
+          {!agent.enabled && <span className="text-[13px] text-ink-3">Turn it on to try it.</span>}
+          {!can("operator") && <span className="text-[13px] text-ink-3">Operators and above can run practices.</span>}
         </div>
-      )}
+        {runId && (
+          <div className="rounded-xl border border-line p-4" aria-live="polite">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {run.data ? <StatusPill status={run.data.status} /> : <Skeleton className="h-5 w-24" />}
+              <span className="text-[13px] text-ink-3">
+                {run.data && Number(run.data.total_cost_usd) > 0 && `${cost(run.data.total_cost_usd)} · `}
+                <Link className="text-accent hover:underline" to={`/runs/${runId}`}>
+                  Open the full trace
+                </Link>
+              </span>
+            </div>
+            {steps.length > 0 && (
+              <ol className="mt-3 space-y-1.5 text-sm">
+                {steps.map((sp) => {
+                  const Icon = stepIcon(sp);
+                  const t = stepText(sp);
+                  return (
+                    <li key={sp.id} className="flex items-start gap-2.5">
+                      <Icon size={15} className="mt-0.5 shrink-0 text-ink-3" aria-hidden />
+                      <span className="min-w-0 flex-1 break-words">{t.title}</span>
+                      {t.tag && <Tag tone={t.tag === "would do" ? "accent" : t.tag === "failed" ? "fail" : "neutral"}>{t.tag}</Tag>}
+                    </li>
+                  );
+                })}
+              </ol>
+            )}
+            {finished && onSaveAsTest && can("admin") && (
+              <div className="mt-3 flex items-center gap-2">
+                <Button size="sm" onClick={() => asTest.mutate()} disabled={asTest.isPending}>
+                  <ListChecks size={14} aria-hidden /> Save as a test
+                </Button>
+                <span className="text-[12.5px] text-ink-3">Keeps this goal and what happened, to check after every change.</span>
+              </div>
+            )}
+            {finished && run.data?.outcome_summary && (
+              <p className="mt-3 flex items-start gap-2 text-sm text-ink-2">
+                <Sparkles size={15} className="mt-0.5 shrink-0 text-ink-3" aria-hidden />
+                <span>
+                  <span className="font-medium text-ink">How it would have ended: </span>
+                  {run.data.outcome_summary}
+                  <span className="block text-[12.5px] text-ink-3">Practice only: nothing above was sent, booked or changed.</span>
+                </span>
+              </p>
+            )}
+          </div>
+        )}
+      </div>
     </Section>
   );
 }

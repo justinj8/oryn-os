@@ -3,8 +3,9 @@ import { Send } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, type S } from "@/api/client";
 import { Button, cx } from "@/components/ui";
+import type { Line as Kept } from "./lines";
 
-type Line = { who: "you" | "agent"; text: string; status?: string };
+type Line = Omit<Kept, "at">;
 
 export function Thread({ lines }: { lines: Line[] }) {
   const box = useRef<HTMLOListElement>(null);

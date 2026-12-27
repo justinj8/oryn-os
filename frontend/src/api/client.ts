@@ -46,7 +46,10 @@ async function demo<T>(method: string, path: string, query?: Query, body?: unkno
   try {
     return (await demoRequest(method, path, query, body)) as T;
   } catch (e) {
-    if (e instanceof DemoError) throw new ApiError(e.status, e.detail);
+    if (e instanceof DemoError) {
+      if (e.status === 401 && auth.token) onUnauthorized?.();
+      throw new ApiError(e.status, e.detail);
+    }
     throw e;
   }
 }
