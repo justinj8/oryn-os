@@ -281,7 +281,7 @@ function Builder({ workflowId, draftKey }: { workflowId?: string; draftKey: (id:
           )}
         </Section>
         <Section
-          title={drafted ? "Draft" : edited ? "Your changes" : "Current version"}
+          title={drafted || !workflowId ? "Draft" : edited ? "Your changes" : "Current version"}
           aside={
             <div className="inline-flex rounded-md border border-line p-0.5 text-sm" role="tablist" aria-label="View">
               {(["graph", "json", "preview", ...(existing.data ? (["history"] as const) : [])] as Tab[]).map((t) => (
