@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { api, type S } from "@/api/client";
+import { api, DEMO, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import { Button, ErrorNote, Section, Skeleton } from "@/components/ui";
 
@@ -42,6 +42,7 @@ export function Alerts() {
           <fieldset className="grid gap-3">
             <legend className="mb-3 text-ink-2">
               Email {now.email} when a request is waiting. Several within a few minutes come as one email.
+              {DEMO && " This demo keeps your choice but sends no email."}
             </legend>
             {CHOICES.map((c) => (
               <label key={c.value} className="flex items-start gap-2.5">
