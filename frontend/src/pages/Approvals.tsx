@@ -115,6 +115,7 @@ export default function Approvals() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!isPageKey(e)) return;
+      if (e.key.startsWith("Arrow") && (e.target as HTMLElement).closest?.('[role="log"]')) return; // they scroll what was said
       const move = (d: number) => {
         e.preventDefault();
         const next = items[Math.min(Math.max(index + d, 0), items.length - 1)];
@@ -159,7 +160,7 @@ export default function Approvals() {
               navigate({ pathname: "/approvals", search: v === "all" ? "view=history" : "" }, { replace: true });
             }}
             options={[
-              { value: "pending", label: waiting.query.data ? `Waiting ${waiting.mine.length}` : "Waiting" },
+              { value: "pending", label: waiting.query.data ? `Waiting ${waiting.count}` : "Waiting" },
               { value: "all", label: "History" },
             ]}
           />

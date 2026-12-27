@@ -70,6 +70,15 @@ export function decidedWords(a: Request): string {
   return `${verb[kindOf(a)]}${a.decided_by_name ? ` by ${a.decided_by_name}` : ""}`;
 }
 
+/** Why a decision came too late, from the server's "already …". What was decided, and by whom, is in the request itself. */
+export function tooLate(detail: string): string | null {
+  const status = /^already (\w+)$/.exec(detail)?.[1];
+  if (!status) return null;
+  if (status === "expired") return "Time ran out before this was decided.";
+  if (status === "cancelled") return "The run no longer needs this, so it's closed.";
+  return "This one has already been decided.";
+}
+
 /** What the action was given, for a person to read: no ids (``about`` names the record) and not the headline number again. */
 export function shownArgs(a: Request): [string, string][] {
   if (kindOf(a) !== "action") return [];
@@ -121,6 +130,11 @@ export function coerceEdits(original: Record<string, unknown>, drafts: Record<st
     else out[k] = text;
   }
   return out;
+}
+
+/** Numbers left empty: approving them would quietly approve what the agent proposed. */
+export function unfinishedFields(original: Record<string, unknown>, drafts: Record<string, string>): string[] {
+  return Object.keys(drafts).filter((k) => typeof original[k] === "number" && (!drafts[k].trim() || Number.isNaN(Number(drafts[k]))));
 }
 
 export function changedFields(original: Record<string, unknown>, edited: Record<string, unknown>): string[] {

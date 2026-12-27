@@ -155,3 +155,20 @@ test("a settled request says who had it, and keeps the conversation", async () =
   expect(p.queryByLabelText("Your reply")).not.toBeInTheDocument();
   expect(p.queryByRole("button", { name: /Hand back|Close as done/ })).not.toBeInTheDocument();
 });
+
+test("the arrow keys scroll the conversation while the focus is in it, and J still moves on", async () => {
+  const later = { ...base, id: "a2", customer: { ...base.customer, name: "Sam Ortiz" } };
+  server();
+  const answers = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation((input, init) =>
+    String(input).includes("status=pending") ? Promise.resolve(new Response(JSON.stringify([{ ...base, id: "a1" }, later]))) : answers(input, init),
+  );
+  const { p } = await open();
+  const log = await p.findByRole("log", { name: "Conversation" });
+  const down = new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true });
+  await act(async () => void log.dispatchEvent(down));
+  expect(down.defaultPrevented).toBe(false);
+  expect(screen.getByRole("button", { name: /Sam Ortiz|A customer/, current: true })).toHaveAttribute("data-request", "a1");
+  await act(async () => void fireEvent.keyDown(log, { key: "j" }));
+  expect(screen.getByRole("button", { name: /A customer/, current: true })).toHaveAttribute("data-request", "a2");
+});
