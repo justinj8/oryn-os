@@ -7,7 +7,8 @@ a small loop in the worker calls ``tell`` once a minute for whatever they couldn
 * a person hears about each request once per rung of the ladder. The note that they were told commits before the email
   goes, so a retried activity or a second worker can't send it again;
 * after an email a person is left alone for a few minutes, and what came in meanwhile goes out as one;
-* an email that didn't go is tried again a little later. It never fails the work that asked for it.
+* an email that didn't go is tried again a little later, then less and less often. It never fails the work that
+  asked for it.
 
 Invented and past work (seeded history, practice, made-up traffic) asks nobody, and without SMTP nothing is sent."""
 
@@ -21,7 +22,7 @@ from enum import StrEnum
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import or_, select, text, update
+from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -46,7 +47,8 @@ from oryn.policies.escalation import EscalationPolicy, next_escalation
 from oryn.services.decision_rules import blocked_reason
 
 GATHER = timedelta(minutes=5)  # after an email, what comes in for this long goes out together
-TRY_AGAIN = timedelta(minutes=2)  # an email not known to have gone by now didn't
+TRY_AGAIN = timedelta(minutes=2)  # an email not known to have gone by now didn't; doubles with each try
+TRY_AGAIN_MOST = timedelta(minutes=30)
 EVERY_S = 60.0
 SEND_WITHIN_S = 10.0  # for one workspace, so a mail server that hangs can't hold everything up
 HOLD_UP_S = 3.0  # the most a request waits for its emails: someone may be on the phone while it is made
@@ -151,7 +153,11 @@ async def _requests(s: AsyncSession, now: datetime) -> list[tuple[Approval, Run]
             or_(Approval.status == ApprovalStatus.pending, Approval.updated_at > now - GATHER),
             Run.kind != "practice",
             Approval.requested_at > Approval.created_at - timedelta(minutes=1),  # else it stands for the past
-            or_(Event.id.is_(None), Event.idempotency_key.not_like("traffic:%")),  # the made-up traffic
+            or_(
+                Event.id.is_(None),
+                # Seeded events (the latest are shifted by only seconds), and the made-up traffic.
+                and_(Event.source != "backfill", Event.idempotency_key.not_like("traffic:%")),
+            ),
         )
         .order_by(Approval.requested_at)
     )
@@ -167,7 +173,11 @@ async def _told(s: AsyncSession, keys: Sequence[str], now: datetime) -> dict[str
     q = select(SbActionLog.idempotency_key, SbActionLog.created_at, SbActionLog.result).where(
         SbActionLog.idempotency_key.in_(keys)
     )
-    return {k: at for k, at, result in await s.execute(q) if result.get("sent") or at > now - TRY_AGAIN}
+    return {k: at for k, at, result in await s.execute(q) if result.get("sent") or at > now - _pause(result)}
+
+
+def _pause(result: dict[str, Any]) -> timedelta:
+    return min(TRY_AGAIN * 2 ** min(result.get("tries", 1) - 1, 10), TRY_AGAIN_MOST)
 
 
 def _due(a: Approval, run: Run, m: Membership, roles: dict[uuid.UUID, Role], told: dict[str, datetime]) -> bool:
@@ -183,14 +193,19 @@ def _due(a: Approval, run: Run, m: Membership, roles: dict[uuid.UUID, Role], tol
 
 
 async def _note(s: AsyncSession, tenant_id: uuid.UUID, keys: Sequence[str], now: datetime) -> None:
+    first = {"sent": False, "tries": 1}
     rows = [
-        dict(id=uuid.uuid4(), tenant_id=tenant_id, tool=TOLD, idempotency_key=k, result={"sent": False}, created_at=now)
+        dict(id=uuid.uuid4(), tenant_id=tenant_id, tool=TOLD, idempotency_key=k, result=first, created_at=now)
         for k in keys
     ]
+    tries = SbActionLog.result["tries"].as_integer() + 1
     await s.execute(
         insert(SbActionLog)
         .values(rows)
-        .on_conflict_do_update(index_elements=["tenant_id", "idempotency_key"], set_={"created_at": now})
+        .on_conflict_do_update(
+            index_elements=["tenant_id", "idempotency_key"],
+            set_={"created_at": now, "result": func.jsonb_build_object("sent", False, "tries", tries)},
+        )
     )
 
 

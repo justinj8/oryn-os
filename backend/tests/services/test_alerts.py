@@ -162,10 +162,9 @@ async def test_practice_emails_nobody(mail, tenant, run_row, acts, team) -> None
     await _nobody_is_asked(mail, tenant, acts)
 
 
-async def test_made_up_traffic_emails_nobody(mail, tenant, run_row, acts, team) -> None:
-    event = Event(
-        id=uuid.uuid4(), tenant_id=tenant.id, type="e", source="simulator", idempotency_key="traffic:1", payload={}
-    )
+@pytest.mark.parametrize(("source", "key"), [("simulator", "traffic:1"), ("backfill", "b1")])
+async def test_invented_events_email_nobody(mail, tenant, run_row, acts, team, source, key) -> None:
+    event = Event(id=uuid.uuid4(), tenant_id=tenant.id, type="e", source=source, idempotency_key=key, payload={})
     async with owner_session() as s:
         s.add(event)
         await s.flush()
@@ -221,6 +220,15 @@ async def test_a_mail_failure_never_fails_the_request_and_is_tried_again(mail, t
     await later(minutes=3)
     await alerts.tell(tenant.id, acts.settings)
     assert recipients(mail) == ["operator@acme.test"]
+
+
+async def test_a_mail_server_that_keeps_failing_is_asked_less_and_less(mail, tenant, run_row, acts, team) -> None:
+    mail.password = "changed"
+    await acts.request_approval(ask(tenant, run_row, kind=RequestKind.question, expires_in_s=None))
+    for minutes, tried in ((3, 2), (3, 2), (5, 3), (7, 3), (9, 4), (17, 5), (29, 5), (31, 6), (31, 7)):
+        await later(minutes=minutes)
+        await alerts.tell(tenant.id, acts.settings)
+        assert mail.tried == tried, minutes
 
 
 async def test_an_address_that_does_not_exist_is_tried_once_and_holds_up_nobody(
