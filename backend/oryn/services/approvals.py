@@ -39,6 +39,13 @@ def _unprocessable(detail: str) -> DecisionError:
     return DecisionError(422, detail)
 
 
+def _too_late(a: Approval) -> DecisionError:
+    if a.status != ApprovalStatus.cancelled:
+        return DecisionError(409, f"already {a.status.value}")
+    why = f" {a.comment[0].upper()}{a.comment[1:].rstrip('.')}." if a.comment else ""
+    return DecisionError(409, f"This was withdrawn, so there's nothing left to decide.{why}")
+
+
 def _only(kind: RequestKind, given: dict[str, Any], allowed: set[str]) -> None:
     extra = sorted(k for k, v in given.items() if v is not None and k not in allowed)
     if extra:
@@ -158,7 +165,7 @@ async def decide(
         # Only possible when nobody else could have decided (see decision_rules).
         own = is_own_sign_off(RequestKind(a.kind), run.started_by_user_id if run else None, ctx.user_id)
         if a.status != ApprovalStatus.pending:
-            raise DecisionError(409, f"already {a.status.value}")
+            raise _too_late(a)
         approved, response = await _resolve(s, a, run, ctx.role, approved, edited_args, answer, choice)
         # Atomic compare-and-set: exactly one decision can win, however many people click.
         new = ApprovalStatus.approved if approved else ApprovalStatus.rejected
@@ -177,7 +184,8 @@ async def decide(
             )
         ).scalar_one_or_none()
         if won is None:
-            raise DecisionError(409, f"already {a.status.value}")
+            await s.refresh(a)
+            raise _too_late(a)
         await record_audit(
             s,
             ctx,

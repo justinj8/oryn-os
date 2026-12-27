@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -26,7 +27,7 @@ from oryn.models import (
 )
 from oryn.orchestration.activities import OrynActivities
 from oryn.orchestration.conversation_workflow import HOLD_QUESTION, UserMessage
-from oryn.orchestration.models import ApprovalDecisionSignal, NotifyInput
+from oryn.orchestration.models import ApprovalDecisionSignal, NotifyInput, RequestApprovalInput
 from oryn.orchestration.run_workflow import FAILURE_OPTIONS, OrynRunWorkflow
 from oryn.services.conversations import send_message
 from tests.orchestration.wf_helpers import GOLDEN, start, wait_state, worker
@@ -403,6 +404,36 @@ async def test_a_stopped_branch_cancels_its_siblings_requests(temporal_env, tena
     async with owner_session() as s:
         a = (await s.execute(select(Approval))).scalar_one()
     assert a.kind == "question" and a.status == "cancelled"
+
+
+async def test_a_request_still_being_made_when_a_sibling_stops_the_run_is_withdrawn(temporal_env, tenant, acts) -> None:
+    @dataclass
+    class TellsPeopleSlowly(OrynActivities):
+        @activity.defn(name="request_approval")
+        async def request_approval(self, inp: RequestApprovalInput) -> uuid.UUID:
+            made = await OrynActivities.request_approval(self, inp)
+            asked.set()  # it's on the list, but the emails about it are still going out
+            await ended.wait()
+            return made
+
+    async def fails_meanwhile(ctx, m):
+        await asked.wait()
+        return ("control.escalate_to_human", {"reason": "account locked"})
+
+    asked, ended = asyncio.Event(), asyncio.Event()
+    roles = Roles(
+        {"sales": lambda c, m: ("control.ask_human", {"question": "Which plan?"}), "support": fails_meanwhile}
+    )
+    acts = TellsPeopleSlowly(roles, acts.memory, acts.bus, acts.registry, acts.settings)
+    both = {"id": "p", "type": "parallel", "branches": [agent("a", "sales"), agent("b", "support")]}
+    async with worker(temporal_env.client, acts):
+        h, _ = await start(temporal_env.client, tenant, flow(both))
+        res = await asyncio.wait_for(h.result(), 30)
+        ended.set()
+    assert res.status == RunStatus.escalated and "account locked" in res.summary
+    async with owner_session() as s:
+        a = (await s.execute(select(Approval))).scalar_one()
+    assert (a.status, a.comment) == ("cancelled", "the run ended")
 
 
 # ---------------------------------------------------------------- conversations

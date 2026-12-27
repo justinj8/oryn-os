@@ -72,7 +72,7 @@ from oryn.orchestration.models import (
 from oryn.orchestration.templates import TEAM_TEMPLATES, is_known, notification_scope, render
 from oryn.services import handovers, pausing
 from oryn.services.alerts import tell_soon
-from oryn.services.run_records import add_up, already_done
+from oryn.services.run_records import add_up, already_done, tell_withdrawn, withdraw_requests
 from oryn.tools.registry import ToolArgsError, ToolContext, ToolRegistry, default_registry
 from oryn.workflows.dsl import CUSTOMER, recipient_role
 from oryn.workflows.recipients import ROLE_WORDS, members_with, team_scope
@@ -261,6 +261,10 @@ class OrynActivities:
             ).scalar_one_or_none()
             if existing:
                 return existing.id
+            # Its step can still be asking while a run ends. Tried again, as a chat may be about to open again.
+            run = await s.get(Run, inp.run_id, with_for_update={"read": True})
+            if run and run.ended_at is not None:
+                raise ApplicationError("This run has ended, so nobody is asked.", type="Retryable")
             now = clock.now()
             a = Approval(
                 tenant_id=inp.tenant_id,
@@ -626,8 +630,10 @@ class OrynActivities:
 
     @activity.defn(name="finalize_run")
     async def finalize_run(self, inp: FinalizeInput) -> None:
+        now = OffsetClock(inp.time_offset_seconds).now()
         async with tenant_session(inp.tenant_id) as s:
-            run = await s.get(Run, inp.run_id)
+            # Locked, so a request being made at this moment is either seen here or sees that the run has ended.
+            run = await s.get(Run, inp.run_id, with_for_update={"key_share": True})
             if run is None:
                 return
             await add_up(s, run)
@@ -636,5 +642,7 @@ class OrynActivities:
                 summary = f"{summary} {await already_done(s, inp.run_id)}".strip()
             run.status, run.outcome_summary, run.error, run.wake_at = inp.status, summary, inp.error, None
             run.blackboard = inp.blackboard
-            run.ended_at = OffsetClock(inp.time_offset_seconds).now()
+            run.ended_at = now
+            withdrawn = await withdraw_requests(s, inp.run_id, now)
+        await tell_withdrawn(self.bus, inp.tenant_id, inp.run_id, withdrawn)
         await self._publish("run.updated", inp.tenant_id, inp.run_id, {"status": inp.status.value, "summary": summary})
