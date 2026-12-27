@@ -16,7 +16,8 @@ they could only say yes or no to a tool call.
   decision fields that fit it (`services/approvals.py`), and every kind reuses the durable wait,
   escalation ladder, role checks, no-self-approval rule and audit log from ADR 0004.
 - **Safe timeouts per kind.** An unanswered request walks the ladder, then resolves to the safe default:
-  reject the action, continue without an answer, stop the run.
+  reject the action, stop the run. (Changed later: a question used to continue without an answer. It now waits for a
+  person, and nothing is turned down before the last people asked have had a day.)
 - **Approve with edits.** A reviewer may change scalar arguments of a held action, but never an
   identifier (`id`, `*_id`) or add new ones. The edited arguments are re-validated against the tool's
   schema, and the approval policy is re-run for the *reviewer's* role, so an edit can't approve what
