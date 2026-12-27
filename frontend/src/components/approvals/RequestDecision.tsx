@@ -251,7 +251,7 @@ export function RequestDecision({ a, onDecided, onBack, onNext, settle = false, 
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-ink-3">
             <Tag tone={kind === "failure" ? "fail" : kind === "question" ? "accent" : "hold"}>
               <Icon size={12} aria-hidden className="mr-1 inline" />
-              {KIND_LABEL[kind]}
+              {kind === "customer" && a.status !== "pending" ? "Customer" : KIND_LABEL[kind]}
             </Tag>
             <span className="flex items-center gap-1.5">
               <Clock size={12} aria-hidden /> Requested {ago(a.requested_at)}
