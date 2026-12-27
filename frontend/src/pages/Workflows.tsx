@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
-import { Button, Empty, ErrorNote, PageHeader, Skeleton, Switch } from "@/components/ui";
+import { Button, Empty, ErrorNote, LINK_BUTTON, PageHeader, Skeleton, Switch } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 import { isScheduled } from "@/components/workflow/Timetable";
 import { ago, num } from "@/lib/format";
@@ -27,8 +27,8 @@ export default function Workflows() {
         sub="What happens when an event arrives. Describe a workflow in plain English and Oryn builds it."
         actions={
           can("admin") && (
-            <Link to="/workflows/new" className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-ink px-3.5 text-sm font-medium whitespace-nowrap text-paper hover:bg-ink/85">
-              <Plus size={15} aria-hidden /> New workflow
+            <Link to="/workflows/new" className={LINK_BUTTON}>
+              <Plus size={15} aria-hidden /> <span>New<span className="max-sm:sr-only"> workflow</span></span>
             </Link>
           )
         }

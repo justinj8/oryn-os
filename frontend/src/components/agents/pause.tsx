@@ -149,12 +149,12 @@ export function PauseEveryone({ agents }: { agents: Agent[] }) {
     <>
       {paused.length > 1 && (
         <Button onClick={() => resume.mutate()} disabled={resume.isPending} title={`Resumes ${names(paused)}`}>
-          <CirclePlay size={14} aria-hidden /> Resume all
+          <CirclePlay size={14} aria-hidden /> <span className="max-sm:sr-only">Resume all</span>
         </Button>
       )}
       {working && (
-        <Button onClick={() => setAsking(true)} disabled={pause.isPending}>
-          <Pause size={13} aria-hidden /> Pause all
+        <Button onClick={() => setAsking(true)} disabled={pause.isPending} title="Pause all agents">
+          <Pause size={13} aria-hidden /> <span className="max-sm:sr-only">Pause all</span>
         </Button>
       )}
       {asking && (

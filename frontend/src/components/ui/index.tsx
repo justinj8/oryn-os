@@ -33,6 +33,10 @@ export function Button({ variant = "secondary", size = "md", className, ...p }: 
   );
 }
 
+/** A link that looks like a primary button: "New agent" opens a page of its own. */
+export const LINK_BUTTON =
+  "inline-flex h-8 items-center gap-1.5 rounded-full bg-accent px-3.5 text-[13px] font-medium whitespace-nowrap text-white hover:brightness-110";
+
 /** A glass pane floating over the scene: the list and the inspector beside it, a calendar. */
 export const PANE = "glass floating flex min-h-0 flex-col overflow-hidden rounded-[22px]";
 
@@ -48,9 +52,9 @@ export function Toolbar({ title, children, leading, className, local }: { title?
     <div className={cx("relative z-20 flex h-[52px] shrink-0 items-center gap-2 border-b border-line pr-3 pl-12 md:px-5", className)}>
       {leading}
       {title && <h1 className="min-w-0 truncate text-[15px] font-semibold tracking-[-0.012em]">{title}</h1>}
-      <div className="ml-auto flex items-center gap-1.5">
+      <div className="ml-auto flex items-center gap-1.5 max-[374px]:gap-0.5">
         {children}
-        {chrome?.toolbar && <span className={cx("flex items-center gap-1.5", local && "lg:hidden")}>{chrome.toolbar}</span>}
+        {chrome?.toolbar && <span className={cx("flex items-center gap-1.5 max-[374px]:gap-0.5", local && "lg:hidden")}>{chrome.toolbar}</span>}
       </div>
     </div>
   );

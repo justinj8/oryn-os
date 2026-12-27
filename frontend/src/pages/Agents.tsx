@@ -10,7 +10,7 @@ import { History, PracticePanel, Scorecard, UsedBy } from "@/components/agents/p
 import { PauseAgent, PausedNote, PauseEveryone } from "@/components/agents/pause";
 import { SuiteSummary, TestsPanel, useAgentTests, type TestPrefill } from "@/components/agents/tests";
 import { useModels } from "@/components/models/ModelSelect";
-import { Button, cx, Empty, ErrorNote, PageHeader, Section, Skeleton } from "@/components/ui";
+import { Button, cx, Empty, ErrorNote, LINK_BUTTON, PageHeader, Section, Skeleton } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 import { ago } from "@/lib/format";
 
@@ -165,8 +165,8 @@ export default function Agents() {
           can("admin") && (
             <>
               <PauseEveryone agents={agents.data ?? []} />
-              <Link to="/agents/new" className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[13px] font-medium text-white hover:brightness-110">
-                <Plus size={15} aria-hidden /> New agent
+              <Link to="/agents/new" className={LINK_BUTTON}>
+                <Plus size={15} aria-hidden /> <span>New<span className="max-sm:sr-only"> agent</span></span>
               </Link>
             </>
           )
