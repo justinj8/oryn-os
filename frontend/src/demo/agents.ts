@@ -225,6 +225,8 @@ function usage(a: Agent): S["AgentUsage"][] {
   return out;
 }
 
+/** Marked by its address, as on the real system: a rehearsal practises a workflow, not one agent. */
+export const isRehearsal = (r: Run) => r.detail.temporal_workflow_id.includes(":rehearsal:");
 const worked = (a: Agent, r: Run) => r.spans.some((s) => s.agent_id === a.id && s.kind === "agent");
 /** The runs in which it was this agent that chose to remember something. */
 const taught = (a: Agent) =>
@@ -249,7 +251,7 @@ function stats(a: Agent, days: number): S["AgentStats"] {
     avg_cost_usd: mine.length ? (cost / mine.length).toFixed(4) : null,
     last_run_at: mine.map((r) => r.detail.started_at).sort().pop() ?? null,
     memories: db.memories.all().filter((m) => m.subject_key === `agent:${a.key}` || (m.source_run_id && runs.has(m.source_run_id))).length,
-    practice_runs: all.filter((r) => r.detail.kind === "practice" && !isLive(r)).length,
+    practice_runs: all.filter((r) => r.detail.kind === "practice" && !isLive(r) && !isRehearsal(r)).length,
   };
 }
 

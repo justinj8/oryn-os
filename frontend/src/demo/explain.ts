@@ -13,7 +13,7 @@ import { rank } from "./world";
 
 type Role = S["Role"];
 export const ROLE_WORDS: Record<Role, string> = { viewer: "a viewer", operator: "a manager", admin: "an admin", owner: "an owner" };
-const EVERYONE: Record<Role, string> = { viewer: "every viewer", operator: "every manager", admin: "every admin", owner: "every owner" };
+export const EVERYONE: Record<Role, string> = { viewer: "every viewer", operator: "every manager", admin: "every admin", owner: "every owner" };
 const STARTS: Record<string, string> = {
   "lead.created": "a new lead comes in",
   "ticket.created": "a new ticket comes in",
@@ -22,11 +22,11 @@ const STARTS: Record<string, string> = {
   "message.received": "a message comes in",
   "invoice.overdue": "an invoice is overdue",
 };
-const FACTS: Record<string, [yes: string, no: string]> = {
+export const FACTS: Record<string, [yes: string, no: string]> = {
   "blackboard.qualified": ["the lead is qualified", "the lead isn't qualified"],
   "blackboard.vip": ["the customer is a VIP", "the customer isn't a VIP"],
 };
-const AMOUNTS: Record<string, string> = { "trigger.budget_usd": "the budget", "trigger.amount_usd": "the amount" };
+export const AMOUNTS: Record<string, string> = { "trigger.budget_usd": "the budget", "trigger.amount_usd": "the amount" };
 const MAX_SENTENCES = 60; // a hand-made graph can cross itself; a page of prose is already too much
 
 export const dollars = (n: number) => `$${n.toLocaleString("en-US", Number.isInteger(n) ? {} : { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -43,7 +43,7 @@ function field(path: string): string {
   return where === "trigger" ? `the event's ${words}` : `what the agents recorded for '${words}'`;
 }
 
-function comparison(c: Cmp): string {
+export function comparison(c: Cmp): string {
   const fact = FACTS[c.path];
   if (fact && (c.op === null || typeof c.value === "boolean")) return fact[c.op === null || c.value === (c.op === "==") ? 0 : 1];
   const what = AMOUNTS[c.path] ?? field(c.path);
@@ -52,9 +52,9 @@ function comparison(c: Cmp): string {
   const value = typeof v === "number" ? (c.path.endsWith("_usd") ? dollars(v) : v) : v === null ? "empty" : typeof v === "boolean" ? (v ? "yes" : "no") : v;
   return ({ "==": `${what} is ${value}`, "!=": `${what} isn't ${value}`, ">": `${what} is over ${value}`, ">=": `${what} is ${value} or more`, "<": `${what} is under ${value}`, "<=": `${what} is ${value} or less` } as Record<string, string>)[c.op];
 }
-const conditionWords = (expr: string) => join(parse(expr).map((group) => group.map(comparison).join(" and ")), "or");
+export const conditionWords = (expr: string) => join(parse(expr).map((group) => group.map(comparison).join(" and ")), "or");
 
-function duration(seconds: number): string {
+export function duration(seconds: number): string {
   for (const [size, unit] of [[86400, "day"], [3600, "hour"], [60, "minute"]] as const)
     if (seconds % size === 0) return `${seconds / size} ${unit}${seconds === size ? "" : "s"}`;
   return `${seconds} seconds`;

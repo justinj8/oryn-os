@@ -14,7 +14,7 @@ const runsOf = (id: string) => db.runs.all().filter((r) => r.detail.workflow_id 
 const summary = (w: Workflow): S["WorkflowOut"] => ({ id: w.id, name: w.name, trigger_event: w.trigger_event, enabled: w.enabled, current_version: w.current_version, updated_at: w.updated_at, archived_at: w.archived_at ?? null, runs_total: runsOf(w.id) });
 const detail = (w: Workflow): S["WorkflowDetail"] => ({ ...omit(w, "definitions"), runs_total: runsOf(w.id) });
 
-function find(id: string): Workflow {
+export function find(id: string): Workflow {
   const w = db.workflows.get(id);
   if (!w) throw new DemoError(404, "workflow not found");
   return w;
@@ -27,7 +27,7 @@ function definitionOf(w: Workflow, version: number): Json {
 
 // ---- saving --------------------------------------------------------------------------------------------------
 
-function valid(body: Json): Definition {
+export function valid(body: Json): Definition {
   const { definition, errors } = read(body.definition);
   if (errors.length) throw new DemoError(422, errors.join("; "));
   return definition;
@@ -201,12 +201,12 @@ function fromRecentWork(d: Definition, say: Say) {
 }
 
 /** Runs an event of this kind started, newest first. */
-function eventRuns(event: string) {
+export function eventRuns(event: string) {
   const starts = new Set(db.workflows.all().filter((w) => w.trigger_event === event).map((w) => w.id));
   return db.runs.all().filter((r) => r.trigger && r.detail.workflow_id && starts.has(r.detail.workflow_id)).sort((a, b) => b.detail.started_at.localeCompare(a.detail.started_at));
 }
 
-const agentNames = () => Object.fromEntries(db.agents.all().map((a) => [a.key, a.name]));
+export const agentNames = () => Object.fromEntries(db.agents.all().map((a) => [a.key, a.name]));
 const readBack = (d: Definition, workflowId: unknown) => ({ findings: findings(d, workflowId), explanation: explain(d, agentNames(), BUSINESS_TZ) });
 
 function check({ body }: Req): S["CheckResult"] {

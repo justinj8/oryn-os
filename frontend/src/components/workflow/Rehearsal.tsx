@@ -31,7 +31,6 @@ export function Rehearsal({ definition, workflowId, unsaved, onClose }: { defini
   const made = useQuery({
     queryKey: ["rehearsal-example", JSON.stringify([definition.trigger, definition.steps])],
     queryFn: () => api.post<S["ExampleOut"]>("/api/workflows/rehearse/example", { definition }),
-    enabled: !DEMO,
     staleTime: Infinity, // it's only a starting point: don't change it under somebody's hands
     placeholderData: (previous) => previous,
   });
@@ -76,101 +75,97 @@ export function Rehearsal({ definition, workflowId, unsaved, onClose }: { defini
           <X size={14} strokeWidth={2.5} aria-hidden />
         </button>
       </div>
-      {DEMO ? (
-        <p className="p-5 pt-3 text-sm text-ink-3">Rehearsals need the real system; this hosted demo replays a recording.</p>
-      ) : (
-        <div className="grid grid-cols-[minmax(0,1fr)] gap-6 p-5 pt-3 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
-          <div>
-            {made.error ? (
-              <ErrorNote error={made.error} what="The example" onRetry={made.refetch} />
-            ) : !made.data ? (
-              <Skeleton className="h-48" />
-            ) : (
-              <>
-                {made.data.past_events.length > 0 && (
-                  <Field label="Start from">
-                    <select className="field w-full" value={picked} onChange={(e) => pick(e.target.value)}>
-                      <option value="">An invented example</option>
-                      {made.data.past_events.map((e) => (
-                        <option key={e.id} value={e.id}>
-                          {e.label}, {ago(e.received_at)}
-                        </option>
-                      ))}
-                    </select>
-                  </Field>
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-6 p-5 pt-3 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+        <div>
+          {made.error ? (
+            <ErrorNote error={made.error} what="The example" onRetry={made.refetch} />
+          ) : !made.data ? (
+            <Skeleton className="h-48" />
+          ) : (
+            <>
+              {made.data.past_events.length > 0 && (
+                <Field label="Start from">
+                  <select className="field w-full" value={picked} onChange={(e) => pick(e.target.value)}>
+                    <option value="">An invented example</option>
+                    {made.data.past_events.map((e) => (
+                      <option key={e.id} value={e.id}>
+                        {e.label}, {ago(e.received_at)}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              )}
+              {event && <p className="mt-1.5 text-[12.5px] text-ink-3">These are real details from a past event. {event.label} still won't hear from this.</p>}
+              <div className="mt-3">
+                {raw === null ? (
+                  <Form example={example} fields={fieldsOf(example, made.data.fields)} definition={definition} onChange={setChanged} />
+                ) : (
+                  <label className="block text-sm">
+                    <span className="font-medium">The example as JSON</span>
+                    <textarea
+                      rows={10}
+                      className="mt-1 w-full field font-mono text-[12.5px]"
+                      value={raw}
+                      aria-invalid={typed === null}
+                      onChange={(e) => {
+                        setRaw(e.target.value);
+                        const v = parseExample(e.target.value);
+                        if (v) setChanged(v);
+                      }}
+                    />
+                    {typed === null && <span className="mt-1 block text-[12.5px] text-fail">That isn't a JSON object yet.</span>}
+                  </label>
                 )}
-                {event && <p className="mt-1.5 text-[12.5px] text-ink-3">These are real details from a past event. {event.label} still won't hear from this.</p>}
-                <div className="mt-3">
-                  {raw === null ? (
-                    <Form example={example} fields={fieldsOf(example, made.data.fields)} definition={definition} onChange={setChanged} />
-                  ) : (
-                    <label className="block text-sm">
-                      <span className="font-medium">The example as JSON</span>
-                      <textarea
-                        rows={10}
-                        className="mt-1 w-full field font-mono text-[12.5px]"
-                        value={raw}
-                        aria-invalid={typed === null}
-                        onChange={(e) => {
-                          setRaw(e.target.value);
-                          const v = parseExample(e.target.value);
-                          if (v) setChanged(v);
-                        }}
-                      />
-                      {typed === null && <span className="mt-1 block text-[12.5px] text-fail">That isn't a JSON object yet.</span>}
-                    </label>
-                  )}
-                  <button
-                    className="mt-2 text-[13px] text-accent hover:underline disabled:text-ink-3 disabled:no-underline"
-                    disabled={typed === null}
-                    onClick={() => setRaw(raw === null ? JSON.stringify(example, null, 2) : null)}
-                  >
-                    {raw === null ? "Edit as JSON" : "Back to the form"}
-                  </button>
-                </div>
-                <div className="mt-4">
-                  <p className="mb-1 text-sm font-medium">When it would ask a person</p>
-                  <Segmented<Answer>
-                    label="When it would ask a person"
-                    value={answer}
-                    onChange={setAnswer}
-                    options={[
-                      { value: "approve", label: "Approve everything" },
-                      { value: "decline", label: "Decline everything" },
-                    ]}
-                  />
-                </div>
-                <div className="mt-4 flex flex-wrap items-center gap-2">
-                  <Button variant="primary" onClick={() => start.mutate()} disabled={typed === null || start.isPending || running}>
-                    {start.isPending ? "Starting…" : going && !running ? "Rehearse again" : "Start the rehearsal"}
+                <button
+                  className="mt-2 text-[13px] text-accent hover:underline disabled:text-ink-3 disabled:no-underline"
+                  disabled={typed === null}
+                  onClick={() => setRaw(raw === null ? JSON.stringify(example, null, 2) : null)}
+                >
+                  {raw === null ? "Edit as JSON" : "Back to the form"}
+                </button>
+              </div>
+              <div className="mt-4">
+                <p className="mb-1 text-sm font-medium">When it would ask a person</p>
+                <Segmented<Answer>
+                  label="When it would ask a person"
+                  value={answer}
+                  onChange={setAnswer}
+                  options={[
+                    { value: "approve", label: "Approve everything" },
+                    { value: "decline", label: "Decline everything" },
+                  ]}
+                />
+              </div>
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                <Button variant="primary" onClick={() => start.mutate()} disabled={typed === null || start.isPending || running}>
+                  {start.isPending ? "Starting…" : going && !running ? "Rehearse again" : "Start the rehearsal"}
+                </Button>
+                {running && (
+                  <Button variant="ghost" onClick={() => stop.mutate()} disabled={stop.isPending || stop.isSuccess}>
+                    Stop
                   </Button>
-                  {running && (
-                    <Button variant="ghost" onClick={() => stop.mutate()} disabled={stop.isPending || stop.isSuccess}>
-                      Stop
-                    </Button>
-                  )}
-                </div>
-                <p className="mt-2 text-[12.5px] text-ink-3">
-                  The agents think with their own models, so it costs about what a real run would
-                  {limit ? `, and stops at this workflow's $${limit} limit` : ""}.
-                </p>
-                <ErrorNote error={start.error} />
-              </>
-            )}
-          </div>
-          <div aria-live="polite" className="min-w-0 border-line max-lg:border-t max-lg:pt-5 lg:border-l lg:pl-6">
-            {result.data ? (
-              <Reading result={result.data} outdated={going!.of !== JSON.stringify(definition)} />
-            ) : result.error ? (
-              <ErrorNote error={result.error} what="The rehearsal" onRetry={result.refetch} />
-            ) : going ? (
-              <Skeleton className="h-48" />
-            ) : (
-              <p className="text-sm text-ink-3">What each step would have done shows up here, as it happens.</p>
-            )}
-          </div>
+                )}
+              </div>
+              <p className="mt-2 text-[12.5px] text-ink-3">
+                {DEMO ? "The agents in this demo follow a script, so it costs nothing. On your own system it costs about what a real run would" : "The agents think with their own models, so it costs about what a real run would"}
+                {limit ? `, and stops at this workflow's $${limit} limit` : ""}.
+              </p>
+              <ErrorNote error={start.error} />
+            </>
+          )}
         </div>
-      )}
+        <div aria-live="polite" className="min-w-0 border-line max-lg:border-t max-lg:pt-5 lg:border-l lg:pl-6">
+          {result.data ? (
+            <Reading result={result.data} outdated={going!.of !== JSON.stringify(definition)} />
+          ) : result.error ? (
+            <ErrorNote error={result.error} what="The rehearsal" onRetry={result.refetch} />
+          ) : going ? (
+            <Skeleton className="h-48" />
+          ) : (
+            <p className="text-sm text-ink-3">What each step would have done shows up here, as it happens.</p>
+          )}
+        </div>
+      </div>
     </section>
   );
 }

@@ -19,6 +19,7 @@ import { metricRoutes } from "./metrics";
 import { peopleRoutes } from "./people";
 import { practiceRoutes } from "./practice";
 import { match, type Query, type Route } from "./router";
+import { rehearsalRoutes } from "./rehearsals";
 import { flow, runRoutes } from "./runs";
 import { scheduleRoutes, tick } from "./scheduling";
 import "./seeds";
@@ -28,7 +29,7 @@ import { DemoError, forget, isStranger, need, settle, type Json } from "./world"
 
 export { DemoError, onDemoEvent, type DemoEvent } from "./world";
 
-const routes: Route[] = [...peopleRoutes, ...alertRoutes, ...auditRoutes, ...workspaceRoutes, ...runRoutes(settle), ...metricRoutes, ...practiceRoutes, ...agentRoutes, ...lessonRoutes, ...workflowRoutes, ...scheduleRoutes, ...channelRoutes];
+const routes: Route[] = [...peopleRoutes, ...alertRoutes, ...auditRoutes, ...workspaceRoutes, ...runRoutes(settle), ...metricRoutes, ...practiceRoutes, ...agentRoutes, ...lessonRoutes, ...rehearsalRoutes, ...workflowRoutes, ...scheduleRoutes, ...channelRoutes];
 
 /** The route that answers this request, for the test that looks for screens the demo can't fill. */
 export const answeredBy = (method: string, path: string) => match(routes, method, path)?.route[1] ?? null;

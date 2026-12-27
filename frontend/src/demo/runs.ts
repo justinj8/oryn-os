@@ -6,7 +6,7 @@ import { shown } from "./context";
 import { isLive, isOpen, waitingFor } from "./engine";
 import { startFlow, stopFlow, wants, type Definition } from "./flow";
 import type { Query, Route } from "./router";
-import { DemoError, audit, db, me, omit, uuid, type Json, type Run, type Workflow } from "./world";
+import { DemoError, audit, db, me, omit, uuid, type Json, type Run } from "./world";
 
 const words = (status: string) => status.replace(/_/g, " ");
 const cursor = ({ detail: d }: Run) => `${d.started_at}~${d.id}`;
@@ -54,15 +54,14 @@ function counts(q: Query) {
   return { all: all.length, ...Object.fromEntries(STATUSES.map((s) => [s, all.filter((r) => r.detail.status === s).length])) };
 }
 
-const titleFor = (w: Workflow, p: Json) => {
-  const who = p.name || p.company || p.email || p.subject;
-  return who ? `${w.name} for ${who}` : w.name;
-};
+/** Who an event is from. */
+export const whoFrom = (p: Json) => String(p.name || p.company || p.email || p.subject || "");
+export const titleFor = (name: string, p: Json) => (whoFrom(p) ? `${name} for ${whoFrom(p)}` : name);
 /** Something happened: every workflow that is on and wants it starts a run about it. */
 export function fire(type: string, payload: Json, by: string | null): S["IngestOut"] {
   const listening = db.workflows.all().filter((w) => w.enabled && w.trigger_event === type);
   const wanted = listening.filter((w) => wants(w.definition as Definition, payload));
-  const run_ids = wanted.map((w) => startFlow(w.definition as Definition, titleFor(w, payload), payload, { run: { started_by: by }, workflow_id: w.id }).id);
+  const run_ids = wanted.map((w) => startFlow(w.definition as Definition, titleFor(w.name, payload), payload, { run: { started_by: by }, workflow_id: w.id }).id);
   return { event_id: uuid(), created: true, run_ids, listening: listening.length };
 }
 
@@ -86,7 +85,7 @@ function rerun(id: string): S["IngestOut"] {
   if (!run.trigger || !w) throw new DemoError(422, "this run has no triggering event to replay");
   const d = w.definition as Definition;
   if (!w.enabled || !wants(d, run.trigger)) throw new DemoError(409, "the workflow is turned off or no longer matches this event");
-  const again = startFlow(d, titleFor(w, run.trigger), run.trigger, { run: { started_by: me().id }, workflow_id: w.id });
+  const again = startFlow(d, titleFor(w.name, run.trigger), run.trigger, { run: { started_by: me().id }, workflow_id: w.id });
   audit("run.rerun", "run", id, null, { new_run_ids: [again.id] });
   return { event_id: uuid(), created: true, run_ids: [again.id], listening: 1 };
 }

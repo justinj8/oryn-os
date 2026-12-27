@@ -46,7 +46,7 @@ function literal(word: string): unknown {
 export const valueAt = (scope: Json, path: string) => path.split(".").reduce<unknown>((v, k) => (v && typeof v === "object" ? ((v as Json)[k] ?? null) : null), scope);
 const num = (v: unknown) => (typeof v === "boolean" || v === null || v === "" ? NaN : Number(v));
 
-function holds(c: Cmp, scope: Json): boolean {
+export function holds(c: Cmp, scope: Json): boolean {
   const left = valueAt(scope, c.path);
   if (c.op === null) return !!left;
   const [a, b] = [num(left), num(c.value)];

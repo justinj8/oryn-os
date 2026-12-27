@@ -5,8 +5,9 @@
 import type { S } from "@/api/client";
 import { POLICY, describe, money, needsApproval, type Need, type Policy } from "./approvals";
 import type { Cadence } from "./cadence";
-import { evaluate } from "./conditions";
+import { evaluate, parse, valueAt } from "./conditions";
 import { act, closeSpan, end, interrupt, openRun, program, span, start, type Ask, type Decision, type Program } from "./engine";
+import { ROLE_WORDS, duration } from "./explain";
 import { lessonsOf } from "./lessons";
 import { DEMO_MODELS } from "./models";
 import { CUSTOMER, OWN_WORDS, TEAM, isKnown, recipientRole, render, scopeOf, teamUpdate } from "./messages";
@@ -43,9 +44,12 @@ export type Definition = {
   steps: FlowStep[];
   policies?: { approval?: Partial<Policy>; escalation?: { timeout_seconds?: number }; on_failure?: FailurePolicy | null; limits?: { max_cost_usd?: number | null; max_agent_steps?: number } };
 };
-type FlowInput = {
+export type Answer = "approve" | "decline";
+export type FlowInput = {
   definition: Definition;
   practice?: boolean;
+  /** What people say, in practice, to everything they'd have been asked. */
+  if_asked?: Answer;
   /** Unsaved agent settings to try, by agent key (agent tests). */
   overrides?: Record<string, Partial<Agent>>;
   /** A tool that is down on the first attempt at a step, for a run that needs a person's help. */
@@ -54,7 +58,7 @@ type FlowInput = {
 
 // ---- one agent working ------------------------------------------------------------------------------
 
-export type Ctx = { runId: string; trigger: Json; policy: Policy; practice: boolean; overrides: Record<string, Partial<Agent>>; down?: string; blackboard: Json; threads: Record<string, Thread>; done: Record<string, Json>; conversation?: string; helped?: number };
+export type Ctx = { runId: string; trigger: Json; policy: Policy; practice: boolean; if_asked?: Answer; overrides: Record<string, Partial<Agent>>; down?: string; blackboard: Json; threads: Record<string, Thread>; done: Record<string, Json>; conversation?: string; helped?: number };
 export type Pending = { kind: "action" | "question"; tool: string; args: Json; need: Need; options: string[] };
 export type Result =
   | { status: "finished"; summary: string; reply: string | null; outcome: string | null; value: number; cost: number }
@@ -149,6 +153,7 @@ function* attemptStep(c: Ctx, t: Thread, agent: Agent, key: string, goal: string
     }
     if (name === "control.remember") {
       call.result = yield* act(() => remember(c, String(args.fact)));
+      if (c.practice && call.result?.ok) yield* note("decision", "practice: would remember", args, { performed: false });
       continue;
     }
     if (name === "control.ask_human") {
@@ -167,7 +172,12 @@ function* attemptStep(c: Ctx, t: Thread, agent: Agent, key: string, goal: string
     const spec = TOOLS.find((x) => x.name === name)!;
     if (need && c.practice) {
       const who = { operator: "an operator", admin: "an admin", owner: "the owner" }[need.min_role as string] ?? need.min_role;
-      yield* note("decision", `practice: would ask ${who} to approve ${name} (${need.reasons.join("; ")})`, args, need);
+      const no = c.if_asked === "decline";
+      yield* note("decision", `practice: would ask ${who} to approve ${name} (${need.reasons.join("; ")})`, args, { ...need, tool: name, decision: no ? "declined" : "approved" });
+      if (no) {
+        call.result = { practice: true, performed: false, approved: false, declined: true, comment: "declined (practice)" };
+        continue;
+      }
     } else if (need) {
       yield* note("decision", `approval required: ${name}`, { args }, need);
       return yield* close({ status: "pending", summary: `Waiting for approval: ${name}`, pending: { kind: "action", tool: name, args, need, options: [] }, cost: 0 });
@@ -306,12 +316,21 @@ class Flow {
   ) {
     this.d = input.definition;
     this.allowed = this.d.policies?.limits?.max_cost_usd ?? null;
-    this.c = { runId, trigger, policy: { ...POLICY, ...this.d.policies?.approval }, practice: !!input.practice, overrides: input.overrides ?? {}, down: input.down, blackboard: {}, threads: {}, done: {} };
+    this.c = { runId, trigger, policy: { ...POLICY, ...this.d.policies?.approval }, practice: !!input.practice, if_asked: input.if_asked, overrides: input.overrides ?? {}, down: input.down, blackboard: {}, threads: {}, done: {} };
   }
 
   note = (kind: string, name: string, data: Json, status = "ok") => act(() => span(this.runId, { kind, name, input: data, output: data, status }), 80);
+  /** The only way a workflow asks a person. In practice nobody is asked: the trace says who would have been, and the
+   * answer is the one chosen before it started. Yes to a failed step means going on without it; yes never raises a limit. */
   *ask(a: Partial<Ask> & Pick<Ask, "step_id" | "kind" | "description" | "risk_reasons">): Program<Decision> {
-    return (yield { ask: { action_tool: null, action_args: {}, options: [], min_role: "operator", ...a } }) as Decision;
+    const ask: Ask = { action_tool: null, action_args: {}, options: [], min_role: "operator", ...a };
+    if (!this.c.practice) return (yield { ask }) as Decision;
+    const { step_id: step, kind, min_role, description, risk_reasons: reasons, options } = ask;
+    const yes = this.c.if_asked !== "decline";
+    const choice = yes ? "skip" : "stop";
+    const decision = kind === "failure" ? choice : kind === "budget" ? "stop" : yes ? "approved" : "declined";
+    yield* this.note("decision", `practice: would ask ${ROLE_WORDS[min_role]}: ${description}`.slice(0, 200), { practice: true, step, kind, min_role, description, reasons, options, decision });
+    return { approved: yes && kind !== "budget", comment: null, response: { choice } };
   }
 
   /** Before each agent works: past the run's spending limit, a person must allow more. */
@@ -403,9 +422,9 @@ class Flow {
         failure = e.ending;
       }
       const f = failure.summary;
-      yield* this.note("decision", `${id} failed (attempt ${n}): ${f}`, { policy: { ...policy }, attempt: n }, "error");
+      yield* this.note("decision", `${id} failed (attempt ${n}): ${f}`, { step: id, summary: f, policy: { ...policy }, attempt: n }, "error");
       if (n <= policy.retries) continue;
-      if (policy.then === "stop" || this.c.practice) throw new Stop(failure);
+      if (policy.then === "stop") throw new Stop(failure);
       if (policy.then === "skip") {
         this.summaries.push(`Skipped '${id}' after it failed: ${f}`);
         return null;
@@ -427,10 +446,11 @@ class Flow {
       const choice = d.approved ? d.response?.choice : "stop";
       if (choice === "retry") continue;
       if (choice === "skip") {
-        this.summaries.push(`Skipped '${id}' after it failed (decided by a person): ${f}`);
+        this.summaries.push(`Skipped '${id}' after it failed (${this.c.practice ? "as chosen for this rehearsal" : "decided by a person"}): ${f}`);
         return null;
       }
-      throw new Stop({ ...failure, summary: f + (d.timed_out ? " No one decided in time, so the run stopped." : " A person chose to stop.") });
+      const why_it_ended = this.c.practice ? " It stopped there, as chosen for this rehearsal." : d.timed_out ? " No one decided in time, so the run stopped." : " A person chose to stop.";
+      throw new Stop({ ...failure, summary: f + why_it_ended });
     }
   }
 
@@ -454,7 +474,10 @@ class Flow {
     if (s.to && s.to !== CUSTOMER) return { to: [render(s.to, scopeOf(t, this.c.blackboard)).body].filter(Boolean) };
     // An address an agent looked up only counts when it belongs to a contact the business already has.
     const noted = this.c.blackboard[sms ? "contact_phone" : "contact_email"];
-    const known = typeof noted === "string" && findContact(sms ? null : noted, sms ? noted : null) ? noted : null;
+    const field = sms ? "phone" : "email";
+    // In practice the contact an agent would have added by now isn't there, but the message would have found it.
+    const added = () => this.c.practice && db.runs.get(this.runId)!.spans.some((x) => x.name === "crm.upsert_contact" && x.input?.[field] === noted);
+    const known = typeof noted === "string" && noted && (findContact(sms ? null : noted, sms ? noted : null) || added()) ? noted : null;
     return { to: [(sms ? t.phone : t.email) ?? known].filter(Boolean).map(String) };
   }
 
@@ -464,7 +487,7 @@ class Flow {
       const down = yield* act((): string | null => {
         const { to, not } = this.recipients(s);
         if (!to.length) {
-          span(this.runId, { kind: "notify", name: not ?? `notify skipped: no ${channel} address`, status: "error", input: { to: s.to ?? null }, output: { to: s.to ?? null } });
+          span(this.runId, { kind: "notify", name: not ?? `notify skipped: no ${channel} address`, status: "error", input: { to: s.to ?? null, step: s.id }, output: { to: s.to ?? null, step: s.id } });
           return null;
         }
         const problem = this.c.practice ? null : outage(channel, `messaging.send_${channel}`, attempt);
@@ -476,7 +499,12 @@ class Flow {
           Object.assign(scope, { run_title: run.detail.title, update: teamUpdate(this.c.trigger, [...latest].map(([name, summary]) => [name.split(" · ")[0], summary])) });
         }
         const { subject, body } = render(s.template ?? OWN_WORDS, scope, s.message);
-        if (!this.c.practice) for (const to_addr of to) message({ channel, to_addr, subject: channel === "email" ? subject : null, body });
+        if (this.c.practice) {
+          const would = { practice: true, performed: false, step: s.id, channel, to, subject, body };
+          span(this.runId, { kind: "notify", name: `practice: would ${channel === "sms" ? "text" : "email"} ${to.join(", ")}`.slice(0, 200), input: would, output: would });
+          return null;
+        }
+        for (const to_addr of to) message({ channel, to_addr, subject: channel === "email" ? subject : null, body });
         const said = { subject, template: s.message ? null : s.template, body };
         span(this.runId, { kind: "notify", name: `${channel} → ${to.join(", ")}`.slice(0, 200), input: said, output: said });
         return null;
@@ -502,9 +530,11 @@ class Flow {
           continue;
         }
         if (s.type === "condition") {
-          const result = evaluate(s.if!, { trigger: this.c.trigger, blackboard: this.c.blackboard });
+          const known = { trigger: this.c.trigger, blackboard: this.c.blackboard };
+          const result = evaluate(s.if!, known);
           at = (result ? s.then : s.else) ?? "end";
-          yield* this.note("decision", `${s.id}: ${s.if} → ${at}`, { result });
+          const facts = () => Object.fromEntries(parse(s.if!).flat().map((c) => [c.path, valueAt(known, c.path)]));
+          yield* this.note("decision", `${s.id}: ${s.if} → ${at}`, { result, ...(this.c.practice && { step: s.id, went: at, facts: facts() }) });
           continue;
         }
         this.handled.clear();
@@ -512,19 +542,17 @@ class Flow {
         if (s.type === "agent") jump = yield* this.work(s);
         else if (s.type === "parallel") for (const b of s.branches ?? []) yield* this.work(b, `${s.id}.${b.id}`, s);
         else if (s.type === "notify") jump = yield* this.guarded(s.id, `The ${s.channel === "sms" ? "text" : "email"} '${(s.template ?? "").replace(/_/g, " ")}' couldn't be sent`, this.policy(s), () => this.notify(s));
+        else if (s.type === "wait" && this.c.practice) yield* this.note("wait", `practice: would wait ${duration(s.seconds!)}`, { practice: true, step: s.id, seconds: s.seconds });
         else if (s.type === "wait") {
           yield* this.note("wait", `wait ${s.seconds}s`, { seconds: s.seconds });
-          const until = yield* act(() => nowMs() + (this.c.practice ? 500 : Math.max(1, s.seconds ?? 0) * 1000));
+          const until = yield* act(() => nowMs() + Math.max(1, s.seconds ?? 0) * 1000);
           yield { until };
         } else if (s.type === "approval") {
           const description = s.description ?? "";
-          if (this.c.practice) yield* this.note("decision", `practice: would ask a person: ${description}`, {});
-          else {
-            const d = yield* this.ask({ step_id: s.id, kind: "gate", description, risk_reasons: ["workflow requires approval"], min_role: s.min_role ?? "operator" });
-            if (!d.approved) {
-              this.summaries.push(`Stopped: '${description}' was not approved${d.comment ? ` (${d.comment})` : ""}.`);
-              break;
-            }
+          const d = yield* this.ask({ step_id: s.id, kind: "gate", description, risk_reasons: ["workflow requires approval"], min_role: s.min_role ?? "operator" });
+          if (!d.approved) {
+            this.summaries.push(`Stopped: '${description}' was not approved${d.comment ? ` (${d.comment})` : ""}.`);
+            break;
           }
         }
         at = jump ?? after(s);
