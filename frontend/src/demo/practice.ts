@@ -98,6 +98,9 @@ function suggest({ body }: Req): S["SuggestOut"] {
 
 // ---- tests and their results ----------------------------------------------------------------------------
 
+/** A run that broke shows nothing about the agent: "never sends a text" would hold for one that did nothing at all. */
+const BROKEN: Record<string, string> = { failed: "The run failed", cancelled: "The run was cancelled" };
+
 /** Results are graded when they are read, once the practice run behind each has finished. */
 function graded(suite: Suite): S["SuiteOut"] {
   const results = suite.results.map((r): S["ResultOut"] => {
@@ -107,8 +110,11 @@ function graded(suite: Suite): S["SuiteOut"] {
     if (r.status !== "running" || !test) return named;
     if (!run) return { ...named, status: "error", summary: "The practice run for this test is gone." };
     if (isLive(run)) return named;
+    const { status, error, outcome_summary, total_cost_usd: cost_usd } = run.detail;
+    const why = error || outcome_summary;
+    if (BROKEN[status]) return { ...named, status: "error", summary: `${BROKEN[status]}${why ? `: ${why}` : "."}`, cost_usd };
     const checks = test.expectations.map((e) => check(e, run));
-    return { ...named, checks, status: checks.every((c) => c.passed) ? "passed" : "failed", summary: run.detail.outcome_summary || run.detail.error || "", cost_usd: run.detail.total_cost_usd };
+    return { ...named, checks, status: checks.every((c) => c.passed) ? "passed" : "failed", summary: outcome_summary || error || "", cost_usd };
   });
   if (results.some((r, i) => r.status !== suite.results[i].status)) db.suites.put({ ...suite, results });
   const count = (...s: string[]) => results.filter((r) => s.includes(r.status)).length;
@@ -116,14 +122,18 @@ function graded(suite: Suite): S["SuiteOut"] {
 }
 
 const suitesOf = (agentId: string) => db.suites.all().filter((s) => s.agent_id === agentId).sort((a, b) => b.created_at.localeCompare(a.created_at)).map(graded);
-type Test = S["TestOut"] & { agent_id: string };
-const testOut = (t: Test, last: S["ResultOut"] | null = null): S["TestOut"] => ({ ...omit(t, "agent_id"), last });
+type Test = S["TestOut"] & { agent_id: string; updated_at: string };
+const testOut = (t: Test, last: S["ResultOut"] | null = null, agent_changed = false): S["TestOut"] => ({ ...omit(t, "agent_id", "updated_at"), last, agent_changed });
+const latestVersion = (agentId: string) => db.agentVersions.get(agentId)?.list[0]?.version ?? null;
 
 function list({ id }: Req): S["TestsOut"] {
   const suites = suitesOf(agent(id).id);
-  const last = (testId: string) => suites.filter((s) => !s.draft).flatMap((s) => s.results).find((r) => r.test_id === testId) ?? null;
-  const tests = db.tests.all().filter((t) => t.agent_id === id);
-  return { tests: tests.map((t) => testOut(t, last(t.id))), latest: suites[0] ?? null };
+  const shown = (t: Test) => {
+    // Draft runs don't change a test's status, and a result from before the test changed says nothing about it.
+    const s = suites.find((x) => !x.draft && x.created_at >= t.updated_at && x.results.some((r) => r.test_id === t.id));
+    return testOut(t, s?.results.find((r) => r.test_id === t.id), !!s && s.version !== latestVersion(id));
+  };
+  return { tests: db.tests.all().filter((t) => t.agent_id === id).map(shown), latest: suites[0] ?? null };
 }
 
 function test({ id, part }: Req): Test {
@@ -134,7 +144,7 @@ function test({ id, part }: Req): Test {
 
 function save(t: Test, action: string) {
   audit(action, "agent_test", t.id, null, { name: t.name });
-  return testOut(db.tests.put({ ...t, labels: t.expectations.map(label) }));
+  return testOut(db.tests.put({ ...t, updated_at: now(), labels: t.expectations.map(label) }));
 }
 
 function run({ id, body }: Req): S["SuiteOut"] {
@@ -151,7 +161,7 @@ function run({ id, body }: Req): S["SuiteOut"] {
     return { test_id: t.id, test_name: t.name, status: "running", checks: [], summary: "", cost_usd: "0", run_id: r.id };
   });
   audit("agent_test.ran", "agent", id, null, { tests: tests.length, draft });
-  return graded(db.suites.put({ id: uuid(), agent_id: id, draft, version: draft ? null : (db.agentVersions.get(id)?.list[0].version ?? null), created_at: now(), results }));
+  return graded(db.suites.put({ id: uuid(), agent_id: id, draft, version: draft ? null : latestVersion(id), created_at: now(), results }));
 }
 
 function suite({ id, part }: Req) {
@@ -163,7 +173,7 @@ function suite({ id, part }: Req) {
 export const practiceRoutes: Route[] = [
   ["POST", "/api/agents/:id/practice", "operator", practice],
   ["GET", "/api/agents/:id/tests", null, list],
-  ["POST", "/api/agents/:id/tests", "admin", ({ id, body }) => save({ ...(body as unknown as Test), id: uuid(), agent_id: agent(id).id, details: (body.details as Json) ?? {}, last: null }, "agent_test.created")],
+  ["POST", "/api/agents/:id/tests", "admin", ({ id, body }) => save({ ...(body as unknown as Test), id: uuid(), agent_id: agent(id).id, details: (body.details as Json) ?? {} }, "agent_test.created")],
   ["POST", "/api/agents/:id/tests/run", "operator", run],
   ["POST", "/api/agents/:id/tests/suggest", "operator", suggest],
   ["GET", "/api/agents/:id/tests/suites/:part", null, suite],

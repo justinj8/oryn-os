@@ -94,7 +94,7 @@ export const db = {
   approvals: table<Approval>(),
   agents: table<Agent>(),
   agentVersions: table<{ id: string; list: S["AgentVersionOut"][] }>(),
-  tests: table<S["TestOut"] & { agent_id: string }>(),
+  tests: table<S["TestOut"] & { agent_id: string; updated_at: string }>(),
   suites: table<Suite>(),
   workflows: table<Workflow>(),
   schedules: table<Schedule>(),

@@ -1,5 +1,5 @@
 import type { S } from "@/api/client";
-import { decide, finished, freshDemo, get, post, request, run, signIn, wait } from "./helpers";
+import { decide, finished, freshDemo, get, patch, post, request, run, signIn, wait } from "./helpers";
 
 beforeEach(async () => {
   freshDemo();
@@ -67,6 +67,24 @@ test("an agent's tests run and are marked, on what's saved or on unsaved changes
   await wait(8000);
   expect(await get(`/api/agents/${id}/tests/suites/${draft.id}`)).toMatchObject({ draft: true, failed: 1 });
   expect((await get<S["TestsOut"]>(`/api/agents/${id}/tests`)).tests).toMatchObject([{ id: t.id }]);
+});
+
+test("a test's result is shown until the test changes, and says when the agent has", async () => {
+  const id = await agentId("support");
+  const body = { name: "Never texts", goal: "Resolve the customer's issue", details: { body: "What is your refund policy?" }, expectations: [{ kind: "avoids_tool", value: "messaging.send_sms" }] };
+  const t = await post<S["TestOut"]>(`/api/agents/${id}/tests`, body);
+  expect(t).toMatchObject({ last: null, agent_changed: false });
+  const mine = async () => (await get<S["TestsOut"]>(`/api/agents/${id}/tests`)).tests[0];
+  const go = async () => (await post<S["SuiteOut"]>(`/api/agents/${id}/tests/run`, {})).results[0].run_id!;
+  await finished(await go());
+  expect(await mine()).toMatchObject({ last: { status: "passed" }, agent_changed: false });
+  await patch(`/api/agents/${id}`, { description: "Answers customers." });
+  expect(await mine()).toMatchObject({ last: { status: "passed" }, agent_changed: true });
+  await patch(`/api/agents/${id}/tests/${t.id}`, { ...body, name: "Never sends a text" });
+  expect(await mine()).toMatchObject({ last: null, agent_changed: false });
+  // A run that broke shows nothing about the agent, however well it kept to the rules until then.
+  await post(`/api/runs/${await go()}/cancel`);
+  expect(await mine()).toMatchObject({ last: { status: "error", checks: [], summary: "The run was cancelled: Run cancelled." } });
 });
 
 test("Run now really runs a scheduled task", async () => {
