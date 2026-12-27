@@ -105,3 +105,8 @@ test("a new API key is shown once, and listed by its start", async () => {
   expect(listed).toMatchObject({ name: "Website", prefix: made.prefix, last_used_at: null });
   expect(JSON.stringify(listed)).not.toContain(made.key);
 });
+
+test("an invite needs one real address", async () => {
+  await signIn("owner");
+  for (const email of ["a@b", "a,b@example.test", "<a@example.test>", "a@example..test"]) await expect(post("/api/invites", { email, role: "viewer" })).rejects.toMatchObject({ status: 422 });
+});

@@ -105,7 +105,7 @@ function withdraw(i: Invite) {
 
 function invite({ body }: Req): S["InviteCreated"] {
   const [email, role] = [clean(body.email), body.role as Role];
-  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new DemoError(422, "That isn't an email address.");
+  if (!/^[^@\s,;<>]+@[^@\s,;<>.]+(\.[^@\s,;<>.]+)+$/.test(email)) throw new DemoError(422, "That isn't an email address.");
   reach(role, "You can only invite people up to your own role.");
   if (present().some((m) => m.email === email)) throw new DemoError(409, `${email} is already in this workspace.`);
   const old = open().filter((i) => i.email === email);
