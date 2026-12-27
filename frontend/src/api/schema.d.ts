@@ -2447,7 +2447,28 @@ export interface components {
              */
             explanation: string[];
         };
-        EscalationPolicy: unknown;
+        /** EscalationPolicy */
+        EscalationPolicy: {
+            /**
+             * Timeout Seconds
+             * @default 3600
+             */
+            timeout_seconds: number;
+            /**
+             * Ladder
+             * @default [
+             *       "operator",
+             *       "admin",
+             *       "owner"
+             *     ]
+             */
+            ladder: components["schemas"]["Role"][];
+            /**
+             * Final Wait Seconds
+             * @default 86400
+             */
+            final_wait_seconds: number;
+        };
         /** Expectation */
         Expectation: {
             /**

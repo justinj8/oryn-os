@@ -10237,7 +10237,35 @@
         ],
         "title": "DraftOut"
       },
-      "EscalationPolicy": {},
+      "EscalationPolicy": {
+        "properties": {
+          "timeout_seconds": {
+            "type": "integer",
+            "title": "Timeout Seconds",
+            "default": 3600
+          },
+          "ladder": {
+            "items": {
+              "$ref": "#/components/schemas/Role"
+            },
+            "type": "array",
+            "title": "Ladder",
+            "default": [
+              "operator",
+              "admin",
+              "owner"
+            ]
+          },
+          "final_wait_seconds": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Final Wait Seconds",
+            "default": 86400
+          }
+        },
+        "type": "object",
+        "title": "EscalationPolicy"
+      },
       "Expectation": {
         "properties": {
           "kind": {
