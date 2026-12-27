@@ -20,7 +20,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
@@ -31,6 +30,7 @@ from oryn.core.config import Settings
 from oryn.core.db import system_session, tenant_session
 from oryn.core.logging import log
 from oryn.core.tenancy import Role
+from oryn.core.times import said
 from oryn.models import (
     Approval,
     ApprovalStatus,
@@ -265,14 +265,13 @@ def _deadline(w: _Waiting, tz: str) -> str:
     a = w.approval
     if a.expires_at is None:
         return "It waits until someone answers."
-    at = a.expires_at.astimezone(ZoneInfo(tz))
     place = tz.rsplit("/", 1)[-1].replace("_", " ")
     step = next_escalation(a.min_role, a.escalation_level, w.policy)
     if step.next_role:
         then = f"it goes to {GOES_TO.get(step.next_role, step.next_role.value)}"
     else:
         then = "the run stops" if a.kind in STOPS else "it counts as a no"
-    return f"If nobody decides by {at:%H:%M} on {at:%a %b} {at.day} ({place} time), {then}."
+    return f"If nobody decides by {said(a.expires_at, tz)} ({place} time), {then}."
 
 
 def _item(w: _Waiting, tz: str, base_url: str, workspace: str) -> str:

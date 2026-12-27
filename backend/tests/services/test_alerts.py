@@ -1,6 +1,7 @@
 """People hear that something is waiting for them, once, and only when they can do something about it."""
 
 import asyncio
+import re
 import time
 import uuid
 from contextlib import suppress
@@ -90,7 +91,7 @@ async def test_the_people_who_can_decide_are_told_what_who_and_by_when(mail, ten
     assert (m["To"], m["Subject"]) == ("operator@acme.test", "Acme: an approval is waiting for you")
     text = m.get_payload(decode=True).decode()
     assert "Refund $120 on INV-1001" in text and "For: Ticket for Dana Reyes" in text
-    assert "(New York time), it goes to an admin." in text
+    assert re.search(r"by \w{3} \w{3} \d+, \d+:\d\d [AP]M \(New York time\), it goes to an admin\.", text)
     base = get_settings().public_base_url
     assert f"{base}/approvals/{approval_id}?workspace=acme" in text and f"{base}/settings?workspace=acme" in text
 

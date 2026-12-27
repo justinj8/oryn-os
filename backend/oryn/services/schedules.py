@@ -22,6 +22,7 @@ from temporalio.service import RPCError, RPCStatusCode
 from oryn.core.db import tenant_session
 from oryn.core.logging import log
 from oryn.core.tenancy import Role
+from oryn.core.times import said
 from oryn.llm.catalog import UnknownModel, require
 from oryn.models import DEFAULT_TIMEZONE, AgentKey, Event, Run, RunStatus, Schedule, Tenant, Workflow, WorkflowVersion
 from oryn.orchestration.models import PreparedRun, RunInput
@@ -149,7 +150,7 @@ async def tenant_timezone(s: AsyncSession, tenant_id: uuid.UUID) -> str:
 def _gate(s: Schedule, occurrence: datetime) -> ApprovalStep:
     return ApprovalStep(
         id="scheduled_run_ok",
-        description=f"Go ahead with the scheduled '{s.name}' ({occurrence:%a %b %-d, %H:%M} UTC)?",
+        description=f"Go ahead with the scheduled '{s.name}' ({said(occurrence, s.timezone)})?",
         min_role=s.approval_role,
     )
 
@@ -205,6 +206,13 @@ async def prepare_run(
         return PreparedRun(outcome=o)
 
     iso = occurrence.isoformat()
+    key = f"schedule:{sched.id}:{once or 'manual:' + uuid.uuid4().hex if manual else iso}"
+    temporal_id = f"{sched.tenant_id}:{key}"
+    existing = (await s.execute(select(Run).where(Run.temporal_workflow_id == temporal_id))).scalar_one_or_none()
+    if existing is not None:
+        # A retried activity, perhaps of the last run allowed: start the same run (the id makes it a no-op if live).
+        again = await _prepared(s, sched, existing, occurrence)
+        return again.model_copy(update={"outcome": "already_started"}) if manual else again
     if not manual:
         if iso in (sched.skip_occurrences or []):
             return outcome("skipped")
@@ -212,12 +220,6 @@ async def prepare_run(
             return outcome("finished")
         if late and not sched.catch_up:
             return outcome("missed")
-    key = f"schedule:{sched.id}:{once or 'manual:' + uuid.uuid4().hex if manual else iso}"
-    temporal_id = f"{sched.tenant_id}:{key}"
-    existing = (await s.execute(select(Run).where(Run.temporal_workflow_id == temporal_id))).scalar_one_or_none()
-    if existing is not None:  # a retried activity: start the same run again (the id makes it a no-op if live)
-        again = await _prepared(s, sched, existing, occurrence)
-        return again.model_copy(update={"outcome": "already_started"}) if manual else again
     if sched.target == "workflow" and sched.workflow_id:
         wf = await s.get(Workflow, sched.workflow_id)
         if wf is not None and (not wf.enabled or wf.archived_at is not None):
@@ -259,7 +261,7 @@ async def prepare_run(
         workflow_id=ctx[0].id if ctx else None,
         workflow_version_id=ctx[1].id if ctx else None,
         kind="workflow" if ctx else "task",
-        title=f"{sched.name} · {'run now' if manual else occurrence.strftime('%a %b %-d %H:%M UTC')}"[:300],
+        title=f"{sched.name} · {'run now' if manual else said(occurrence, sched.timezone)}"[:300],
         temporal_workflow_id=temporal_id,
         status=RunStatus.running,
         trigger_event_id=event_id,

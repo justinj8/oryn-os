@@ -49,6 +49,16 @@ test("no empty bubble while a person has the chat, and their reply is there when
   expect(screen.queryByText("Hi, Priya here.")).not.toBeInTheDocument();
 });
 
+test("it stops saying a person will reply once the agent has answered instead", async () => {
+  const b = business();
+  renderWithApp(<ChatSim slug="acme" />);
+  await write("I want a person");
+  expect(await screen.findByText("A person will reply here")).toBeInTheDocument();
+  b.said.push(line("out", "I'm back with you. Which day suits you?"));
+  await waitFor(() => expect(shown()).toHaveLength(3), { timeout: 6000 });
+  expect(screen.queryByText("A person will reply here")).not.toBeInTheDocument();
+}, 10_000);
+
 test("a message that didn't arrive says so", async () => {
   business().breakDown();
   renderWithApp(<ChatSim slug="acme" />);

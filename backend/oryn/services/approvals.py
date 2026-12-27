@@ -195,6 +195,7 @@ async def decide(
             before={"status": "pending"},
             after={
                 "status": new.value,
+                "kind": a.kind,
                 "comment": comment,
                 "response": response,
                 **({"approved_own": True} if own and approved else {}),

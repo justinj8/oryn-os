@@ -8,6 +8,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from oryn.connectors.base import ContactIn, DealIn, Slot
+from oryn.core.times import said
 from oryn.models import ConnectorKind
 from oryn.tools.registry import RiskLevel, ToolContext, ToolRegistry, ToolSpec
 
@@ -21,9 +22,8 @@ def _dump(m: Any) -> Any:
 
 
 def _when(ctx: ToolContext, at: datetime) -> str:
-    """How to say a time to a customer: "Tue Dec 29, 9:00 AM", where the business is."""
-    local = at.astimezone(ctx.connectors.calendar.tz)
-    return f"{local:%a %b} {local.day}, {local.hour % 12 or 12}:{local:%M %p}"
+    """How to say a time to a customer."""
+    return said(at, ctx.connectors.calendar.tz)
 
 
 # ---------- input models

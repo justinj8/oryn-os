@@ -151,7 +151,7 @@ test("a correction can be taught to the agent while deciding, starting from the 
   const spy = server(() => [200, [{ ...refund, agent_id: "g1" }]], undefined, () => [201, { id: "l1" }]);
   renderWithApp(<App />, "/approvals/a1");
   const p = within(await pane());
-  await act(() => userEvent.type(p.getByLabelText("Note for the record (optional)"), "Ask for a photo first."));
+  await act(() => userEvent.type(p.getByLabelText(/^Note \(optional\)/), "Ask for a photo first."));
   await act(() => userEvent.click(p.getByRole("button", { name: "Teach Support for next time" })));
   expect(p.getByLabelText("What should it remember for next time?")).toHaveValue("Ask for a photo first.");
   await act(() => userEvent.click(p.getByRole("button", { name: "Remember this" })));
