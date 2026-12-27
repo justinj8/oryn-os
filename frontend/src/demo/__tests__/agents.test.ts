@@ -1,5 +1,7 @@
+import { fieldsOf } from "@/components/agents/form";
 import { draftAgent } from "@/demo/agents";
 import { demoRequest } from "@/demo/server";
+import { omit } from "@/demo/world";
 import type { S } from "@/api/client";
 import { remember } from "./helpers";
 
@@ -19,6 +21,13 @@ test("the demo's agents have keys, a first version and a scorecard from the reco
   const used = await get<S["AgentUsage"][]>(`/api/agents/${sales.id}/usage`);
   expect(used.some((u) => u.kind === "workflow")).toBe(true);
   await expect(demoRequest("DELETE", `/api/agents/${sales.id}`)).rejects.toThrow(/still used by/);
+});
+
+test("saving the whole form lists only what was changed", async () => {
+  const [a] = await get<S["AgentOut"][]>("/api/agents");
+  await demoRequest("PATCH", `/api/agents/${a.id}`, {}, { ...omit(fieldsOf(a), "key", "role"), description: "Something else" });
+  const [latest] = await get<S["AgentVersionOut"][]>(`/api/agents/${a.id}/versions`);
+  expect(latest.changes).toEqual(["What it's for was edited"]);
 });
 
 test("in the demo an agent can be drafted, created, edited and restored", async () => {

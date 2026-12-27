@@ -208,7 +208,7 @@ export function record(a: Agent, by: string | null, note: string): boolean {
 
 /** Recorded agents predate keys: give each its key, a line about what it's for, and a first version. */
 export function seedAgents() {
-  for (const a of db.agents.all()) record(db.agents.put({ ...a, key: a.key ?? a.role, description: a.description || DESCRIPTIONS[a.role] || "" }), null, "Set up with the workspace");
+  for (const a of db.agents.all()) record(db.agents.put({ ...a, key: a.key ?? a.role, fallback_models: a.fallback_models ?? [], description: a.description || DESCRIPTIONS[a.role] || "" }), null, "Set up with the workspace");
 }
 
 // ---- where it's used and how it's doing -----------------------------------------------------------------
