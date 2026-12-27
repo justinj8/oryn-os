@@ -11,7 +11,7 @@ import { useToast } from "@/components/ui/toast";
 import { useNow } from "@/hooks/useNow";
 import { ago, cost, duration } from "@/lib/format";
 import { isPageKey } from "@/lib/keys";
-import { STATUS, statusOf, type RunStatus } from "@/lib/status";
+import { STATUS, statusOf, waitingWords, type RunStatus } from "@/lib/status";
 import { usePageTitle } from "@/lib/title";
 
 const FILTERS: (RunStatus | "")[] = ["", "failed", "escalated", "waiting_approval", "running", "completed", "cancelled"];
@@ -33,7 +33,8 @@ function Elapsed({ run }: { run: Run }) {
 
 function RunRow({ run, selected, fresh, onOpen, onMenu }: { run: Run; selected: boolean; fresh: boolean; onOpen: () => void; onMenu: (e: React.MouseEvent) => void }) {
   const st = statusOf(run.status);
-  const route = run.route.length ? run.route.join(" → ") : run.kind === "conversation" ? "Conversation" : "Starting";
+  const waiting = waitingWords(run);
+  const route = waiting ? waiting.replace(/\.$/, "") : run.route.length ? run.route.join(" → ") : run.kind === "conversation" ? "Conversation" : "Starting";
   return (
     <li
       role="option"

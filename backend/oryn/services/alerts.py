@@ -58,7 +58,7 @@ TOLD = "alert"  # sb_action_log.tool
 
 class Wants(StrEnum):
     every = "every"  # every request they can decide, and again each time it moves up
-    reaches_me = "reaches_me"  # once, when nobody more junior is left to decide it
+    reaches_me = "reaches_me"  # once, when nobody more junior is left to decide it, or none answered a customer
     never = "never"
 
 
@@ -187,7 +187,10 @@ def _due(a: Approval, run: Run, m: Membership, roles: dict[uuid.UUID, Role], tol
     if choice is Wants.every:
         return _key(a, a.escalation_level, m.user_id) not in told
     can = [r for u, r in roles.items() if blocked_reason(a, run, user_id=u, role=r, people=roles) is None]
-    if m.role.rank > min(r.rank for r in can):
+    reached = min(r.rank for r in can)
+    if a.kind == RequestKind.customer:  # stays an operator's to answer, so who hears that nobody has is the level's
+        reached += a.escalation_level
+    if m.role.rank > reached:
         return False
     return not any(_key(a, n, m.user_id) in told for n in range(a.escalation_level + 1))
 
@@ -297,7 +300,7 @@ def _write(due: Sequence[_Waiting], tenant: Tenant, base_url: str, now: datetime
         what = SUBJECT.get(a.kind, "something is waiting for you")
         subject, lines = f"{name}: {what}", items
         if a.escalation_level:
-            subject += ", and nobody has decided yet"
+            subject += f", and nobody has {'answered' if a.kind == RequestKind.customer else 'decided'} yet"
     else:
         subject = f"{name}: {len(due)} things are waiting for you"
         lines = [f"{len(due)} things are waiting for you.", *(f"{n}. {i}" for n, i in enumerate(items, 1))]

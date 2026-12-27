@@ -474,6 +474,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/approvals/{approval_id}/conversation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Conversation */
+        get: operations["conversation_api_approvals__approval_id__conversation_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/approvals/{approval_id}/reply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reply
+         * @description Answer a waiting customer, on the channel they used. The chat stays with people until the request is decided.
+         */
+        post: operations["reply_api_approvals__approval_id__reply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/me/alerts": {
         parameters: {
             query?: never;
@@ -959,6 +996,80 @@ export interface paths {
         head?: never;
         /** Update Agent */
         patch: operations["update_agent_api_agents__agent_id__patch"];
+        trace?: never;
+    };
+    "/api/agents/{agent_id}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pause Agent
+         * @description Stop it before its next action. Its work waits, customers go to a person, and practice still works.
+         */
+        post: operations["pause_agent_api_agents__agent_id__pause_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/{agent_id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume Agent
+         * @description What was waiting for it carries on by itself.
+         */
+        post: operations["resume_agent_api_agents__agent_id__resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Pause Every Agent */
+        post: operations["pause_every_agent_api_agents_pause_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resume Every Agent */
+        post: operations["resume_every_agent_api_agents_resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/agents/{agent_id}/usage": {
@@ -1857,6 +1968,20 @@ export interface components {
             max_cost_usd_per_run: string;
             /** Enabled */
             enabled: boolean;
+            /** Paused At */
+            paused_at?: string | null;
+            /** Paused By */
+            paused_by?: string | null;
+            /**
+             * Paused Reason
+             * @default
+             */
+            paused_reason: string;
+            /**
+             * Waiting Runs
+             * @default 0
+             */
+            waiting_runs: number;
             /**
              * Updated At
              * Format: date-time
@@ -1898,7 +2023,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "ok" | "pending_approval" | "escalated" | "ended";
+            status: "ok" | "pending_approval" | "escalated" | "with_person" | "ended";
             /** Approval Id */
             approval_id?: string | null;
         };
@@ -1931,25 +2056,6 @@ export interface components {
             memories: number;
             /** Practice Runs */
             practice_runs: number;
-        };
-        /** AgentStep */
-        AgentStep: {
-            /** Id */
-            id: string;
-            /** Next */
-            next?: string | null;
-            /**
-             * @description discriminator enum property added by openapi-typescript
-             * @enum {string}
-             */
-            type: "agent";
-            /** Role */
-            role: string;
-            /** Goal */
-            goal: string;
-            on_failure?: components["schemas"]["FailurePolicy"] | null;
-            /** Model */
-            model?: string | null;
         };
         /** AgentUsage */
         AgentUsage: {
@@ -2348,6 +2454,28 @@ export interface components {
             before?: unknown;
             /** After */
             after?: unknown;
+        };
+        /** ChatLine */
+        ChatLine: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Said By
+             * @enum {string}
+             */
+            said_by: "customer" | "agent" | "person";
+            /** Name */
+            name?: string | null;
+            /** Text */
+            text: string;
+            /**
+             * Sent At
+             * Format: date-time
+             */
+            sent_at: string;
         };
         /** Check */
         Check: {
@@ -2754,7 +2882,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "ok" | "pending_approval" | "escalated" | "ended";
+            status: "ok" | "pending_approval" | "escalated" | "with_person" | "ended";
             /** Approval Id */
             approval_id?: string | null;
             /** Session Id */
@@ -2890,6 +3018,11 @@ export interface components {
              * @enum {string}
              */
             direction: "in" | "out";
+            /**
+             * From Person
+             * @default false
+             */
+            from_person: boolean;
             /** Text */
             text: string;
             /**
@@ -3043,7 +3176,7 @@ export interface components {
              */
             type: "parallel";
             /** Branches */
-            branches: components["schemas"]["AgentStep"][];
+            branches: components["schemas"]["oryn__workflows__dsl__AgentStep"][];
             on_failure?: components["schemas"]["FailurePolicy"] | null;
         };
         /** PasswordIn */
@@ -3079,6 +3212,14 @@ export interface components {
              * @default []
              */
             notes: string[];
+        };
+        /** PauseIn */
+        PauseIn: {
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
         };
         /** PolicySet */
         PolicySet: {
@@ -3173,6 +3314,13 @@ export interface components {
             body: string;
             /** For Team */
             for_team: boolean;
+        };
+        /** ReplyIn */
+        ReplyIn: {
+            /** Text */
+            text: string;
+            /** Message Id */
+            message_id: string;
         };
         /** ResultOut */
         ResultOut: {
@@ -3844,6 +3992,11 @@ export interface components {
              * Format: date-time
              */
             sent_at: string;
+            /**
+             * From Person
+             * @default false
+             */
+            from_person: boolean;
         };
         /** Trigger */
         Trigger: {
@@ -3927,6 +4080,28 @@ export interface components {
             /** Seconds */
             seconds: number;
         };
+        /** WaitingChat */
+        WaitingChat: {
+            /**
+             * Conversation Id
+             * Format: uuid
+             */
+            conversation_id: string;
+            /** Channel */
+            channel: string;
+            /** Address */
+            address: string | null;
+            /** Can Reply */
+            can_reply: boolean;
+            /** Owes Reply */
+            owes_reply: boolean;
+            /** Agent Did */
+            agent_did: components["schemas"]["oryn__services__waiting_chat__AgentStep"][];
+            /** Messages */
+            messages: components["schemas"]["ChatLine"][];
+            /** More */
+            more: boolean;
+        };
         /**
          * Wants
          * @enum {string}
@@ -3938,7 +4113,7 @@ export interface components {
             name: string;
             trigger: components["schemas"]["Trigger"];
             /** Steps */
-            steps: (components["schemas"]["AgentStep"] | components["schemas"]["ConditionStep"] | components["schemas"]["ApprovalStep"] | components["schemas"]["WaitStep"] | components["schemas"]["NotifyStep"] | components["schemas"]["ParallelStep"])[];
+            steps: (components["schemas"]["oryn__workflows__dsl__AgentStep"] | components["schemas"]["ConditionStep"] | components["schemas"]["ApprovalStep"] | components["schemas"]["WaitStep"] | components["schemas"]["NotifyStep"] | components["schemas"]["ParallelStep"])[];
             /**
              * @default {
              *       "approval": {
@@ -4096,6 +4271,37 @@ export interface components {
              * @default 50
              */
             limit: number;
+        };
+        /** AgentStep */
+        oryn__services__waiting_chat__AgentStep: {
+            /** What */
+            what: string;
+            /** Ok */
+            ok: boolean;
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+        };
+        /** AgentStep */
+        oryn__workflows__dsl__AgentStep: {
+            /** Id */
+            id: string;
+            /** Next */
+            next?: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "agent";
+            /** Role */
+            role: string;
+            /** Goal */
+            goal: string;
+            on_failure?: components["schemas"]["FailurePolicy"] | null;
+            /** Model */
+            model?: string | null;
         };
     };
     responses: never;
@@ -5042,6 +5248,80 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ApprovalOut"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    conversation_api_approvals__approval_id__conversation_get: {
+        parameters: {
+            query?: {
+                /** @description The first message you have, to get the ones before it */
+                before?: string | null;
+                limit?: number;
+            };
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                approval_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WaitingChat"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reply_api_approvals__approval_id__reply_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                approval_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplyIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -6202,6 +6482,146 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    pause_agent_api_agents__agent_id__pause_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PauseIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resume_agent_api_agents__agent_id__resume_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    pause_every_agent_api_agents_pause_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PauseIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resume_every_agent_api_agents_resume_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentOut"][];
                 };
             };
             /** @description Validation Error */

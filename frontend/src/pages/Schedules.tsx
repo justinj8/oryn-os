@@ -30,10 +30,14 @@ const OUTCOME: Record<string, string> = {
   finished: "reached its last run",
   no_target: "couldn't run: its workflow is gone",
   workflow_off: "didn't run: its workflow is turned off",
+  agent_paused: "skipped: an earlier run is still waiting for a paused agent",
 };
 
 /** Set when the schedule's workflow is off or archived: until that changes, nothing runs whatever the schedule says. */
 const stoppedBy = (s: Schedule) => (s.workflow_state === "off" || s.workflow_state === "archived" ? s.workflow_state : null);
+
+/** The agent a scheduled task is for, while it is paused. */
+const pausedAgent = (s: Schedule, agents: S["AgentOut"][] | undefined) => (s.target === "agent_task" ? agents?.find((a) => a.key === s.agent_role && a.enabled && a.paused_at) : undefined);
 
 function failureKey(p: Record<string, unknown> | null | undefined): FailureKey {
   if (!p || p.then === "stop") return "stop";
@@ -92,6 +96,7 @@ function DayToDay({ schedule }: { schedule: Schedule }) {
   const nav = useNavigate();
   const operator = can("operator");
   const stopped = stoppedBy(schedule);
+  const paused = pausedAgent(schedule, useAgents().data);
   const why = useId();
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ["schedules"] });
@@ -140,6 +145,14 @@ function DayToDay({ schedule }: { schedule: Schedule }) {
           </span>{" "}
           <Link className="text-accent" to={`/workflows/${schedule.workflow_id}`}>
             Open the workflow
+          </Link>
+        </p>
+      )}
+      {paused && !stopped && (
+        <p className="mt-3 rounded-xl bg-hold/12 px-4 py-3 text-[13px] text-ink">
+          {paused.name} is paused. A run that starts now waits until someone resumes it, and later ones are skipped while it waits.{" "}
+          <Link className="text-accent" to={`/agents/${paused.id}`}>
+            Open {paused.name}
           </Link>
         </p>
       )}
@@ -313,7 +326,7 @@ function Editor({ existing, tenantTz }: { existing?: Schedule; tenantTz: string 
                 {agents.data?.map((a) => (
                   <option key={a.key} value={a.key}>
                     {a.name}
-                    {a.enabled ? "" : " (turned off)"}
+                    {!a.enabled ? " (turned off)" : a.paused_at ? " (paused)" : ""}
                   </option>
                 ))}
               </select>
@@ -428,6 +441,7 @@ export default function Schedules() {
   const { pathname } = useLocation();
   const isNew = !scheduleId && pathname.endsWith("/new");
   const q = useQuery({ queryKey: ["schedules", tenant?.tenant_id], queryFn: () => api.get<Schedule[]>("/api/schedules") });
+  const agents = useAgents();
   const tz = useQuery({ queryKey: ["schedule-defaults", tenant?.tenant_id], queryFn: () => api.get<S["DefaultsOut"]>("/api/schedules/defaults") });
   const listed = q.data?.find((s) => s.id === scheduleId);
   // The list leaves out schedules put away with their workflow; their address still works.
@@ -475,6 +489,7 @@ export default function Schedules() {
                     <p className="mt-0.5 pl-4 text-[12.5px] text-ink-3">
                       {s.description}
                       {stoppedBy(s) ? " · its workflow is off" : s.enabled ? (s.next_runs[0] ? ` · next ${formatIn(s.next_runs[0], s.timezone)}` : " · no more runs") : " · paused"}
+                      {pausedAgent(s, agents.data) && ` · ${pausedAgent(s, agents.data)?.name} is paused`}
                     </p>
                   </Link>
                 </li>

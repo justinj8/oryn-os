@@ -106,6 +106,7 @@ fields that fit the kind:
 | `question` | `control.ask_human` | answer (suggested answers offered), dismiss | it stays open; only a person dismissing it lets the agent continue on its own judgment |
 | `failure` | a step whose `on_failure` is `ask` | retry with a note, skip, stop | stopped |
 | `budget` | a per-step cap, or `policies.limits.max_cost_usd` | allow more, stop | stopped |
+| `customer` | a chat its agent can't handle, or whose agent is paused | reply, hand the chat back, close it as done | it stays open, and more people hear about it |
 
 Edits keep the same record (identifiers are locked, nothing can be added), must pass the tool's schema,
 and are re-checked against the approval policy for the editor's role. Retried steps run in a fresh thread
@@ -120,8 +121,9 @@ between the note and the email, or the mail server fails, a loop in the worker t
 A mail server that is slow or down never holds up or fails the work.
 
 - Each person chooses, per workspace (`memberships.alerts`, `/api/me/alerts`): `reaches_me`, the default, is one
-  email when nobody in a role below theirs can decide it; `every` is each request they can decide, at each rung;
-  `never`. The default keeps an owner with a team out of everyday approvals, and tells an owner on their own at once.
+  email when nobody in a role below theirs can decide it, or none of them has answered a waiting customer; `every` is
+  each request they can decide, at each rung; `never`. The default keeps an owner with a team out of everyday
+  approvals, and tells an owner on their own at once.
 - After an email, what comes in for the next five minutes goes out as one, unless something is about to run out.
 - The subject names the workspace and the kind of request, never the customer. In the text, nothing an
   agent or a customer wrote can be clicked, except an email address: links are taken out, and a bare `example.com`
@@ -162,6 +164,23 @@ The chat API or a Twilio webhook calls `send_message`, which starts the conversa
 (`USE_EXISTING` conflict policy) and sends a Temporal **Update**. The update handler runs one agent turn
 and returns the reply synchronously. A pending approval returns a holding reply immediately; the
 follow-up is delivered over the channel when the decision comes in.
+
+### A person takes over a chat
+When a chat needs a person, `flag_for_human` opens one `customer` request for it (`services/handovers.py`) and answers
+`held`. Only then does the workflow hold the chat: the agent stays quiet, the customer hears once that a person will
+reply, and what they write is stored and shown in the request. An idle chat doesn't end while someone owes a reply.
+A person's reply (`services/replies.py`) is a Temporal Update with an id made by their browser, so sending it twice
+delivers it once; it goes out on the customer's channel and is kept in the transcript under the person's name. Handing
+the chat back tells the agent what was said meanwhile, and the person's note, as a `<team_update>`
+(`agents/pairing.py`) rather than as the customer's words. If the chat ends first, the request closes with the reason.
+A phone call can't be answered by typing, so its request offers the number to call back.
+
+### Pausing an agent
+An operator can stop one agent without turning it off (`agents.paused_at`, `services/pausing.py`). The agent finishes
+the model call it is in and stops before its next action. Its step then returns `paused`, and the run waits, shown as
+an open `wait` span and "Waiting for Sales to be resumed.", until resuming signals every waiting run. The recovery loop
+repeats that signal each minute, in case one was lost. A chat is never left waiting: it goes to a person. Actions a
+person has approved still run, practice still works, and a schedule keeps at most one run waiting.
 
 ## Failure handling
 

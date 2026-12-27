@@ -17,9 +17,10 @@ export function RequestFacts({ a, icon: Icon }: { a: Request; icon: LucideIcon }
   const who = a.customer;
   const reach = who ? [who.name && who.company, who.email, who.phone].filter(Boolean).join(" · ") : "";
   const args = shownArgs(a);
+  const words = kindOf(a) === "customer" ? null : a.customer_message; // a waiting customer's whole chat is below
   return (
     <div className="mt-6">
-      {(who || a.customer_message) && (
+      {(who || words) && (
         <Card title="Customer">
           <div className="px-4 pt-1 pb-3.5">
             {who && (
@@ -31,11 +32,11 @@ export function RequestFacts({ a, icon: Icon }: { a: Request; icon: LucideIcon }
                 </span>
               </p>
             )}
-            {a.customer_message && (
+            {words && (
               <div className="mt-2 flex items-start gap-2.5 text-[13px]">
                 <MessageSquareQuote size={14} className="mt-0.5 shrink-0 text-ink-3" aria-hidden />
-                <blockquote className="max-h-56 min-w-0 flex-1 overflow-y-auto break-words whitespace-pre-wrap text-ink" tabIndex={a.customer_message.length > 600 ? 0 : undefined}>
-                  {a.customer_message}
+                <blockquote className="max-h-56 min-w-0 flex-1 overflow-y-auto break-words whitespace-pre-wrap text-ink" tabIndex={words.length > 600 ? 0 : undefined}>
+                  {words}
                 </blockquote>
               </div>
             )}

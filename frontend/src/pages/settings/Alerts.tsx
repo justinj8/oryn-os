@@ -5,7 +5,7 @@ import { useAuth } from "@/auth/AuthProvider";
 import { Button, ErrorNote, Section, Skeleton } from "@/components/ui";
 
 const CHOICES: { value: S["Wants"]; label: string; what: string }[] = [
-  { value: "reaches_me", label: "When it reaches me", what: "Once, when nobody in a role below yours can decide it." },
+  { value: "reaches_me", label: "When it reaches me", what: "Once, when nobody in a role below yours can decide it, or none of them has answered a waiting customer." },
   { value: "every", label: "Every request I can decide", what: "As soon as it comes in, and again each time it moves up a role." },
   { value: "never", label: "Never", what: "You find them in Approvals yourself." },
 ];

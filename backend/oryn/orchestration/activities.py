@@ -29,6 +29,7 @@ from oryn.llm.types import LLMProvider
 from oryn.memory.embeddings import HashingEmbedder
 from oryn.memory.store import MemoryStore
 from oryn.models import (
+    Agent,
     Approval,
     ApprovalStatus,
     Conversation,
@@ -48,9 +49,11 @@ from oryn.orchestration.models import (
     ApprovalSnapshot,
     ChannelMessageInput,
     CompensateInput,
+    EndHandOverInput,
     ExecuteActionInput,
     FinalizeInput,
     FlagForHumanInput,
+    HandOver,
     MarkRunInput,
     NotifyInput,
     OutcomeInput,
@@ -62,8 +65,10 @@ from oryn.orchestration.models import (
     SchedulePlan,
     SpanEventInput,
     UpdateApprovalInput,
+    WaitForAgentInput,
 )
 from oryn.orchestration.templates import TEAM_TEMPLATES, is_known, notification_scope, render
+from oryn.services import handovers, pausing
 from oryn.services.alerts import tell_soon
 from oryn.services.run_records import add_up, already_done
 from oryn.tools.registry import ToolArgsError, ToolContext, ToolRegistry, default_registry
@@ -78,6 +83,14 @@ DEFAULT_MINUTES_SAVED = {
     "report_delivered": 45,
     "lead_nurtured": 8,
 }
+
+
+def _attempt_key(what: str) -> str:
+    """The same for every attempt at one activity, so a retry finds what an earlier attempt left."""
+    if not activity.in_activity():
+        return f"{what}:{uuid.uuid4()}"
+    info = activity.info()
+    return f"{what}:{info.workflow_run_id}:{info.activity_id}"
 
 
 def _to_application_error(e: BaseException) -> ApplicationError:
@@ -198,8 +211,30 @@ class OrynActivities:
         except Exception as e:
             log.warning("run.add_up_failed", run_id=str(run_id), error=str(e))
 
+    @activity.defn(name="wait_for_agent")
+    async def wait_for_agent(self, inp: WaitForAgentInput) -> bool:
+        """Shows that a run is waiting for a paused agent. False once it doesn't have to any more."""
+        sink = self._sink(inp.tenant_id, inp.run_id, inp.time_offset_seconds)
+        async with tenant_session(inp.tenant_id) as s:
+            span = await pausing.waiting_step(s, inp.run_id, inp.agent_id, inp.step_key)
+            agent = await s.get(Agent, inp.agent_id)
+        if span is None and agent and not inp.over:
+            what = {"step": inp.step_key, "reason": agent.paused_reason}
+            span = await sink.start(SpanKind.wait, f"Waiting for {agent.name} to be resumed", what, None, agent.id)
+        # Asked after the wait can be seen: whoever resumes the agent from now on finds this run and wakes it.
+        async with tenant_session(inp.tenant_id) as s:
+            waiting = not inp.over and await pausing.paused(s, inp.agent_id) is not None
+        if span and not waiting:
+            await sink.end(span, {"resumed": not inp.over})
+        async with tenant_session(inp.tenant_id) as s:
+            run = await s.get(Run, inp.run_id, with_for_update={"key_share": True})
+            if run and run.ended_at is None:
+                run.outcome_summary = await pausing.waiting_for(s, inp.run_id)
+        await self._publish("run.updated", inp.tenant_id, inp.run_id, {"status": run.status.value if run else None})
+        return waiting
+
     # ------------------------------------------------------------------ approvals
-    async def _email_deciders(self, inp: RequestApprovalInput | UpdateApprovalInput) -> None:
+    async def _email_deciders(self, inp: RequestApprovalInput | UpdateApprovalInput | FlagForHumanInput) -> None:
         if inp.time_offset_seconds == 0:
             await tell_soon(inp.tenant_id, self.settings)
 
@@ -394,14 +429,17 @@ class OrynActivities:
             if inp.deliver and inp.channel in ("sms", "email") and inp.address:
                 connectors = await build_connector_set(s, inp.tenant_id, self.settings, now=clock.now)
                 if inp.channel == "sms":
-                    await connectors.messaging.send_sms(inp.address, inp.body, key, inp.conversation_id)
+                    sent = await connectors.messaging.send_sms(inp.address, inp.body, key, inp.conversation_id)
                 else:
-                    await connectors.messaging.send_email(
+                    sent = await connectors.messaging.send_email(
                         inp.address, "Following up", inp.body, key, inp.conversation_id
                     )
+                message_id = sent.id
             else:
+                message_id = uuid.uuid4()
                 s.add(
                     SbMessage(
+                        id=message_id,
                         tenant_id=inp.tenant_id,
                         channel=inp.channel,
                         direction=inp.direction,
@@ -413,6 +451,8 @@ class OrynActivities:
                     )
                 )
                 s.add(SbActionLog(tenant_id=inp.tenant_id, tool="channel_message", idempotency_key=key, result={}))
+            if inp.said_by:
+                handovers.sign(s, inp.tenant_id, message_id, inp.said_by)
             conv = await s.get(Conversation, inp.conversation_id)
             if conv:
                 conv.last_message_at = clock.now()
@@ -424,17 +464,16 @@ class OrynActivities:
         )
 
     @activity.defn(name="flag_for_human")
-    async def flag_for_human(self, inp: FlagForHumanInput) -> None:
-        """A conversation the agent couldn't handle: make it visible to the team."""
+    async def flag_for_human(self, inp: FlagForHumanInput) -> HandOver:
+        """A conversation the agent couldn't handle: a person has it now, and the team gets a request to answer it."""
+        clock = OffsetClock(inp.time_offset_seconds)
         async with tenant_session(inp.tenant_id) as s:
             run = await s.get(Run, inp.run_id)
             if run:
                 run.status, run.outcome_summary = RunStatus.escalated, inp.reason
-            conv = await s.get(Conversation, inp.conversation_id)
-            if conv:
-                conv.status = "needs_human"
             if inp.not_resolved:
                 await s.execute(delete(Outcome).where(Outcome.idempotency_key == inp.not_resolved))
+            request = await handovers.open_request(s, inp, _attempt_key("handover"), clock.now())
         await self._sink(inp.tenant_id, inp.run_id, inp.time_offset_seconds).event(
             SpanKind.decision,
             f"conversation needs a person: {inp.reason}"[:200],
@@ -442,6 +481,32 @@ class OrynActivities:
             status="error",
         )
         await self._publish("run.updated", inp.tenant_id, inp.run_id, {"status": "escalated", "reason": inp.reason})
+        if request is None:
+            return HandOver()
+        about = {"kind": request.kind.value, "description": request.description, "min_role": request.min_role.value}
+        await self._publish("approval.requested", inp.tenant_id, inp.run_id, {"approval_id": str(request.id), **about})
+        await self._email_deciders(inp)
+        return HandOver(held=True, approval_id=request.id)
+
+    @activity.defn(name="end_hand_over")
+    async def end_hand_over(self, inp: EndHandOverInput) -> str:
+        """The person is done with a chat, or it ended without them. Returns how that went, in a sentence."""
+        async with tenant_session(inp.tenant_id) as s:
+            run = await s.get(Run, inp.run_id)
+            if run:
+                run.status = inp.status
+                if inp.status == RunStatus.running:
+                    run.outcome_summary = None
+            closed, how = await handovers.close_request(s, inp, OffsetClock(inp.time_offset_seconds).now())
+        if closed:
+            await self._publish(
+                "approval.decided",
+                inp.tenant_id,
+                inp.run_id,
+                {"approval_id": str(inp.approval_id), "status": ApprovalStatus.cancelled.value},
+            )
+        await self._publish("run.updated", inp.tenant_id, inp.run_id, {"status": inp.status.value})
+        return how
 
     @activity.defn(name="record_outcome")
     async def record_outcome(self, inp: OutcomeInput) -> None:

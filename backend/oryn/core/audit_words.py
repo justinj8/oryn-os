@@ -44,6 +44,8 @@ def _said(facts: Facts) -> str:
 _WORDS: dict[str, Callable[[str, Facts, Facts], str]] = {
     "agent.created": lambda n, b, a: f"created the agent {n}",
     "agent.updated": lambda n, b, a: _changed(n, a),
+    "agent.paused": lambda n, b, a: f"paused {n}" + (f": “{a['reason']}”" if a.get("reason") else ""),
+    "agent.resumed": lambda n, b, a: f"resumed {n}",
     "agent.deleted": lambda n, b, a: f"deleted the agent {n}",
     "agent.restored": lambda n, b, a: f"put {n} back to version {a.get('version')}",
     "agent.practiced": lambda n, b, a: f"asked {n} to practice: “{a.get('goal')}”",
@@ -61,6 +63,9 @@ _WORDS: dict[str, Callable[[str, Facts, Facts], str]] = {
     "calendar.blocked": lambda n, b, a: f"blocked out time: {a.get('title')}",
     "calendar.unblocked": lambda n, b, a: f"freed up time: {b.get('title')}",
     "connector.updated": lambda n, b, a: f"changed the settings of {n}",
+    "customer.replied": lambda n, b, a: f"replied to a customer: “{a.get('text')}”",
+    "customer.handed_back": lambda n, b, a: f"handed a customer back to the agent{_said(a)}",
+    "customer.closed": lambda n, b, a: f"finished with a customer who was waiting{_said(a)}",
     "invite.created": lambda n, b, a: f"invited {a.get('email')} as {_role(a)}",
     "invite.revoked": lambda n, b, a: f"withdrew the invite for {b.get('email')}",
     "mcp.tool_used": lambda n, b, a: f"used the tool {a.get('tool')}",

@@ -54,7 +54,7 @@ export function dueWords(a: Request, now = new Date()): string | null {
 
 /** Who closed a request and how: "Approved by Maria Lopez", or what happened when no person did. */
 export function decidedWords(a: Request): string {
-  if (a.status === "cancelled") return "Closed: the run no longer needed it";
+  if (a.status === "cancelled") return kindOf(a) === "customer" ? `Closed. ${a.comment ?? "The chat ended."}` : "Closed: the run no longer needed it";
   if (!a.decided_by) return a.status === "approved" ? "Approved" : "Nobody decided in time, so it counted as a no";
   const r = (a.response ?? {}) as Record<string, unknown>;
   const yes = a.status === "approved";
@@ -65,7 +65,7 @@ export function decidedWords(a: Request): string {
     question: yes ? "Answered" : "Dismissed",
     failure: choice ?? (yes ? "Retried" : "Stopped"),
     budget: yes ? "More allowed" : "Stopped",
-    customer: yes ? "Answered" : "Closed",
+    customer: r.choice === "hand_back" ? `Handed back to ${a.agent_name ?? "the agent"}` : "Closed as done",
   };
   return `${verb[kindOf(a)]}${a.decided_by_name ? ` by ${a.decided_by_name}` : ""}`;
 }

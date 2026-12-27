@@ -44,7 +44,7 @@ async def test_a_chat_that_ends_up_with_a_person_was_not_resolved(temporal_env, 
         assert await _outcomes() == ["meeting_booked", "ticket_resolved"]
         assert (await say(temporal_env, tenant, "I want a person")).status == "escalated"
         assert await _outcomes() == ["meeting_booked"]  # the booking still happened
-        assert (await say(temporal_env, tenant, "ok thanks")).status == "ok"
+        assert (await say(temporal_env, tenant, "ok thanks")).status == "with_person"
         assert await _outcomes() == ["meeting_booked"]
 
 

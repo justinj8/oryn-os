@@ -23,6 +23,7 @@ EventType = Literal[
     "message.sent",
     "event.received",
     "schedule.fired",
+    "agent.updated",
 ]
 
 

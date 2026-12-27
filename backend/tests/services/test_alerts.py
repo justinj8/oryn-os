@@ -8,12 +8,24 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import select, update
+from temporalio.testing import ActivityEnvironment
 
 from oryn.core.config import get_settings
 from oryn.core.db import owner_session
 from oryn.core.tenancy import Role
-from oryn.models import Approval, ApprovalStatus, Event, Membership, RequestKind, Run, SbActionLog, Tenant, User
-from oryn.orchestration.models import RequestApprovalInput, UpdateApprovalInput
+from oryn.models import (
+    Approval,
+    ApprovalStatus,
+    Conversation,
+    Event,
+    Membership,
+    RequestKind,
+    Run,
+    SbActionLog,
+    Tenant,
+    User,
+)
+from oryn.orchestration.models import FlagForHumanInput, RequestApprovalInput, UpdateApprovalInput
 from oryn.services import alerts
 from tests.factories import make_member, make_tenant
 
@@ -330,3 +342,32 @@ async def test_a_request_made_some_other_way_is_picked_up_by_the_loop(mail, tena
         async with asyncio.timeout(1.5):
             await alerts.alerts_loop(acts.settings, every_s=0.05)
     assert mail.mail[0]["Subject"] == "Acme: a customer is waiting for a reply"
+
+
+async def test_a_waiting_customer_reaches_more_people_the_longer_nobody_answers(
+    mail, tenant, run_row, acts, team
+) -> None:
+    async with owner_session() as s:
+        chat = Conversation(tenant_id=tenant.id, channel="chat", external_id="s1", temporal_workflow_id="c1")
+        s.add(chat)
+        await s.flush()
+        chat_id = chat.id
+    needs_a_person = FlagForHumanInput(
+        tenant_id=tenant.id, run_id=run_row, conversation_id=chat_id, reason="They asked for a person"
+    )
+    made = await ActivityEnvironment().run(acts.flag_for_human, needs_a_person)
+    assert recipients(mail) == ["operator@acme.test"]
+    assert mail.mail[0]["Subject"] == "Acme: a customer is waiting for a reply"
+    await ActivityEnvironment().run(acts.flag_for_human, needs_a_person)
+    assert len(mail.mail) == 1  # flagged again while it is open: still the same request
+    for level in (1, 2):  # an operator can answer it all along, but none of them has
+        still = UpdateApprovalInput(
+            tenant_id=tenant.id,
+            run_id=run_row,
+            approval_id=made.approval_id,
+            status=ApprovalStatus.pending,
+            escalation_level=level,
+        )
+        await acts.update_approval_status(still)
+    assert recipients(mail) == ["operator@acme.test", "admin@acme.test", "owner@acme.test"]
+    assert mail.mail[1]["Subject"] == "Acme: a customer is waiting for a reply, and nobody has answered yet"

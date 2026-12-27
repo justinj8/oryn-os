@@ -101,7 +101,7 @@ async def twilio_voice(
         )
     except ConversationUnavailable as e:  # an error here would end the call with Twilio's own error message
         return _xml(twiml.hangup(str(e)))
-    if reply.status == "ended":
+    if reply.status in ("ended", "escalated", "with_person"):  # someone will call back: nothing more to say here
         return _xml(twiml.hangup(reply.text))
     return _xml(twiml.say_and_gather(reply.text, action))
 

@@ -107,7 +107,8 @@ class AgentStepInput(BaseModel):
     agent_overrides: dict[str, Any] | None = None
 
 
-Status = Literal["finished", "handoff", "pending_action", "escalated", "failed", "over_budget"]
+# paused: someone paused the agent. What this step was given is on its thread, so calling it again carries on.
+Status = Literal["finished", "handoff", "pending_action", "escalated", "failed", "over_budget", "paused"]
 
 
 class AgentStepOutput(BaseModel):

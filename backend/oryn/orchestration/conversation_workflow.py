@@ -7,9 +7,11 @@ talking, pending approvals, transcript — stays durable in Temporal. Duplicate 
 """
 
 import asyncio
+import contextlib
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any, Literal
 
 from pydantic import BaseModel
@@ -17,19 +19,24 @@ from temporalio import workflow
 from temporalio.exceptions import ActivityError
 
 with workflow.unsafe.imports_passed_through():
+    from oryn.agents.pairing import quoted
     from oryn.agents.state import ActionOutcome, AgentStepInput, AgentStepOutput
-    from oryn.models import AgentKey, MemoryScope, OutcomeType, RequestKind, RunStatus
+    from oryn.models import AgentKey, ApprovalStatus, MemoryScope, OutcomeType, RequestKind, RunStatus
     from oryn.orchestration.activities import OrynActivities
     from oryn.orchestration.approval_loop import ApprovalLoopCtx, run_approval_loop
     from oryn.orchestration.failures import action_error, activity_message
     from oryn.orchestration.models import (
         ApprovalDecisionSignal,
         ChannelMessageInput,
+        EndHandOverInput,
         ExecuteActionInput,
         FinalizeInput,
         FlagForHumanInput,
         MarkRunInput,
         OutcomeInput,
+        PersonReply,
+        SaidBy,
+        UpdateApprovalInput,
     )
     from oryn.orchestration.retry import (
         ACTION_RETRY,
@@ -42,8 +49,14 @@ with workflow.unsafe.imports_passed_through():
     )
     from oryn.policies.approval import WorkflowPolicies
     from oryn.policies.escalation import EscalationPolicy
+    from oryn.services.handovers import HAND_BACK
 
 IDLE_TIMEOUT = timedelta(minutes=30)
+# With a person, a chat goes at a person's pace. It never ends while they owe the customer a reply; once they have
+# replied, the customer gets a day to write back.
+IDLE_WITH_A_PERSON = timedelta(days=1)
+# A customer left waiting is brought to more people's attention: after an hour, then after two more.
+TELL_MORE_PEOPLE_AFTER = (timedelta(hours=1), timedelta(hours=2))
 MAX_TURNS_PER_RUN = 50
 # Every SEGMENT_TURNS turns the agent starts a fresh thread seeded with a short recap, so prompts stay
 # bounded without editing past messages (which would invalidate preserved thinking blocks).
@@ -51,8 +64,23 @@ SEGMENT_TURNS = 15
 RECAP_EXCHANGES = 6
 HOLD_MESSAGE = "Thanks — I've asked a manager to approve that, and I'll follow up here as soon as they do."
 HOLD_QUESTION = "Good question — let me check that with the team. I'll follow up here as soon as I know."
+CONNECTING = "Let me connect you with someone from our team — they'll reply here shortly."
+PERSON_WILL_REPLY = "Thanks, I've passed that on. A person from our team will reply here."
+WILL_CALL_BACK = "I've asked someone from our team to call you back on this number."
+PASSED_ON = "Thanks, I've passed that on. Someone from our team will call you back."
 SOMETHING_WRONG = "Sorry, something went wrong on our side. A team member will follow up."
 CLOSED = "This conversation has been closed. Send another message if you still need help."
+
+
+class WithPerson(BaseModel):
+    """A person has this chat, and the agent is quiet until they hand it back."""
+
+    request_id: uuid.UUID
+    unanswered: list[str] = []  # what the customer has written since anyone last answered
+    owes_reply: bool = True
+    told: bool = False  # the customer knows a person will reply; said once, not after every message
+    level: int = 0  # how many times more people were told
+    tell_more_at: datetime | None = None
 
 
 class ConversationInput(BaseModel):
@@ -69,6 +97,8 @@ class ConversationInput(BaseModel):
     segment: int = 0
     recent: list[list[str]] = []  # last few [customer, agent] exchanges, for the recap
     escalated: str | None = None  # why the chat was handed to a person, if it was
+    person: WithPerson | None = None  # set while a person has it
+    handed_back: bool = False  # a person had it, and the agent has it again
 
 
 class UserMessage(BaseModel):
@@ -78,7 +108,8 @@ class UserMessage(BaseModel):
 
 class AgentReply(BaseModel):
     text: str
-    status: Literal["ok", "pending_approval", "escalated", "ended"]
+    # with_person: a person has this conversation. The text is empty when there is nothing to say but that.
+    status: Literal["ok", "pending_approval", "escalated", "with_person", "ended"]
     approval_id: uuid.UUID | None = None
 
 
@@ -114,6 +145,10 @@ class ConversationWorkflow:
         self.decisions: dict[Any, ApprovalDecisionSignal] = {}
         self.background: list[asyncio.Task] = []
         self.escalated = inp.escalated
+        self.person = inp.person
+        self.handed_back = inp.handed_back
+        self.ending: str | None = None  # why the chat ended with a person still on it
+        self.changes = 0  # wakes the main loop when something it times has moved
         self.closed = False
         self.cancels = 0
         self.cancelled = False
@@ -143,14 +178,14 @@ class ConversationWorkflow:
         return {
             "role": self.role,
             "turns": self.turns,
-            "pending_approval_ids": [str(a) for a in self.pending_approvals],
+            "pending_approval_ids": self.pending_approval_ids(),
             "blackboard": self.blackboard,
         }
 
     @workflow.query
     def pending_approval_ids(self) -> list[str]:
         """The requests it is waiting on. The recovery loop asks, to find decisions that never arrived."""
-        return [str(a) for a in self.pending_approvals]
+        return [str(a) for a in [*self.pending_approvals, *([self.person.request_id] if self.person else [])]]
 
     @workflow.update
     async def send(self, msg: UserMessage) -> AgentReply:
@@ -160,7 +195,7 @@ class ConversationWorkflow:
             if self.cancelled:  # it was waiting its turn when the chat was cancelled
                 return AgentReply(text=CLOSED, status="ended")
             self.last_activity = workflow.now()
-            reply = await self._turn(msg)
+            reply = await (self._pass_on(msg) if self.person else self._turn(msg))
             self.replies[msg.message_id] = reply
             self.turns += 1
             self._remember(msg.text, reply.text)
@@ -177,6 +212,21 @@ class ConversationWorkflow:
         if self.closed:
             raise ValueError("conversation is closed")
 
+    @workflow.update
+    async def person_reply(self, msg: PersonReply) -> bool:
+        """What the person who has this chat writes to the customer. False if they no longer have it."""
+        async with self.lock:
+            if self.person is None or self.person.request_id != msg.approval_id or self.closed:
+                return False
+            await self._log("out", msg.text, f"person:{msg.message_id}", deliver=True, said_by=msg.said_by)
+            self.person = self.person.model_copy(
+                update={"unanswered": [], "owes_reply": False, "told": True, "tell_more_at": None}
+            )
+            self.recent = [*self.recent, ["", msg.text, msg.said_by.name]][-RECAP_EXCHANGES:]
+            self.last_activity = workflow.now()
+            self.changes += 1
+            return True
+
     # ------------------------------------------------------------------ helpers
     @property
     def _base(self) -> dict[str, Any]:
@@ -188,7 +238,9 @@ class ConversationWorkflow:
             fn, arg, start_to_close_timeout=QUICK_START_TO_CLOSE, retry_policy=QUICK_RETRY
         )
 
-    async def _log(self, direction: str, body: str, mid: str, deliver: bool = False) -> None:
+    async def _log(
+        self, direction: str, body: str, mid: str, deliver: bool = False, said_by: SaidBy | None = None
+    ) -> None:
         assert self.inp
         await self._quick(
             OrynActivities.channel_message,
@@ -201,6 +253,7 @@ class ConversationWorkflow:
                 address=self.inp.address,
                 message_id=mid,
                 deliver=deliver,
+                said_by=said_by,
             ),
         )
 
@@ -216,7 +269,7 @@ class ConversationWorkflow:
         assert self.inp
         goal = f"Help the customer over {self.inp.channel}. Keep replies short."
         if self.segment and self.recent:
-            recap = "\n".join((f"Customer: {c}\n" if c else "") + f"You: {a}" for c, a in self.recent)
+            recap = "\n".join(line for exchange in self.recent for line in _recap(*exchange))
             goal += f"\n\nThe conversation so far (most recent exchanges):\n{recap}"
         return goal
 
@@ -291,11 +344,11 @@ class ConversationWorkflow:
             return AgentReply(text=hold, status="pending_approval", approval_id=requested.get("id"))
         # Escalated or failed: hand the conversation to a person, visibly (run status, conversation
         # status, a decision span and a live event), not just a promise to the customer.
-        await self._hand_to_person(out.summary)
-        if out.status in ("escalated", "over_budget"):
-            return AgentReply(
-                text="Let me connect you with someone from our team — they'll reply here shortly.", status="escalated"
-            )
+        await self._hand_to_person(out.summary, text, out.agent_id)
+        if self.person and self.inp and self.inp.channel == "voice":
+            return AgentReply(text=WILL_CALL_BACK, status="escalated")
+        if out.status in ("escalated", "over_budget", "paused"):
+            return AgentReply(text=CONNECTING, status="escalated")
         return AgentReply(text=SOMETHING_WRONG, status="escalated")
 
     def _outcome_key(self, outcome: OutcomeType, who: _Speaker) -> str:
@@ -307,18 +360,104 @@ class ConversationWorkflow:
             return f"chat:{chat}:{outcome.value}"
         return f"chat:{chat}:{who.thread}:{self.turns}:{outcome.value}"
 
-    async def _hand_to_person(self, reason: str) -> None:
+    async def _hand_to_person(self, reason: str, said: str | None = None, agent_id: uuid.UUID | None = None) -> None:
         assert self.inp
-        self.escalated = reason
-        await self._quick(
+        self.escalated, self.handed_back = reason, False
+        made = await self._quick(
             OrynActivities.flag_for_human,
             FlagForHumanInput(
                 **self._base,
                 conversation_id=self.inp.conversation_id,
                 reason=reason,
                 not_resolved=self._outcome_key(OutcomeType.ticket_resolved, self._speaker()),
+                agent_id=agent_id,
+                address=self.inp.address,
             ),
         )
+        # Only a request someone can answer holds the chat. Chats from before those existed have none here.
+        if made and made.held and made.approval_id:
+            person = self.person if self.person and self.person.request_id == made.approval_id else None
+            person = person or WithPerson(request_id=made.approval_id, unanswered=[said] if said else [])
+            self.person = person.model_copy(
+                update={"owes_reply": True, "tell_more_at": person.tell_more_at or self._tell_more_at(person.level)}
+            )
+            self.changes += 1
+
+    async def _pass_on(self, msg: UserMessage) -> AgentReply:
+        """A message for the person who has the chat: kept for them, and answered by them."""
+        assert self.inp and self.person
+        await self._log("in", msg.text, msg.message_id)
+        call = self.inp.channel == "voice"  # silence on the phone sounds like a dropped call
+        text = PASSED_ON if call else "" if self.person.told else PERSON_WILL_REPLY
+        if text:
+            await self._log("out", text, msg.message_id, deliver=self.inp.channel == "email")
+        person = self.person
+        self.person = person.model_copy(
+            update={
+                "unanswered": [*person.unanswered, msg.text],
+                "owes_reply": True,
+                "told": True,
+                "tell_more_at": person.tell_more_at if person.owes_reply else self._tell_more_at(person.level),
+            }
+        )
+        self.changes += 1
+        return AgentReply(text=text, status="with_person")
+
+    def _tell_more_at(self, level: int) -> datetime | None:
+        return workflow.now() + TELL_MORE_PEOPLE_AFTER[level] if level < len(TELL_MORE_PEOPLE_AFTER) else None
+
+    async def _tell_more_people(self, person: WithPerson) -> None:
+        """Nobody has answered. More people hear about it; the request stays anyone's to answer, and stays open."""
+        level = person.level + 1
+        with contextlib.suppress(ActivityError):  # the chat matters more than who hears about it
+            await self._quick(
+                OrynActivities.update_approval_status,
+                UpdateApprovalInput(
+                    **self._base, approval_id=person.request_id, status=ApprovalStatus.pending, escalation_level=level
+                ),
+            )
+        if self.person and self.person.request_id == person.request_id:
+            at = self._tell_more_at(level) if self.person.owes_reply else None
+            self.person = self.person.model_copy(update={"level": level, "tell_more_at": at})
+
+    async def _end_hand_over(self, person: WithPerson, status: RunStatus, because: str | None = None) -> str:
+        assert self.inp
+        return await self._quick(
+            OrynActivities.end_hand_over,
+            EndHandOverInput(
+                **self._base,
+                conversation_id=self.inp.conversation_id,
+                approval_id=person.request_id,
+                status=status,
+                because=because,
+            ),
+        )
+
+    async def _person_settled(self, sig: ApprovalDecisionSignal) -> None:
+        """They handed the chat back to the agent, or closed it as done."""
+        async with self.lock:  # what they and the customer were just writing comes first
+            person = self.person
+            if person is None or person.request_id != sig.approval_id or self.cancelled:
+                return
+            self.person = None
+            self.last_activity = workflow.now()
+            if (sig.response or {}).get("choice") != HAND_BACK:
+                # Something else a person is deciding for this customer still gets carried out and told to them.
+                self.closed = not self._busy()
+                self.escalated = await self._end_hand_over(person, RunStatus.escalated)
+                return
+            self.handed_back = True
+            await self._end_hand_over(person, RunStatus.running)
+            if not person.unanswered and not sig.comment:
+                return  # nothing to say until the customer writes
+            who, text = self._speaker(), "\n\n".join(person.unanswered) or None
+            try:
+                reply = await self._settle(who, await self._agent(who, text), text)
+            except ActivityError as e:
+                await self._hand_to_person(f"The agent couldn't pick this up again: {activity_message(e)}", text)
+                reply = AgentReply(text=SOMETHING_WRONG, status="escalated")
+            await self._log("out", reply.text, f"back:{person.request_id}", deliver=True)
+            self._remember(text or "", reply.text)
 
     def _add_pending(self, approval_id: Any, requested: dict[str, Any]) -> None:
         self.pending_approvals.append(approval_id)
@@ -397,12 +536,20 @@ class ConversationWorkflow:
             else:
                 outcome = ActionOutcome(approved=False, comment=result.comment, tool_call_id=p.tool_call_id)
             try:
-                follow = await self._settle(who, await self._agent(who, None, resume=outcome), None)
+                told = await self._agent(who, None, resume=outcome)
+                if told.status == "paused":  # the customer hears what was decided even so
+                    await self._hand_to_person(told.summary, agent_id=told.agent_id)
+                    text = CONNECTING if question else _told_plainly(outcome)
+                    follow = AgentReply(text=text, status="escalated")
+                else:
+                    follow = await self._settle(who, told, None)
             except ActivityError as e:
                 # The agent can't pass the decision on, so say it plainly and get a person to pick this up.
                 if not workflow.patched("decision-told-without-the-agent"):
                     raise
-                await self._hand_to_person(f"The agent couldn't pass on a decision: {activity_message(e)}")
+                await self._hand_to_person(
+                    f"The agent couldn't pass on a decision: {activity_message(e)}", agent_id=p.agent_id
+                )
                 follow = AgentReply(text=_told_plainly(outcome), status="escalated")
             await self._log("out", follow.text, f"followup-{result.approval_id}", deliver=True)
             self._remember("", follow.text)
@@ -415,24 +562,32 @@ class ConversationWorkflow:
             OrynActivities.mark_run,
             MarkRunInput(
                 **self._base,
-                status=RunStatus.escalated if self.escalated else RunStatus.running,
+                status=RunStatus.escalated if self.escalated and not self.handed_back else RunStatus.running,
                 current_step=self.role,
                 reopen=True,
             ),
         )
         while not self.closed:
+            seen = self.changes
             try:
-                await workflow.wait_condition(
-                    lambda: self.closed or (self.turns >= MAX_TURNS_PER_RUN and not self._busy()),
-                    timeout=IDLE_TIMEOUT,
-                )
+                await workflow.wait_condition(partial(self._something_to_do, seen), timeout=self._patience())
             except TimeoutError:
+                if self.person is not None:
+                    await self._still_with_person(self.person)
+                    continue
                 if workflow.now() - self.last_activity >= IDLE_TIMEOUT and not self._busy() and not self.lock.locked():
                     self.closed = True  # a message arriving from here on is refused, and starts a new chat
                     break
                 continue
-            if self.turns >= MAX_TURNS_PER_RUN:
+            if (settled := self._settled()) is not None:
+                await self._person_settled(settled)
+                continue
+            if self.changes != seen and self._busy() and not self.closed:
+                continue
+            if self.turns >= MAX_TURNS_PER_RUN and not (self.closed and workflow.patched("ended-means-ended")):
                 await workflow.wait_condition(workflow.all_handlers_finished)
+                if self._settled() is not None:
+                    continue
                 recent = dict(list(self.replies.items())[-20:])
                 workflow.continue_as_new(
                     inp.model_copy(
@@ -444,6 +599,8 @@ class ConversationWorkflow:
                             "segment": self.segment + 1,
                             "recent": self.recent,
                             "escalated": self.escalated,
+                            "person": self.person,
+                            "handed_back": self.handed_back,
                         }
                     )
                 )
@@ -453,10 +610,15 @@ class ConversationWorkflow:
         for t in self.background:
             if not t.done():
                 t.cancel()
+        if self.person:
+            why = "The chat was cancelled." if self.cancelled else self.ending or "The chat ended."
+            self.escalated = await self._end_hand_over(self.person, RunStatus.escalated, why)
         turns = "1 turn" if self.turns == 1 else f"{self.turns} turns"
         status, summary = RunStatus.completed, f"Conversation ended after {turns}."
         if self.cancelled:
             status, summary = RunStatus.cancelled, f"Conversation cancelled after {turns}."
+        elif self.escalated and self.handed_back:
+            summary = f"Conversation ended after {turns}, with help from a person."
         elif self.escalated:
             status, summary = RunStatus.escalated, self.escalated
         await self._quick(
@@ -464,6 +626,32 @@ class ConversationWorkflow:
             FinalizeInput(**self._base, status=status, summary=summary, blackboard=self.blackboard),
         )
         return "ended"
+
+    def _something_to_do(self, seen: int) -> bool:
+        new = self.changes != seen or self._settled() is not None
+        return self.closed or new or (self.turns >= MAX_TURNS_PER_RUN and not self._busy())
+
+    def _settled(self) -> ApprovalDecisionSignal | None:
+        """What the person who has this chat decided to do with it, once they have."""
+        return self.decisions.get(self.person.request_id) if self.person else None
+
+    def _patience(self) -> timedelta | None:
+        """How long to wait for something to happen before looking at the time."""
+        if self.person is None:
+            return IDLE_TIMEOUT
+        if not self.person.owes_reply:
+            left = self.last_activity + IDLE_WITH_A_PERSON - workflow.now()
+            return left if left > timedelta(0) else IDLE_TIMEOUT
+        at = self.person.tell_more_at
+        return max(at - workflow.now(), timedelta(seconds=1)) if at else None
+
+    async def _still_with_person(self, person: WithPerson) -> None:
+        now = workflow.now()
+        if person.owes_reply:
+            if person.tell_more_at and now >= person.tell_more_at:
+                await self._tell_more_people(person)
+        elif now - self.last_activity >= IDLE_WITH_A_PERSON and not self._busy() and not self.lock.locked():
+            self.closed, self.ending = True, "The customer didn't write back."
 
     async def _record_turn(self, msg: UserMessage, reply: AgentReply) -> None:
         await self._log("in", msg.text, msg.message_id)
@@ -476,6 +664,11 @@ class ConversationWorkflow:
         reply = await self._settle(who, await self._agent(who, msg.text), msg.text)
         await self._record_turn(msg, reply)
         return reply
+
+
+def _recap(said: str, reply: str, person: str = "") -> list[str]:
+    lines = [f"Customer: {quoted(said)}"] if said else []
+    return [*lines, f"{person or 'You'}: {quoted(reply)}"] if reply else lines
 
 
 def _told_plainly(o: ActionOutcome) -> str:

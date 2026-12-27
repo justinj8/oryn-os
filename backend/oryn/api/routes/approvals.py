@@ -2,7 +2,8 @@ import uuid
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from fastapi import status as http
+from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import select
 from temporalio.client import Client
 
@@ -14,6 +15,8 @@ from oryn.models import Approval, ApprovalStatus, Run
 from oryn.orchestration.client import temporal_client
 from oryn.services.approvals import DecisionError, decide
 from oryn.services.inputs import Plain
+from oryn.services.replies import NO_CUSTOMER, reply_to_customer
+from oryn.services.waiting_chat import WaitingChat, chat_of, waiting_chat
 
 router = APIRouter(prefix="/api", tags=["approvals"])
 
@@ -81,3 +84,38 @@ async def decide_route(
     except DecisionError as e:
         raise HTTPException(e.status_code, e.detail) from e
     return await _one(ctx, approval_id)
+
+
+# ------------------------------------------------------------------ a customer waiting for a person
+class ReplyIn(BaseModel):
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000), Plain]
+    # Made by the page once per reply, so pressing send twice, or again after a lost connection, sends it once.
+    message_id: str = Field(min_length=1, max_length=100)
+
+
+@router.get("/approvals/{approval_id}/conversation", response_model=WaitingChat)
+async def conversation(
+    approval_id: uuid.UUID,
+    before: uuid.UUID | None = Query(None, description="The first message you have, to get the ones before it"),
+    limit: int = Query(50, ge=1, le=200),
+    ctx: TenantContext = Depends(require_role(Role.viewer)),
+) -> WaitingChat:
+    async with tenant_session(ctx.tenant_id) as s:
+        found = await chat_of(s, approval_id)
+        if found is None:
+            raise HTTPException(http.HTTP_404_NOT_FOUND, NO_CUSTOMER)
+        return await waiting_chat(s, *found, before, limit)
+
+
+@router.post("/approvals/{approval_id}/reply", status_code=http.HTTP_204_NO_CONTENT)
+async def reply(
+    approval_id: uuid.UUID,
+    body: ReplyIn,
+    ctx: TenantContext = Depends(require_role(Role.operator)),
+    client: Client = Depends(temporal_client),
+) -> None:
+    """Answer a waiting customer, on the channel they used. The chat stays with people until the request is decided."""
+    try:
+        await reply_to_customer(client, ctx, approval_id, body.text, body.message_id)
+    except DecisionError as e:
+        raise HTTPException(e.status_code, e.detail) from e
