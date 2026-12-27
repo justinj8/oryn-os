@@ -230,7 +230,8 @@ async def run_agent(inp: AgentStepInput, deps: AgentDeps) -> AgentStepOutput:
         tenant_name = ""
     new_turn = bool(inp.inbound_message)
     if inp.conversation_id:
-        for update in await while_away(s, inp.conversation_id, since=None if fresh else thread.updated_at):
+        since = None if fresh else thread.updated_at
+        for update in await while_away(s, inp.conversation_id, since, inp.handed_back):
             messages, new_turn = [*close_open_calls(messages), ChatMessage(role="user", content=update)], True
     if inp.resume_with:
         messages, late = deliver_decision(messages, inp.resume_with, resume_payload(inp.resume_with))

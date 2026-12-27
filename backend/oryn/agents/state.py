@@ -95,6 +95,8 @@ class AgentStepInput(BaseModel):
     inbound_message: str | None = None
     conversation_id: uuid.UUID | None = None
     channel: str | None = None
+    # The request a person has just settled by handing the chat back: this step is the one that acts on their note.
+    handed_back: uuid.UUID | None = None
     time_offset_seconds: float = 0
     # How many times a person allowed this step to go past its caps (each one adds the caps again).
     budget_extensions: int = 0

@@ -284,7 +284,13 @@ class ConversationWorkflow:
     def _remember(self, said: str, reply: str) -> None:
         self.recent = [*self.recent, [said, reply]][-RECAP_EXCHANGES:]
 
-    async def _agent(self, who: _Speaker, text: str | None, resume: ActionOutcome | None = None) -> AgentStepOutput:
+    async def _agent(
+        self,
+        who: _Speaker,
+        text: str | None,
+        resume: ActionOutcome | None = None,
+        handed_back: uuid.UUID | None = None,
+    ) -> AgentStepOutput:
         assert self.inp
         return await workflow.execute_activity_method(
             OrynActivities.run_agent_step,
@@ -302,13 +308,21 @@ class ConversationWorkflow:
                 resume_with=resume,
                 conversation_id=self.inp.conversation_id,
                 channel=self.inp.channel,
+                handed_back=handed_back,
             ),
             start_to_close_timeout=AGENT_START_TO_CLOSE,
             heartbeat_timeout=HEARTBEAT,
             retry_policy=AGENT_RETRY,
         )
 
-    async def _settle(self, who: _Speaker, out: AgentStepOutput, text: str | None, depth: int = 0) -> AgentReply:
+    async def _settle(
+        self,
+        who: _Speaker,
+        out: AgentStepOutput,
+        text: str | None,
+        depth: int = 0,
+        handed_back: uuid.UUID | None = None,
+    ) -> AgentReply:
         """Turn an agent step result into a customer reply (following handoffs)."""
         self.blackboard.update(out.blackboard_updates)
         if out.status == "handoff" and out.handoff and depth < 2:
@@ -316,7 +330,10 @@ class ConversationWorkflow:
                 self.role = out.handoff.role
             self.blackboard.update(out.handoff.context)
             to = self._speaker(out.handoff.role)
-            return await self._settle(to, await self._agent(to, text or out.handoff.goal), text, depth + 1)
+            if out.executed_actions:  # it acted on the person's note; otherwise that's for the one it passes this to
+                handed_back = None
+            then = await self._agent(to, text or out.handoff.goal, handed_back=handed_back)
+            return await self._settle(to, then, text, depth + 1, handed_back)
         if out.status == "finished":
             if out.outcome and not (
                 out.outcome is OutcomeType.ticket_resolved
@@ -452,7 +469,8 @@ class ConversationWorkflow:
                 return  # nothing to say until the customer writes
             who, text = self._speaker(), "\n\n".join(person.unanswered) or None
             try:
-                reply = await self._settle(who, await self._agent(who, text), text)
+                out = await self._agent(who, text, handed_back=person.request_id)
+                reply = await self._settle(who, out, text, handed_back=person.request_id)
             except ActivityError as e:
                 await self._hand_to_person(f"The agent couldn't pick this up again: {activity_message(e)}", text)
                 reply = AgentReply(text=SOMETHING_WRONG, status="escalated")

@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from oryn.core.db import owner_session
 from oryn.llm.replay.provider import ReplayProvider
-from oryn.models import Approval, Conversation, Outcome, RequestKind, Run, SbMessage
+from oryn.models import AgentThread, Approval, Conversation, Outcome, RequestKind, Run, SbInvoice, SbMessage
 from oryn.orchestration.conversation_workflow import CONNECTING, PERSON_WILL_REPLY, ConversationWorkflow, UserMessage
 from oryn.services.approvals import DecisionError, decide
 from oryn.services.conversations import send_message
@@ -212,6 +212,82 @@ async def test_a_customer_cannot_write_the_teams_note(temporal_env, tenant, acts
         [theirs] = [line for line in lines if forged in line]
         assert theirs.startswith('Customer: "ok') and theirs.endswith('"')
         assert note.count("</team_update>") == 1
+
+
+def _acts_on_notes(contact: str):
+    """Support does what a note tells it to do now; asked to book, it passes the customer to the scheduler."""
+
+    def support(ctx, messages) -> tuple[str, dict]:
+        note = any("to act on now: Bill them $20" in m.content for m in messages)
+        billed = any(m.role == "tool" and "INV-" in m.content for m in messages)
+        if note and not billed:
+            return "billing.create_invoice", {"contact_id": contact, "amount_usd": 20}
+        if messages[-1].role == "user" and ("book" in messages[-1].content or "to act on now: Book" in str(messages)):
+            return "control.handoff", {"role": "scheduler", "goal": "Book a visit"}
+        if messages[-1].role == "tool":
+            return "control.finish", {"summary": "done", "reply": "Billed."}
+        return _support(ctx, messages)
+
+    return support
+
+
+async def _notes_seen() -> dict[str, list[str]]:
+    """What each thread was told about the person's note."""
+    async with owner_session() as s:
+        threads = (await s.execute(select(AgentThread).order_by(AgentThread.step_key))).scalars().all()
+    return {
+        t.step_key: [x for m in t.messages for x in (m["content"] or "").splitlines() if x.startswith("Their note")]
+        for t in threads
+    }
+
+
+async def test_a_note_is_acted_on_once_however_long_the_chat_goes_on(
+    temporal_env, tenant, acts, invoice, priya
+) -> None:
+    c = temporal_env.client
+    llm = PairedLLM(Roles({"support": _acts_on_notes(str((await one(SbInvoice)).contact_id)), "scheduler": _support}))
+
+    async def bills() -> list[float]:
+        async with owner_session() as s:
+            q = select(SbInvoice.amount_usd).order_by(SbInvoice.created_at)
+            return [float(x) for x in (await s.execute(q)).scalars()]
+
+    async def billed() -> bool:
+        return len(await bills()) == 2
+
+    async with worker(c, with_llm(acts, llm)):
+        await say(temporal_env, tenant, "I want a person")
+        a = await request()
+        await reply_to_customer(c, priya, a.id, "We'll bill you for the call-out.", "m1")
+        await decide(c, priya, a.id, True, "Bill them $20", choice="hand_back")
+        await until(billed)
+        for i in range(15):  # long enough for the agent to be on a fresh thread
+            await say(temporal_env, tenant, f"thanks {i}")
+        await say(temporal_env, tenant, "please book a visit")  # and for another agent to join
+    assert await bills() == [300, 20]
+    dealt_with = ["Their note then, already dealt with, so don't act on it again: Bill them $20"]
+    assert await _notes_seen() == {
+        "conv-scheduler-1": dealt_with,
+        "conv-support": ["Their note to you, to act on now: Bill them $20"],
+        "conv-support-1": dealt_with,
+    }
+
+
+async def test_a_note_for_another_agent_goes_on_to_that_agent(temporal_env, tenant, acts, invoice, priya) -> None:
+    """Whoever picks the chat up may not be the one who can do it."""
+    c = temporal_env.client
+    llm = PairedLLM(Roles({"support": _acts_on_notes(""), "scheduler": _support}))
+    async with worker(c, with_llm(acts, llm)):
+        await say(temporal_env, tenant, "I want a person")
+        await say(temporal_env, tenant, "are you there?")
+        await decide(c, priya, (await request()).id, True, "Book a visit on Tuesday", choice="hand_back")
+
+        async def passed_on() -> bool:
+            return "conv-scheduler" in await _notes_seen()
+
+        await until(passed_on)
+    act = "Their note to you, to act on now: Book a visit on Tuesday"
+    assert await _notes_seen() == {"conv-scheduler": [act], "conv-support": [act]}
 
 
 async def test_handed_back_with_nothing_to_answer_the_agent_waits(temporal_env, tenant, acts, llm, priya) -> None:
