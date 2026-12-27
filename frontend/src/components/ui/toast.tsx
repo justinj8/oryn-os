@@ -1,16 +1,21 @@
 import { CircleAlert, CircleCheck } from "lucide-react";
 import { createContext, useCallback, useContext, useState, type ReactNode } from "react";
 
-type Toast = { id: number; text: string; tone: "info" | "error" };
-const Ctx = createContext<(text: string, tone?: Toast["tone"]) => void>(() => {});
+type Action = { label: string; onClick: () => void };
+type Toast = { id: number; text: string; tone: "info" | "error"; action?: Action };
+const Ctx = createContext<(text: string, tone?: Toast["tone"], action?: Action) => void>(() => {});
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<Toast[]>([]);
-  const push = useCallback((text: string, tone: Toast["tone"] = "info") => {
-    const id = Date.now() + Math.random();
-    setItems((xs) => [...xs.slice(-2), { id, text, tone }]);
-    setTimeout(() => setItems((xs) => xs.filter((x) => x.id !== id)), 4500);
-  }, []);
+  const drop = useCallback((id: number) => setItems((xs) => xs.filter((x) => x.id !== id)), []);
+  const push = useCallback(
+    (text: string, tone: Toast["tone"] = "info", action?: Action) => {
+      const id = Date.now() + Math.random();
+      setItems((xs) => [...xs.slice(-2), { id, text, tone, action }]);
+      setTimeout(() => drop(id), action ? 9000 : 4500); // longer when there is something to press
+    },
+    [drop],
+  );
   return (
     <Ctx.Provider value={push}>
       {children}
@@ -26,6 +31,18 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               <CircleCheck size={16} className="shrink-0 text-clear" aria-hidden />
             )}
             <span>{t.text}</span>
+            {t.action && (
+              <button
+                type="button"
+                onClick={() => {
+                  drop(t.id);
+                  t.action?.onClick();
+                }}
+                className="shrink-0 rounded-md px-1.5 py-0.5 font-semibold underline decoration-paper/40 underline-offset-2 hover:decoration-paper"
+              >
+                {t.action.label}
+              </button>
+            )}
           </div>
         ))}
       </div>

@@ -35,6 +35,7 @@ from oryn.observability.bus import LiveEvent, get_event_bus
 from oryn.orchestration.client import get_task_queue, temporal_client
 from oryn.services import agents as svc
 from oryn.services import pausing
+from oryn.services.inputs import Plain
 from oryn.tools.registry import default_registry
 
 router = APIRouter(prefix="/api", tags=["agents"])
@@ -124,7 +125,7 @@ async def _agent_out(s: AsyncSession, a: Agent) -> AgentOut:
 
 
 class PauseIn(BaseModel):
-    reason: Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)] = ""
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, max_length=300), Plain] = ""
 
 
 class AgentIn(BaseModel):

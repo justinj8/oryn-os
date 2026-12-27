@@ -14,7 +14,8 @@ from sqlalchemy import func, select
 from oryn.api.deps import TenantContext, require_role
 from oryn.core.db import tenant_session
 from oryn.core.tenancy import Role
-from oryn.models import Approval, ApprovalStatus, Outcome, Run, RunStatus
+from oryn.models import Approval, ApprovalStatus, Outcome, Run, RunStatus, User
+from oryn.services.inputs import Moment
 
 router = APIRouter(prefix="/api", tags=["activity"])
 
@@ -32,10 +33,17 @@ class ActivityItem(BaseModel):
     tone: Literal["hold", "fail", "divert", "clear", "neutral"]
 
 
+def _decision(a: Approval, person: str | None) -> str | None:
+    """Who decided and what they said, or that nobody did."""
+    if a.decided_by is None:
+        return "Nobody decided in time" if a.status in (ApprovalStatus.rejected, ApprovalStatus.expired) else None
+    return f"{person}: {a.comment}" if person and a.comment else a.comment or person
+
+
 @router.get("/activity", response_model=list[ActivityItem])
 async def activity(
     limit: int = Query(30, ge=1, le=100),
-    before: datetime | None = Query(None, description="Only items strictly older than this (for paging)"),
+    before: Moment | None = Query(None, description="Only items strictly older than this (for paging)"),
     ctx: TenantContext = Depends(require_role(Role.viewer)),
 ) -> list[ActivityItem]:
     items: list[ActivityItem] = []
@@ -53,18 +61,21 @@ async def activity(
                     at=a.requested_at,
                     title=a.description or "Approval requested",
                     detail=title,
-                    href="/approvals" if pending else f"/runs/{a.run_id}",
+                    href=f"/approvals/{a.id}" if pending else f"/runs/{a.run_id}",
                     tone="hold",
                 )
             )
 
-        # Decisions people made.
+        # Decisions people made, and the ones nobody did.
         decided = (
-            select(Approval, Run.title).join(Run, Run.id == Approval.run_id).where(Approval.decided_at.is_not(None))
+            select(Approval, Run.title, func.coalesce(User.name, User.email))
+            .join(Run, Run.id == Approval.run_id)
+            .outerjoin(User, User.id == Approval.decided_by)
+            .where(Approval.decided_at.is_not(None))
         )
         if before:
             decided = decided.where(Approval.decided_at < before)
-        for d, title in await s.execute(decided.order_by(Approval.decided_at.desc()).limit(limit)):
+        for d, title, person in await s.execute(decided.order_by(Approval.decided_at.desc()).limit(limit)):
             assert d.decided_at is not None
             items.append(
                 ActivityItem(
@@ -72,7 +83,7 @@ async def activity(
                     kind="approval_decided",
                     at=d.decided_at,
                     title=f"{d.status.value.replace('_', ' ').capitalize()}: {d.description}",
-                    detail=d.comment or title,
+                    detail=_decision(d, person) or title,
                     href=f"/runs/{d.run_id}",
                     tone="clear" if d.status == ApprovalStatus.approved else "neutral",
                 )

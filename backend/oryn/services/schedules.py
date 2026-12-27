@@ -24,6 +24,7 @@ from oryn.llm.catalog import UnknownModel, require
 from oryn.models import DEFAULT_TIMEZONE, AgentKey, Event, Run, RunStatus, Schedule, Tenant, Workflow, WorkflowVersion
 from oryn.orchestration.models import PreparedRun, RunInput
 from oryn.scheduling.cadence import Cadence, describe, next_occurrence, occurrences, validate
+from oryn.services.inputs import Moment
 from oryn.services.pausing import schedule_is_waiting
 from oryn.workflows.dsl import AgentStep, ApprovalStep, FailurePolicy, Trigger, WorkflowDefinition
 
@@ -44,9 +45,9 @@ class ScheduleSpec(BaseModel):
     on_failure: FailurePolicy | None = None
     cadence: Cadence
     timezone: str | None = None  # default: the workspace's time zone
-    starts_at: datetime | None = None
-    ends_at: datetime | None = None
-    max_runs: int | None = Field(None, ge=1)
+    starts_at: Moment | None = None
+    ends_at: Moment | None = None
+    max_runs: int | None = Field(None, ge=1, le=1_000_000)
     overlap: Literal["skip", "allow"] = "skip"
     catch_up: bool = True
     jitter_seconds: int = Field(0, ge=0, le=3600)

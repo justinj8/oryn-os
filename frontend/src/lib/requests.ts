@@ -1,13 +1,14 @@
 import type { S } from "@/api/client";
-import { usd } from "@/lib/format";
+import { humanize, moment, sentence, usd } from "@/lib/format";
 
 export type Request = S["ApprovalOut"];
-export type RequestKind = "action" | "gate" | "question" | "failure" | "budget";
+export type RequestKind = "action" | "gate" | "question" | "failure" | "budget" | "customer";
+type Can = (role: "operator" | "admin" | "owner") => boolean;
 
 /** Requests recorded before kinds existed (and the hosted demo's recording) are plain approvals. */
 export function kindOf(a: Pick<Request, "kind" | "action_tool">): RequestKind {
   const k = (a.kind as RequestKind | undefined) ?? (a.action_tool ? "action" : "gate");
-  return (["action", "gate", "question", "failure", "budget"] as const).includes(k) ? k : "action";
+  return (["action", "gate", "question", "failure", "budget", "customer"] as const).includes(k) ? k : "action";
 }
 
 export const KIND_LABEL: Record<RequestKind, string> = {
@@ -16,6 +17,7 @@ export const KIND_LABEL: Record<RequestKind, string> = {
   question: "Question",
   failure: "Step failed",
   budget: "Budget",
+  customer: "Customer waiting",
 };
 
 export const WHY_HEADING: Record<RequestKind, string> = {
@@ -24,7 +26,55 @@ export const WHY_HEADING: Record<RequestKind, string> = {
   question: "Why the agent is asking",
   failure: "What went wrong",
   budget: "Why it paused",
+  customer: "Why a person is needed",
 };
+
+const ROLE_PHRASE: Record<string, string> = { operator: "an operator, admin or owner", admin: "an admin or owner", owner: "an owner" };
+
+/** Whether this decision is theirs to make. The server says; without its answer (an older recording) the role does. */
+export function canDecide(a: Request, can: Can): boolean {
+  return a.status === "pending" && ((a as Partial<Request>).can_decide ?? can(a.min_role as "operator"));
+}
+
+/** Why it isn't, as a sentence. */
+export function whyBlocked(a: Request, can: Can): string {
+  if (!can(a.min_role as "operator") || !a.blocked_reason) return `Needs ${ROLE_PHRASE[a.min_role] ?? a.min_role} to decide.`;
+  return sentence(a.blocked_reason);
+}
+
+/** What happens if nobody decides, while there is still time to. */
+export function dueWords(a: Request, now = new Date()): string | null {
+  const next = (a as Partial<Request>).escalates_to;
+  if (a.status !== "pending" || !a.expires_at || next === undefined || new Date(a.expires_at) <= now) return null;
+  return `If nobody decides by ${moment(a.expires_at, now)}, it ${next ? `goes to an ${next}` : "counts as a no"}.`;
+}
+
+/** Who closed a request and how: "Approved by Maria Lopez", or what happened when no person did. */
+export function decidedWords(a: Request): string {
+  if (a.status === "cancelled") return "Closed: the run no longer needed it";
+  if (!a.decided_by) return a.status === "approved" ? "Approved" : "Nobody decided in time, so it counted as a no";
+  const r = (a.response ?? {}) as Record<string, unknown>;
+  const yes = a.status === "approved";
+  const choice = { retry: "Retried", skip: "Skipped", stop: "Stopped" }[String(r.choice)];
+  const verb: Record<RequestKind, string> = {
+    action: yes ? (r.edited_args ? "Approved with changes" : "Approved") : "Rejected",
+    gate: yes ? "Approved" : "Rejected",
+    question: yes ? "Answered" : "Dismissed",
+    failure: choice ?? (yes ? "Retried" : "Stopped"),
+    budget: yes ? "More allowed" : "Stopped",
+    customer: yes ? "Answered" : "Closed",
+  };
+  return `${verb[kindOf(a)]}${a.decided_by_name ? ` by ${a.decided_by_name}` : ""}`;
+}
+
+/** What the action was given, for a person to read: no ids (``about`` names the record) and not the headline number again. */
+export function shownArgs(a: Request): [string, string][] {
+  if (kindOf(a) !== "action") return [];
+  const headlined = headline(a) ? ["amount_usd", "discount_pct"].find((k) => (a.action_args as Record<string, unknown>)?.[k] !== undefined) : undefined;
+  return Object.entries((a.action_args ?? {}) as Record<string, unknown>)
+    .filter(([k, v]) => !k.endsWith("_id") && k !== headlined && v !== null && v !== undefined && v !== "")
+    .map(([k, v]) => [humanize(k), typeof v === "string" ? v : typeof v === "boolean" ? (v ? "Yes" : "No") : typeof v === "number" ? String(v) : JSON.stringify(v)]);
+}
 
 /** The one number a person is really being asked about, when there is one. */
 export function headline(a: Request): string | null {
