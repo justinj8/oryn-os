@@ -206,6 +206,13 @@ async def prepare_run(
         return PreparedRun(outcome=o)
 
     iso = occurrence.isoformat()
+    key = f"schedule:{sched.id}:{once or 'manual:' + uuid.uuid4().hex if manual else iso}"
+    temporal_id = f"{sched.tenant_id}:{key}"
+    existing = (await s.execute(select(Run).where(Run.temporal_workflow_id == temporal_id))).scalar_one_or_none()
+    if existing is not None:
+        # A retried activity, perhaps of the last run allowed: start the same run (the id makes it a no-op if live).
+        again = await _prepared(s, sched, existing, occurrence)
+        return again.model_copy(update={"outcome": "already_started"}) if manual else again
     if not manual:
         if iso in (sched.skip_occurrences or []):
             return outcome("skipped")
@@ -213,12 +220,6 @@ async def prepare_run(
             return outcome("finished")
         if late and not sched.catch_up:
             return outcome("missed")
-    key = f"schedule:{sched.id}:{once or 'manual:' + uuid.uuid4().hex if manual else iso}"
-    temporal_id = f"{sched.tenant_id}:{key}"
-    existing = (await s.execute(select(Run).where(Run.temporal_workflow_id == temporal_id))).scalar_one_or_none()
-    if existing is not None:  # a retried activity: start the same run again (the id makes it a no-op if live)
-        again = await _prepared(s, sched, existing, occurrence)
-        return again.model_copy(update={"outcome": "already_started"}) if manual else again
     if sched.target == "workflow" and sched.workflow_id:
         wf = await s.get(Workflow, sched.workflow_id)
         if wf is not None and (not wf.enabled or wf.archived_at is not None):

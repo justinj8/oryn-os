@@ -5,6 +5,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+import pytest
 from sqlalchemy import select
 
 from oryn.core.db import owner_session
@@ -291,6 +292,45 @@ async def test_activity_opens_the_request_itself_and_says_who_decided(api, tenan
     assert by[("approval_requested", "Refund")]["href"] == href
     assert by[("approval_decided", "Rejected: Discount")]["detail"] == "Maria Lopez: Too much"
     assert by[("approval_decided", "Rejected: Credit")]["detail"] == "Nobody decided in time"
+
+
+@pytest.mark.parametrize(
+    ("kind", "status", "response", "said"),
+    [
+        ("action", "approved", None, "Approved"),
+        ("customer", "approved", {"choice": "hand_back"}, "Handed back"),
+        ("customer", "approved", {"choice": "done"}, "Closed"),
+        ("customer", "cancelled", None, "Closed"),
+        ("question", "approved", {"answer": "INV-1003"}, "Answered"),
+        ("question", "rejected", None, "Not answered"),
+        ("failure", "approved", {"choice": "skip"}, "Skipped"),
+        ("failure", "rejected", None, "Stopped"),
+        ("budget", "approved", None, "More allowed"),
+    ],
+)
+async def test_activity_says_what_was_done_with_each_kind_of_request(api, tenant, kind, status, response, said) -> None:
+    run, person = await _run(tenant), await make_member(tenant, Role.admin)
+    async with owner_session() as s:
+        s.add(
+            Approval(
+                tenant_id=tenant.id,
+                run_id=run,
+                step_id="a",
+                kind=kind,
+                description="It",
+                idempotency_key="a",
+                action_args={},
+                risk_reasons=[],
+                min_role=Role.operator,
+                status=status,
+                response=response,
+                requested_at=datetime.now(UTC),
+                decided_at=datetime.now(UTC),
+                decided_by=person.id,
+            )
+        )
+    items = (await api.get("/api/activity", headers=auth_headers(person, tenant))).json()
+    assert [i["title"] for i in items if i["kind"] == "approval_decided"] == [f"{said}: It"]
 
 
 async def test_activity_is_paged_by_time(api, tenant) -> None:

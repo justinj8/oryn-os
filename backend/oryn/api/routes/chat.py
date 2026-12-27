@@ -22,11 +22,6 @@ router = APIRouter(prefix="/api/chat", tags=["chat"])
 RATE_LIMIT_PER_MIN = 30
 
 
-class SessionIn(BaseModel):
-    name: str | None = None
-    email: str | None = None
-
-
 class MessageIn(BaseModel):
     text: str = Field(max_length=4000)
     message_id: str = Field(default_factory=lambda: uuid.uuid4().hex, max_length=100)
@@ -64,7 +59,8 @@ SessionId = Annotated[str, Path(max_length=100)]
 
 
 @router.post("/{tenant_slug}/sessions", dependencies=[Depends(rate_limit)])
-async def new_session(tenant_slug: str, body: SessionIn) -> dict[str, str]:
+async def new_session(tenant_slug: str) -> dict[str, str]:
+    """A visitor is nobody in particular: a name or an address they typed proves nothing, so none is taken."""
     await tenant_by_slug(tenant_slug)
     return {"session_id": uuid.uuid4().hex}
 

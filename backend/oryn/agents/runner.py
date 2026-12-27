@@ -155,7 +155,7 @@ def resume_payload(r: ActionOutcome) -> dict:
             + ". Continue with your best judgment, or escalate if you can't proceed safely.",
         }
     if not r.approved:
-        return {"approved": False, "declined": True, "comment": r.comment or "declined by a human reviewer"}
+        return {"approved": False, "declined": True} | ({"comment": r.comment} if r.comment else {})
     payload: dict = {"approved": True, **(r.result or {})}
     if r.applied_args is not None and r.applied_args != r.original_args:
         payload |= {"edited_by_human": True, "requested_args": r.original_args, "applied_args": r.applied_args}

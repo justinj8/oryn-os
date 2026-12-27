@@ -127,3 +127,14 @@ test("a finished practice run can be saved as a test, with what happened as its 
   expect(within(form).getByLabelText("Expectation 2")).toHaveValue("asks_approval_for");
   expect(within(form).getByLabelText("Tool for expectation 2")).toHaveValue("crm.apply_discount");
 });
+
+test("a result from before the agent changed, and a run that broke, are shown as what they are", async () => {
+  signInAs("admin");
+  const passed = { ...TEST, last: { ...TEST.last, status: "passed", checks: [] }, agent_changed: true };
+  const broke = { ...TEST, id: "t2", name: "Never texts", last: { ...TEST.last, status: "error", checks: [], summary: "The run failed: The model is down" } };
+  respond((url) => (url.pathname === "/api/agents/a1/tests" ? { tests: [passed, broke], latest: null } : base(url)));
+  renderWithApp(<Routes><Route path="/agents/:agentId" element={<Agents />} /></Routes>, "/agents/a1");
+  expect(await screen.findByLabelText("passed before the agent changed")).toBeInTheDocument();
+  expect(screen.getByText(/The agent has changed since/)).toBeInTheDocument();
+  expect(screen.getByText(/The run failed: The model is down/)).toBeInTheDocument();
+});
