@@ -729,7 +729,7 @@ function MonthView({
 }) {
   const summary = new Map(days.map((d) => [d.date, d]));
   return (
-    <div className="grid min-h-0 flex-1 grid-cols-[repeat(7,minmax(104px,1fr))] grid-rows-[auto_repeat(6,minmax(0,1fr))] overflow-auto">
+    <div className="grid min-h-0 flex-1 grid-cols-[repeat(7,minmax(104px,1fr))] grid-rows-[auto_repeat(6,minmax(min-content,1fr))] overflow-auto">
       {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => (
         <div
           key={d}

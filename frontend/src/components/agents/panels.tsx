@@ -92,7 +92,7 @@ export function PracticePanel({ agent, example, onSaveAsTest }: { agent: S["Agen
   return (
     <Section
       title={
-        <span className="inline-flex items-center gap-2">
+        <span className="inline-flex items-center gap-2 whitespace-nowrap">
           <FlaskConical size={15} aria-hidden /> Try it
         </span>
       }
