@@ -32,7 +32,7 @@ import {
   Toolbar,
 } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
-import { humanize, sameClock } from "@/lib/format";
+import { dayIn, humanize, sameClock } from "@/lib/format";
 import { isPageKey } from "@/lib/keys";
 import { usePageTitle } from "@/lib/title";
 
@@ -64,8 +64,20 @@ const KIND_ICON = {
   deadline: Clock,
 } as const;
 const HOUR = 44; // px per hour in the week view
+const OPENS = 7 * HOUR; // where the week view starts
 const STORE = "oryn.calendar";
 const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+const cityOf = (zone: string) => zone.split("/").pop()!.replaceAll("_", " ");
+
+/** The time zone the business runs on, once it's known. */
+function useWorkspaceZone(): string | undefined {
+  const { tenant } = useAuth();
+  return useQuery({
+    queryKey: ["schedule-defaults", tenant?.tenant_id],
+    queryFn: () => api.get<S["DefaultsOut"]>("/api/schedules/defaults"),
+  }).data?.timezone;
+}
 
 function color(i: Item): string {
   if (i.kind === "run")
@@ -97,6 +109,49 @@ const fmt = (d: Date, o: Intl.DateTimeFormatOptions) =>
 const time = (iso: string) =>
   fmt(new Date(iso), { hour: "numeric", minute: "2-digit" });
 
+/** What an item takes up on one day. */
+type Part = { item: Item; from: Date; to: Date; when: string };
+
+/** Time that is booked or blocked shows on every day it reaches into; the rest on the day it starts. */
+function partOn(item: Item, day: Date): Part | null {
+  const next = addDays(day, 1);
+  const from = new Date(item.starts_at);
+  const to = new Date(item.ends_at ?? item.starts_at);
+  const holds = item.kind === "booking" || item.kind === "block";
+  if (from >= next || (from < day && !(holds && to > day))) return null;
+  const when =
+    from <= day && to >= next && holds
+      ? "all day"
+      : from < day
+        ? `until ${time(item.ends_at!)}`
+        : to > next
+          ? `from ${time(item.starts_at)}`
+          : "";
+  return { item, from: from < day ? day : from, to: to > next ? next : to, when };
+}
+const partsOn = (items: Item[], day: Date) =>
+  items
+    .flatMap((i) => partOn(i, day) ?? [])
+    .sort((a, b) => a.from.getTime() - b.from.getTime());
+
+/** Where a moment is on that day's clock, in minutes. The next midnight is the end of it. */
+const clockOn = (day: Date, at: Date) =>
+  at >= addDays(day, 1) ? 24 * 60 : at.getHours() * 60 + at.getMinutes();
+
+/** When an item is, in full: the day and time it starts, and the day it ends when that is another one. */
+function whenWords(item: Item): string {
+  const from = new Date(item.starts_at);
+  const day = startOfDay(from);
+  const date = (d: Date) =>
+    fmt(d, { weekday: "short", month: "short", day: "numeric" });
+  const start = `${date(from)}, ${time(item.starts_at)}`;
+  if (!item.ends_at) return start;
+  const to = new Date(item.ends_at);
+  if (sameDay(from, to)) return `${start}–${time(item.ends_at)}`;
+  if (+from === +day && +to === +addDays(day, 1)) return `${date(from)}, all day`;
+  return `${start} – ${date(to)}, ${time(item.ends_at)}`;
+}
+
 function range(view: View, anchor: Date): [Date, Date] {
   if (view === "week")
     return [startOfWeek(anchor), addDays(startOfWeek(anchor), 7)];
@@ -118,7 +173,7 @@ function loadLayers(): Set<Layer> {
 }
 
 // ------------------------------------------------------------------ popovers
-type Pop = { x: number; y: number } & ({ item: Item } | { slot: Date } | { more: Item[] });
+type Pop = { x: number; y: number } & ({ item: Item } | { slot: Date } | { more: Part[] });
 
 function ItemActions({ item, close }: { item: Item; close: () => void }) {
   const { can } = useAuth();
@@ -199,17 +254,24 @@ function ItemActions({ item, close }: { item: Item; close: () => void }) {
   );
 }
 
+const ALL_DAY = 24;
+
 function SlotActions({ slot, close }: { slot: Date; close: () => void }) {
   const { can } = useAuth();
+  const zone = useWorkspaceZone();
   const toast = useToast();
   const qc = useQueryClient();
   const nav = useNavigate();
   const [hours, setHours] = useState(1);
+  const [from, to] =
+    hours === ALL_DAY && zone
+      ? dayIn(slot, zone)
+      : [slot, new Date(slot.getTime() + hours * 3600_000)];
   const block = useMutation({
     mutationFn: () =>
       api.post<S["BlockOut"]>("/api/calendar/blocks", {
-        starts_at: slot.toISOString(),
-        ends_at: new Date(slot.getTime() + hours * 3600_000).toISOString(),
+        starts_at: from.toISOString(),
+        ends_at: to.toISOString(),
         title: "Blocked",
       }),
     onSuccess: (b) => {
@@ -251,14 +313,19 @@ function SlotActions({ slot, close }: { slot: Date; close: () => void }) {
               onChange={(e) => setHours(Number(e.target.value))}
               aria-label="Block length"
             >
-              {[0.5, 1, 2, 4, 8, 24].map((h) => (
-                <option key={h} value={h}>
-                  {h < 1 ? "30 min" : h === 24 ? "all day" : `${h} h`}
+              {[0.5, 1, 2, 4, 8, ALL_DAY].map((h) => (
+                <option key={h} value={h} disabled={h === ALL_DAY && !zone}>
+                  {h < 1 ? "30 min" : h === ALL_DAY ? "all day" : `${h} h`}
                 </option>
               ))}
             </select>
           </label>
         </div>
+      )}
+      {hours === ALL_DAY && zone && !sameClock(zone, tz, from) && (
+        <p className="text-[12.5px] text-ink-3">
+          Blocks all of {fmt(from, { timeZone: zone, weekday: "long", month: "short", day: "numeric" })} on {cityOf(zone)} time.
+        </p>
       )}
       {!can("operator") && (
         <p className="text-[13px] text-ink-3">Viewers can look, not change.</p>
@@ -306,9 +373,9 @@ function Popover({
     >
       {more ? (
         <ul className="max-h-[220px] space-y-1 overflow-y-auto">
-          {more.map((i) => (
-            <li key={i.id}>
-              <Chip item={i} onOpen={onItem} />
+          {more.map((p) => (
+            <li key={p.item.id}>
+              <Chip part={p} onOpen={onItem} />
             </li>
           ))}
         </ul>
@@ -337,13 +404,7 @@ function Popover({
             </p>
             {item && (
               <p className="text-[12.5px] text-ink-3">
-                {fmt(new Date(item.starts_at), {
-                  weekday: "short",
-                  month: "short",
-                  day: "numeric",
-                })}
-                , {time(item.starts_at)}
-                {item.ends_at ? `–${time(item.ends_at)}` : ""}
+                {whenWords(item)}
                 {item.status && item.kind !== "booking" && item.kind !== "block"
                   ? ` · ${humanize(item.status)}`
                   : ""}
@@ -367,13 +428,13 @@ function Popover({
 
 // ------------------------------------------------------------------ views
 function Chip({
-  item,
+  part: { item, when },
   onOpen,
   style,
   compact,
   tall,
 }: {
-  item: Item;
+  part: Part;
   onOpen: (e: React.MouseEvent, i: Item) => void;
   style?: CSSProperties;
   compact?: boolean;
@@ -390,7 +451,7 @@ function Chip({
           e.stopPropagation();
           onOpen(e, item);
         }}
-        title={`${item.title} · ${time(item.starts_at)}`}
+        title={`${item.title} · ${when || time(item.starts_at)}`}
         className={cx(
           "flex w-full min-w-0 flex-col overflow-hidden rounded-md px-1.5 py-0.5 text-left text-[11.5px] leading-[16px] hover:brightness-95",
           item.skipped && "opacity-50 line-through",
@@ -416,8 +477,7 @@ function Chip({
           <span className="truncate font-medium text-ink">{item.title}</span>
         </span>
         <span className="truncate tabular-nums text-ink-3">
-          {time(item.starts_at)}
-          {item.ends_at ? `–${time(item.ends_at)}` : ""}
+          {when || `${time(item.starts_at)}${item.ends_at ? `–${time(item.ends_at)}` : ""}`}
         </span>
       </button>
     );
@@ -429,7 +489,7 @@ function Chip({
         e.stopPropagation();
         onOpen(e, item);
       }}
-      title={`${item.title} · ${time(item.starts_at)}`}
+      title={`${item.title} · ${when || time(item.starts_at)}`}
       className={cx(
         "flex w-full min-w-0 items-center gap-1 overflow-hidden rounded-md px-1.5 text-left text-[11.5px] leading-[20px] hover:brightness-95",
         item.skipped && "opacity-50 line-through",
@@ -448,7 +508,7 @@ function Chip({
       <Icon size={11} className="shrink-0" style={{ color: c }} aria-hidden />
       {!compact && (
         <span className="shrink-0 tabular-nums text-ink-3">
-          {time(item.starts_at)}
+          {when || time(item.starts_at)}
         </span>
       )}
       <span className="truncate text-ink">{item.title}</span>
@@ -456,19 +516,16 @@ function Chip({
   );
 }
 
-type Placed = { item: Item; lane: number; of: number; end: number; more?: Item[] };
+type Placed = { part: Part; lane: number; of: number; end: number; more?: Part[] };
 
 /** Lay out a day's timed items side by side where they overlap: two at most, the rest behind "+N more". */
-function lanes(items: Item[]): Placed[] {
+function lanes(parts: Part[]): Placed[] {
   const out: Placed[] = [];
   let group: typeof out = [];
   let groupEnd = 0;
-  for (const item of items) {
-    const s = new Date(item.starts_at).getTime();
-    const e = Math.max(
-      item.ends_at ? new Date(item.ends_at).getTime() : 0,
-      s + 30 * 60_000,
-    );
+  for (const part of parts) {
+    const s = part.from.getTime();
+    const e = Math.max(part.to.getTime(), s + 30 * 60_000);
     if (s >= groupEnd) {
       group.forEach((g) => (g.of = Math.max(...group.map((x) => x.lane)) + 1));
       group = [];
@@ -476,7 +533,7 @@ function lanes(items: Item[]): Placed[] {
     const used = new Set(group.filter((g) => g.end > s).map((g) => g.lane));
     let lane = 0;
     while (used.has(lane)) lane++;
-    const entry = { item, lane, of: 1, end: e };
+    const entry = { part, lane, of: 1, end: e };
     group.push(entry);
     out.push(entry);
     groupEnd = Math.max(groupEnd, e);
@@ -488,8 +545,8 @@ function lanes(items: Item[]): Placed[] {
   for (const p of out) {
     if (p.of <= 2 || p.lane === 0) {
       shown.push({ ...p, of: Math.min(p.of, 2) });
-    } else if (gathered && new Date(p.item.starts_at).getTime() < gathered.end) {
-      gathered.more = [...(gathered.more ?? [gathered.item]), p.item];
+    } else if (gathered && p.part.from.getTime() < gathered.end) {
+      gathered.more = [...(gathered.more ?? [gathered.part]), p.part];
       gathered.end = Math.max(gathered.end, p.end);
     } else {
       shown.push((gathered = { ...p, lane: 1, of: 2 }));
@@ -508,12 +565,12 @@ function WeekView({
   start: Date;
   items: Item[];
   onItem: (e: React.MouseEvent, i: Item) => void;
-  onMore: (e: React.MouseEvent, more: Item[]) => void;
+  onMore: (e: React.MouseEvent, more: Part[]) => void;
   onSlot: (e: React.MouseEvent, d: Date) => void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (scroller.current) scroller.current.scrollTop = 7 * HOUR - 10;
+    if (scroller.current) scroller.current.scrollTop = OPENS - 10;
   }, []);
   // On a phone the week is wider than the screen: start at today, and move the day names along with the days.
   const head = useRef<HTMLDivElement>(null);
@@ -566,9 +623,6 @@ function WeekView({
           >
             <div className="grid h-full min-w-[852px] grid-cols-7">
               {days.map((d) => {
-                const today = items
-                  .filter((i) => sameDay(new Date(i.starts_at), d))
-                  .sort((a, b) => a.starts_at.localeCompare(b.starts_at));
                 return (
                   <div
                     key={dayKey(d)}
@@ -607,17 +661,10 @@ function WeekView({
                         }}
                       />
                     )}
-                    {lanes(today).map(({ item, lane, of, more }) => {
-                      const s = new Date(item.starts_at);
-                      const top =
-                        ((s.getHours() * 60 + s.getMinutes()) / 60) * HOUR;
-                      const mins = item.ends_at
-                        ? (new Date(item.ends_at).getTime() - s.getTime()) / 60_000
-                        : 0;
-                      const height = Math.max(
-                        20,
-                        Math.min((mins / 60) * HOUR, 24 * HOUR - top),
-                      );
+                    {lanes(partsOn(items, d)).map(({ part, lane, of, more }) => {
+                      const { item, from, to } = part;
+                      const top = (clockOn(d, from) / 60) * HOUR;
+                      const height = Math.max(20, (clockOn(d, to) / 60) * HOUR - top);
                       if (more)
                         return (
                           <button
@@ -637,7 +684,7 @@ function WeekView({
                       return (
                         <Chip
                           key={item.id}
-                          item={item}
+                          part={part}
                           onOpen={onItem}
                           compact={height < 30}
                           tall={height >= 36}
@@ -648,6 +695,8 @@ function WeekView({
                             left: `calc(${(lane / of) * 100}% + 2px)`,
                             width: `calc(${100 / of}% - 4px)`,
                             alignItems: "flex-start",
+                            // Time taken since early morning is named where the day opens, not out of sight above it.
+                            paddingTop: top < OPENS && top + height > OPENS + HOUR ? OPENS - top : undefined,
                           }}
                         />
                       );
@@ -680,7 +729,7 @@ function MonthView({
 }) {
   const summary = new Map(days.map((d) => [d.date, d]));
   return (
-    <div className="grid min-h-0 flex-1 grid-cols-[repeat(7,minmax(104px,1fr))] grid-rows-[auto_repeat(6,minmax(0,1fr))] overflow-auto">
+    <div className="grid min-h-0 flex-1 grid-cols-[repeat(7,minmax(104px,1fr))] grid-rows-[auto_repeat(6,minmax(min-content,1fr))] overflow-auto">
       {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => (
         <div
           key={d}
@@ -691,7 +740,7 @@ function MonthView({
       ))}
       {Array.from({ length: 42 }, (_, i) => {
         const d = addDays(start, i);
-        const list = items.filter((x) => sameDay(new Date(x.starts_at), d));
+        const list = partsOn(items, d);
         const s = summary.get(dayKey(d));
         return (
           <div
@@ -723,8 +772,8 @@ function MonthView({
               )}
             </button>
             <div className="space-y-0.5">
-              {list.slice(0, 3).map((x) => (
-                <Chip key={x.id} item={x} onOpen={onItem} />
+              {list.slice(0, 3).map((p) => (
+                <Chip key={p.item.id} part={p} onOpen={onItem} />
               ))}
               {list.length > 3 && (
                 <button
@@ -744,22 +793,21 @@ function MonthView({
 }
 
 function AgendaView({
+  start,
   items,
   loading,
   onItem,
 }: {
+  start: Date;
   items: Item[];
   loading: boolean;
   onItem: (e: React.MouseEvent, i: Item) => void;
 }) {
-  const byDay = new Map<string, Item[]>();
-  for (const i of items)
-    byDay.set(dayKey(new Date(i.starts_at)), [
-      ...(byDay.get(dayKey(new Date(i.starts_at))) ?? []),
-      i,
-    ]);
+  const days = Array.from({ length: 14 }, (_, i) => addDays(start, i))
+    .map((d) => ({ d, list: partsOn(items, d) }))
+    .filter(({ list }) => list.length);
   if (loading) return <Skeleton className="m-4 h-40" />;
-  if (!items.length)
+  if (!days.length)
     return (
       <p className="p-8 text-center text-[13px] text-ink-3">
         Nothing in the next two weeks on the layers you've chosen.
@@ -767,19 +815,19 @@ function AgendaView({
     );
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
-      {[...byDay].map(([key, list]) => (
-        <section key={key} className="mb-4">
+      {days.map(({ d, list }) => (
+        <section key={dayKey(d)} className="mb-4">
           <h3 className="mb-1.5 text-[12.5px] font-semibold text-ink-2">
-            {fmt(new Date(list[0].starts_at), {
+            {fmt(d, {
               weekday: "long",
               month: "long",
               day: "numeric",
             })}
           </h3>
           <ul className="space-y-1">
-            {list.map((i) => (
-              <li key={i.id}>
-                <Chip item={i} onOpen={onItem} />
+            {list.map((p) => (
+              <li key={p.item.id}>
+                <Chip part={p} onOpen={onItem} />
               </li>
             ))}
           </ul>
@@ -821,10 +869,7 @@ export default function Calendar() {
     refetchInterval: 60_000,
   });
   const items = layers.size ? (q.data?.items ?? []) : [];
-  const workspace = useQuery({
-    queryKey: ["schedule-defaults", tenant?.tenant_id],
-    queryFn: () => api.get<S["DefaultsOut"]>("/api/schedules/defaults"),
-  }).data?.timezone;
+  const workspace = useWorkspaceZone();
 
   usePageTitle("Calendar");
   useEffect(() => {
@@ -941,7 +986,7 @@ export default function Calendar() {
         </div>
         {workspace && !sameClock(workspace, tz) && (
           <p className="text-[12px] text-ink-3">
-            Times are in your own time zone. The workspace runs on {workspace.split("/").pop()!.replaceAll("_", " ")} time.
+            Times are in your own time zone. The workspace runs on {cityOf(workspace)} time.
           </p>
         )}
         <span className="ml-auto hidden items-center gap-1 text-[11.5px] text-ink-3 xl:flex">
@@ -993,7 +1038,7 @@ export default function Calendar() {
           />
         )}
         {view === "agenda" && !(q.error && !items.length) && (
-          <AgendaView items={items} loading={q.isLoading} onItem={openItem} />
+          <AgendaView start={start} items={items} loading={q.isLoading} onItem={openItem} />
         )}
       </div>
       {pop && (

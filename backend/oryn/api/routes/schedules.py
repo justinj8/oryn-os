@@ -295,6 +295,7 @@ async def update_schedule(
         if spec.enabled and (errors := svc.validation_errors(spec, spec.timezone or sched.timezone, datetime.now(UTC))):
             raise _unprocessable(errors)
         before = {k: str(getattr(sched, k)) for k in changes}
+        moved = (spec.cadence, spec.timezone) != (current.cadence, current.timezone)
         for k in changes:
             value = getattr(spec, k)
             if k == "cadence":
@@ -302,7 +303,7 @@ async def update_schedule(
             elif k == "on_failure":
                 value = spec.on_failure.model_dump(mode="json") if spec.on_failure else None
             setattr(sched, k, value)
-        if "cadence" in changes or "timezone" in changes:
+        if moved:
             sched.skip_occurrences = []  # skipped instants belong to the old cadence
         sched.generation += 1
         await record_audit(

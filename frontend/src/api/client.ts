@@ -79,7 +79,8 @@ async function request<T>(method: string, path: string, opts: { query?: Query; b
     : "";
   const headers: Record<string, string> = { Accept: "application/json", ...opts.headers };
   if (opts.body !== undefined) headers["Content-Type"] = "application/json";
-  if (auth.token) headers.Authorization = `Bearer ${auth.token}`;
+  const sentAs = auth.token;
+  if (sentAs) headers.Authorization = `Bearer ${sentAs}`;
   if (auth.tenantId) headers["X-Tenant-Id"] = auth.tenantId;
   const res = await fetch(path + (qs === "?" ? "" : qs), {
     method,
@@ -89,7 +90,8 @@ async function request<T>(method: string, path: string, opts: { query?: Query; b
     throw new ApiError(0, UNREACHABLE);
   });
   if (res.status === 204) return undefined as T;
-  if (res.status === 401 && auth.token) onUnauthorized?.();
+  // A refused token only ends the session if it is still the one in use: a new password replaces it while requests are out.
+  if (res.status === 401 && sentAs && sentAs === auth.token) onUnauthorized?.();
   const data = parse(res, await res.text()) as { detail?: unknown } | undefined;
   if (!res.ok) {
     throw new ApiError(res.status, data?.detail ?? data);

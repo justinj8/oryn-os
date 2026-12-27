@@ -97,10 +97,14 @@ right and weren't:
 - **A yes or a no could still miss.** A decision made as its time ran out was overwritten. One made around a chat's 50th
   message was accepted and then lost. "Run again" on a scheduled task skipped the approval the task asks for.
 - **A customer could still be left without an answer.** Someone who wrote a ticket was never told of a no. A reply that
-  couldn't be delivered went nowhere, and nobody was asked to call.
+  couldn't be delivered went nowhere, a caller was promised a follow-up nobody was asked to make, and a chat could be
+  closed over a message nobody had read.
+- **Requests could outlive their run.** One that failed or was cancelled left its questions open for people to answer.
 - **Things could still happen twice.** Two refunds on one invoice at the same moment both went through, a note left when
   handing a chat back was acted on again fifteen messages later, and a third attempt wasn't told what the first had done.
-- **The builder still dropped words quietly.** What followed a quoted message, and rules about refunds said in other ways.
+- **The builder still dropped words quietly.** What followed a quoted message, rules about refunds said in other ways,
+  "not by text", and an approval that came after the work it was for. What it can't do is now always listed, with a way
+  to say it that works. Drafts written by a model are held against the same words.
 - **A test could pass because nothing ran.** An agent's test that says "never sends a text" was ticked when its practice
   run broke, and an old tick stayed after the test or the agent had changed.
 - **The screens kept too much and said too little.** The next person to sign in on a browser could see what the last one

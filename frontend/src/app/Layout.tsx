@@ -138,7 +138,7 @@ function navClass(isActive: boolean) {
 
 function Sidebar({ live, theme, setTheme }: { live: boolean; theme: Theme; setTheme: (t: Theme) => void }) {
   const { user, logout } = useAuth();
-  const pendingCount = useWaiting().mine.length;
+  const { mine, count } = useWaiting();
   return (
     <div className="flex h-full flex-col gap-4 px-2.5 pt-2.5 pb-2.5">
       <WorkspaceMenu />
@@ -151,9 +151,9 @@ function Sidebar({ live, theme, setTheme }: { live: boolean; theme: Theme; setTh
                 <NavLink key={to} to={to} end={end} title={`${label} (G then ${key})`} className={({ isActive }) => navClass(isActive)}>
                   <IconTile icon={icon} color={color} size={20} />
                   <span>{label}</span>
-                  {to === "/approvals" && pendingCount > 0 && (
-                    <span className="ml-auto rounded-full bg-hold px-1.5 text-[11px] font-semibold text-white tabular-nums" aria-label={`${pendingCount} waiting on you`}>
-                      {pendingCount}
+                  {to === "/approvals" && mine.length > 0 && (
+                    <span className="ml-auto rounded-full bg-hold px-1.5 text-[11px] font-semibold text-white tabular-nums" aria-label={`${count} waiting on you`}>
+                      {count}
                     </span>
                   )}
                 </NavLink>
@@ -248,7 +248,8 @@ export function Layout() {
   }, [section]);
 
   const go = Object.fromEntries(NAV.flatMap((g) => g.items).map((i) => [i.key.toLowerCase(), () => nav(i.to)]));
-  useWaitingTitle(useWaiting().mine.length);
+  const { mine, count } = useWaiting();
+  useWaitingTitle(mine.length ? count : "");
   useShortcuts({ onPalette: () => setPalette((p) => !p), onHelp: () => setHelp(true), go });
 
   const chrome = useMemo(

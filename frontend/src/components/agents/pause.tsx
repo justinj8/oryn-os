@@ -1,8 +1,10 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { CirclePlay, Pause } from "lucide-react";
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
+import { useAgents } from "@/components/agents/form";
 import { Button, Dialog } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 import { ago } from "@/lib/format";
@@ -117,6 +119,23 @@ export function PausedNote({ agent }: { agent: Agent }) {
   );
 }
 
+/** Beside something that calls these agents: which of them are paused, and what that means for its runs. */
+export function PausedHere({ roles }: { roles: string[] }) {
+  const paused = (useAgents().data ?? []).filter((a) => a.enabled && a.paused_at && roles.includes(a.key));
+  if (!paused.length) return null;
+  const [one, their] = paused.length === 1 ? ["is", "its"] : ["are", "their"];
+  return (
+    <p className="mb-4 rounded-xl bg-hold/10 px-3.5 py-2.5 text-sm">
+      {names(paused)} {one} paused. A run that reaches one of {their} steps waits there until someone resumes {paused.length === 1 ? "it" : "them"}.{" "}
+      {paused.map((a) => (
+        <Link key={a.id} className="mr-3 text-accent" to={`/agents/${a.id}`}>
+          Open {a.name}
+        </Link>
+      ))}
+    </p>
+  );
+}
+
 /** Stopping everything at once, for when it isn't clear which agent is the problem. */
 export function PauseEveryone({ agents }: { agents: Agent[] }) {
   const { can } = useAuth();
@@ -129,13 +148,13 @@ export function PauseEveryone({ agents }: { agents: Agent[] }) {
   return (
     <>
       {paused.length > 1 && (
-        <Button onClick={() => resume.mutate()} disabled={resume.isPending} title={`Resumes ${names(paused)}`}>
-          <CirclePlay size={14} aria-hidden /> Resume all
+        <Button className="max-sm:px-2" onClick={() => resume.mutate()} disabled={resume.isPending} title={`Resumes ${names(paused)}`}>
+          <CirclePlay size={14} aria-hidden /> <span className="max-sm:sr-only">Resume all</span>
         </Button>
       )}
       {working && (
-        <Button onClick={() => setAsking(true)} disabled={pause.isPending}>
-          <Pause size={13} aria-hidden /> Pause all
+        <Button className="max-sm:px-2" onClick={() => setAsking(true)} disabled={pause.isPending} title="Pause all agents">
+          <Pause size={13} aria-hidden /> <span className="max-sm:sr-only">Pause all</span>
         </Button>
       )}
       {asking && (

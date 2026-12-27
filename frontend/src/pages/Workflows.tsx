@@ -4,19 +4,21 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
-import { Button, Empty, ErrorNote, PageHeader, Skeleton, Switch } from "@/components/ui";
+import { Button, Empty, ErrorNote, LINK_BUTTON, PageHeader, Skeleton, Switch } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 import { isScheduled } from "@/components/workflow/Timetable";
 import { ago, num } from "@/lib/format";
 
 export default function Workflows() {
   const { can, tenant } = useAuth();
+  const toast = useToast();
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["workflows", tenant?.tenant_id], queryFn: () => api.get<S["WorkflowOut"][]>("/api/workflows") });
   const rows = q.data?.filter((w) => !w.archived_at);
   const toggle = useMutation({
     mutationFn: (w: S["WorkflowOut"]) => api.patch(`/api/workflows/${w.id}`, { enabled: !w.enabled }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["workflows"] }),
+    onError: (e) => toast((e as Error).message, "error"),
   });
   return (
     <>
@@ -25,13 +27,13 @@ export default function Workflows() {
         sub="What happens when an event arrives. Describe a workflow in plain English and Oryn builds it."
         actions={
           can("admin") && (
-            <Link to="/workflows/new" className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-ink px-3.5 text-sm font-medium whitespace-nowrap text-paper hover:bg-ink/85">
-              <Plus size={15} aria-hidden /> New workflow
+            <Link to="/workflows/new" className={LINK_BUTTON}>
+              <Plus size={15} aria-hidden /> <span>New<span className="max-sm:sr-only"> workflow</span></span>
             </Link>
           )
         }
       />
-      <ErrorNote error={q.error} />
+      <ErrorNote error={q.error} what="The workflows" onRetry={q.refetch} />
       {q.isLoading ? (
         <Skeleton className="h-40" />
       ) : rows?.length ? (
@@ -73,7 +75,7 @@ export default function Workflows() {
             </tbody>
           </table>
         </div>
-      ) : (
+      ) : q.error ? null : (
         <Empty title="No workflows yet">Create one by describing it — for example, “When a new lead arrives, have the sales agent qualify it.”</Empty>
       )}
       <Archived />
@@ -109,7 +111,7 @@ function Archived() {
           {open ? "Hide archived" : "Show archived"}
         </Button>
       </div>
-      <ErrorNote error={q.error} />
+      <ErrorNote error={q.error} what="The archived workflows" onRetry={q.refetch} />
       {open && q.data && !rows.length && <p className="on-scene mt-2 px-3 text-sm text-ink-3">Nothing is archived.</p>}
       {rows.length > 0 && (
         <ul className="card mt-2 divide-y divide-line/70" aria-label="Archived workflows">

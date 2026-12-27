@@ -14,7 +14,7 @@ export function Scorecard({ agent }: { agent: S["AgentOut"] }) {
   const q = useQuery({ queryKey: ["agent-stats", agent.id], queryFn: () => api.get<S["AgentStats"]>(`/api/agents/${agent.id}/stats`) });
   if (q.isLoading) return <Skeleton className="h-20" />;
   const s = q.data;
-  if (!s) return <ErrorNote error={q.error} />;
+  if (!s) return <ErrorNote error={q.error} what="The scorecard" onRetry={q.refetch} />;
   return (
     <section className="card px-5 py-4" aria-label="Last 30 days">
       <dl className="grid grid-cols-2 gap-4 sm:grid-cols-5">
@@ -92,7 +92,7 @@ export function PracticePanel({ agent, example, onSaveAsTest }: { agent: S["Agen
   return (
     <Section
       title={
-        <span className="inline-flex items-center gap-2">
+        <span className="inline-flex items-center gap-2 whitespace-nowrap">
           <FlaskConical size={15} aria-hidden /> Try it
         </span>
       }
@@ -190,7 +190,7 @@ export function History({ agent }: { agent: S["AgentOut"] }) {
   });
   return (
     <Section title="History" aside={q.data ? `${q.data.length} version${q.data.length === 1 ? "" : "s"}` : undefined}>
-      <ErrorNote error={q.error} />
+      <ErrorNote error={q.error} what="The history" onRetry={q.refetch} />
       {q.isLoading ? (
         <Skeleton className="h-16" />
       ) : q.data?.length ? (
@@ -225,7 +225,7 @@ export function History({ agent }: { agent: S["AgentOut"] }) {
             </li>
           ))}
         </ol>
-      ) : (
+      ) : q.error ? null : (
         <Empty title="No history yet">Each save is kept here, so a change can be undone.</Empty>
       )}
     </Section>
@@ -237,6 +237,7 @@ export function UsedBy({ agent }: { agent: S["AgentOut"] }) {
   const q = useQuery({ queryKey: ["agent-usage", agent.id], queryFn: () => api.get<S["AgentUsage"][]>(`/api/agents/${agent.id}/usage`) });
   return (
     <Section title="Used by">
+      <ErrorNote error={q.error} what="What uses it" onRetry={q.refetch} />
       {q.isLoading ? (
         <Skeleton className="h-10" />
       ) : q.data?.length ? (
@@ -252,7 +253,7 @@ export function UsedBy({ agent }: { agent: S["AgentOut"] }) {
             </li>
           ))}
         </ul>
-      ) : (
+      ) : q.error ? null : (
         <p className="text-sm text-ink-3">
           No workflow or scheduled task calls it yet. In a workflow, write "have the {agent.name.toLowerCase()} agent …" or use the key{" "}
           <code className="rounded-md bg-sunk px-1.5 py-0.5 text-ink-2">{agent.key}</code>.

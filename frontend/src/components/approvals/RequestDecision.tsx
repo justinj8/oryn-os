@@ -41,6 +41,8 @@ import {
   KIND_LABEL,
   kindOf,
   outcome,
+  tooLate,
+  unfinishedFields,
   whyBlocked,
   type Request,
   type RequestKind,
@@ -67,7 +69,9 @@ const TOAST: Record<RequestKind, (b: Body, res: Request) => string> = {
   budget: (b) => (b.approved ? "Allowed — the agent is continuing." : "Stopped the run."),
 };
 
-function ArgEditor({ a, drafts, setDrafts }: { a: Request; drafts: Record<string, string>; setDrafts: (d: Record<string, string>) => void }) {
+type ArgEditorProps = { a: Request; drafts: Record<string, string>; unfinished: string[]; setDrafts: (d: Record<string, string>) => void };
+
+function ArgEditor({ a, drafts, unfinished, setDrafts }: ArgEditorProps) {
   const args = (a.action_args ?? {}) as Record<string, unknown>;
   const editable = a.editable_fields ?? [];
   const locked = Object.keys(args).filter((k) => !editable.includes(k));
@@ -78,6 +82,7 @@ function ArgEditor({ a, drafts, setDrafts }: { a: Request; drafts: Record<string
         {editable.map((k) => {
           const was = args[k];
           const id = `edit-${a.id}-${k}`;
+          const missing = unfinished.includes(k);
           return (
             <label key={k} htmlFor={id} className="block text-[12.5px] text-ink-2">
               {humanize(k)}
@@ -88,7 +93,14 @@ function ArgEditor({ a, drafts, setDrafts }: { a: Request; drafts: Record<string
                 step="any"
                 value={drafts[k] ?? String(was ?? "")}
                 onChange={(e) => setDrafts({ ...drafts, [k]: e.target.value })}
+                aria-invalid={missing || undefined}
+                aria-describedby={missing ? `${id}-missing` : undefined}
               />
+              {missing && (
+                <span id={`${id}-missing`} className="mt-1 block text-fail">
+                  Enter a number.
+                </span>
+              )}
             </label>
           );
         })}
@@ -177,6 +189,7 @@ export function RequestDecision({ a, onDecided, onBack, onNext, settle = false, 
   const args = useMemo(() => (a.action_args ?? {}) as Record<string, unknown>, [a.action_args]);
   const edited = useMemo(() => coerceEdits(args, edits), [args, edits]);
   const changes = editing ? changedFields(args, edited) : [];
+  const unfinished = editing ? unfinishedFields(args, edits) : [];
   const canEdit = kind === "action" && (a.editable_fields ?? []).length > 0;
 
   const decide = useMutation({
@@ -191,14 +204,16 @@ export function RequestDecision({ a, onDecided, onBack, onNext, settle = false, 
     },
     onError: (e) => {
       if (e instanceof ApiError && e.status === 409) {
-        toast(e.message.startsWith("already ") ? "Someone else already decided this one." : e.message);
+        toast(tooLate(e.message) ?? e.message);
         qc.invalidateQueries({ queryKey: ["approvals"] });
       } else toast((e as Error).message, "error");
     },
   });
   const note = comment.trim() || null;
   const actions = {
-    approve: () => decide.mutate({ approved: true, comment: note, ...(changes.length ? { edited_args: edited } : {}) }),
+    approve: () => {
+      if (!unfinished.length) decide.mutate({ approved: true, comment: note, ...(changes.length ? { edited_args: edited } : {}) });
+    },
     reject: () => decide.mutate({ approved: false, comment: note }),
     answer: () => {
       if (!answer.trim()) return answerRef.current?.focus();
@@ -307,7 +322,7 @@ export function RequestDecision({ a, onDecided, onBack, onNext, settle = false, 
                 </>
               ) : (
                 <>
-                  {canEdit && editing && <ArgEditor a={a} drafts={edits} setDrafts={(edits) => change({ edits })} />}
+                  {canEdit && editing && <ArgEditor a={a} drafts={edits} unfinished={unfinished} setDrafts={(edits) => change({ edits })} />}
                   <label className="mt-4 block text-[12px] text-ink-3" htmlFor={`c-${a.id}`}>
                     {kind === "failure" ? "Note for the agent if it retries (optional)" : "Note (optional). The agent reads it and may tell the customer."}
                   </label>
@@ -350,7 +365,7 @@ export function RequestDecision({ a, onDecided, onBack, onNext, settle = false, 
                 )}
                 {(kind === "action" || kind === "gate" || kind === "budget") && (
                   <>
-                    <Button size="lg" variant="primary" className="min-w-36" disabled={off} onClick={actions.approve}>
+                    <Button size="lg" variant="primary" className="min-w-36" disabled={off || !!unfinished.length} onClick={actions.approve}>
                       <Check size={16} aria-hidden /> {kind === "budget" ? "Allow more" : changes.length ? "Approve with changes" : "Approve"}
                     </Button>
                     <Button size="lg" variant="danger" className="min-w-28" disabled={off} onClick={actions.reject}>

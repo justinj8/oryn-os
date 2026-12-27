@@ -173,6 +173,16 @@ async def usage(s: AsyncSession, key: str) -> list[AgentUsage]:
     return out
 
 
+async def paused_users(s: AsyncSession) -> dict[uuid.UUID, list[str]]:
+    """The names of the paused agents that each workflow and scheduled task calls."""
+    out: dict[uuid.UUID, list[str]] = {}
+    q = select(Agent.key, Agent.name).where(Agent.paused_at.is_not(None), Agent.enabled.is_(True)).order_by(Agent.name)
+    for key, name in (await s.execute(q)).all():
+        for used in await usage(s, key):
+            out.setdefault(used.id, []).append(name)
+    return out
+
+
 class AgentStats(BaseModel):
     days: int
     runs: int  # runs it took part in (practice runs never count)

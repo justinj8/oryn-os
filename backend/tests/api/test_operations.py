@@ -178,7 +178,10 @@ async def _until_asked(tenant) -> Approval:
 async def test_a_run_whose_schedule_is_gone_cannot_be_run_again(api, tenant, temporal_env, acts) -> None:
     h = auth_headers(await make_member(tenant, Role.admin), tenant)
     sid, rid = await _scheduled(api, tenant, acts, h)
+    assert (await api.get(f"/api/runs/{rid}", headers=h)).json()["rerunnable"] is True
     assert (await api.delete(f"/api/schedules/{sid}", headers=h)).status_code == 204
+    assert (await api.get(f"/api/runs/{rid}", headers=h)).json()["rerunnable"] is False
+    assert (await api.get("/api/runs", headers=h)).json()["items"][0]["rerunnable"] is False
     r = await api.post(f"/api/runs/{rid}/rerun", headers=h)
     assert r.status_code == 409 and "schedule" in r.json()["detail"]
 

@@ -27,8 +27,9 @@ function Root() {
   const { user } = useAuth();
   const loc = useLocation();
   if (user) {
+    // Another tab can sign in as someone else while this one is open: what was typed here isn't theirs.
     return (
-      <LinkedWorkspace>
+      <LinkedWorkspace key={user.id}>
         <Layout />
       </LinkedWorkspace>
     );
