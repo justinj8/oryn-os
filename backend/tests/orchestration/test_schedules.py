@@ -106,6 +106,11 @@ async def test_prepare_honours_skips_overlap_missed_and_max_runs(tenant) -> None
     again, count, _ = await _prepare(tenant, busy, at)  # a retried fire for the same occurrence
     assert again.workflow_id == first.workflow_id and count == 1
 
+    last = await make_schedule(tenant, max_runs=1)
+    only, _, _ = await _prepare(tenant, last, at)
+    again, count, _ = await _prepare(tenant, last, at)  # retried before the last run allowed had started
+    assert (again.outcome, again.workflow_id, count) == ("started", only.workflow_id, 1)
+
 
 async def test_manual_runs_and_approval_gates(tenant) -> None:
     gated = await make_schedule(tenant, require_approval=True, approval_role=Role.admin, max_runs=1, run_count=1)

@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -9,7 +10,19 @@ from temporalio.testing import ActivityEnvironment
 from oryn.agents.state import ExecutedAction
 from oryn.core.db import owner_session
 from oryn.core.tenancy import Role
-from oryn.models import Approval, Outcome, OutcomeType, Run, RunStatus, SbCalendarEvent, SbMessage, Span, SpanKind
+from oryn.models import (
+    Approval,
+    ApprovalStatus,
+    Event,
+    Outcome,
+    OutcomeType,
+    Run,
+    RunStatus,
+    SbCalendarEvent,
+    SbMessage,
+    Span,
+    SpanKind,
+)
 from oryn.orchestration.models import (
     CompensateInput,
     ExecuteActionInput,
@@ -17,6 +30,7 @@ from oryn.orchestration.models import (
     NotifyInput,
     OutcomeInput,
     RequestApprovalInput,
+    UpdateApprovalInput,
 )
 from oryn.workflows.dsl import NotifyStep
 from tests.factories import make_member, make_tenant
@@ -173,6 +187,28 @@ async def _sent() -> list[SbMessage]:
         return list((await s.execute(select(SbMessage).order_by(SbMessage.to_addr))).scalars())
 
 
+@pytest.mark.parametrize(
+    ("source", "key", "goes_out"),
+    [
+        ("backfill", "seed:1", False),
+        ("simulator", "traffic:1", False),
+        ("simulator", "form:1", True),  # someone typed an address into a simulator: that one is theirs
+        ("webhook", "traffic:1", True),
+    ],
+)
+async def test_an_invented_customer_is_never_written_to_for_real(acts, tenant, run_row, mail, source, key, goes_out):
+    async with owner_session() as s:
+        event = Event(tenant_id=tenant.id, type="lead.created", source=source, idempotency_key=key)
+        s.add(event)
+        await s.flush()
+        run = await s.get(Run, run_row)
+        run.trigger_event_id = event.id
+    acts.settings = acts.settings.model_copy(update={"smtp_url": mail.url()})
+    await ActivityEnvironment().run(acts.send_notification, _notify(tenant, run_row, channel="email", message="Hello"))
+    assert len(mail.to("dana@example.com")) == goes_out
+    assert [m.to_addr for m in await _sent()] == ["dana@example.com"]  # the app shows it either way
+
+
 async def _notify_spans() -> list[Span]:
     async with owner_session() as s:
         return list((await s.execute(select(Span).where(Span.kind == SpanKind.notify))).scalars())
@@ -326,6 +362,31 @@ async def test_retry_closes_spans_left_open_by_a_crashed_attempt(acts, tenant, r
     assert rows[("Scheduler · book", 1)] == "interrupted"
     assert rows[("calendar.book", 1)] == "interrupted"
     assert rows[("Sales · other-step", 1)] == "running"  # another step's spans are left alone
+
+
+async def test_a_decision_being_saved_as_the_time_runs_out_stands(acts, tenant, run_row) -> None:
+    ask = RequestApprovalInput(
+        tenant_id=tenant.id,
+        run_id=run_row,
+        step_id="s",
+        tool="billing.issue_refund",
+        idempotency_key="k",
+        description="Refund $120",
+        min_role=Role.operator,
+        expires_in_s=60,
+    )
+    aid = await ENV.run(acts.request_approval, ask)
+    timed_out = UpdateApprovalInput(
+        tenant_id=tenant.id, run_id=run_row, approval_id=aid, status=ApprovalStatus.rejected, comment="timed out"
+    )
+    async with owner_session() as s:
+        a = await s.get(Approval, aid, with_for_update=True)
+        late = asyncio.create_task(ENV.run(acts.update_approval_status, timed_out))
+        await asyncio.sleep(0.2)
+        a.status = ApprovalStatus.approved
+    assert await late == "approved"
+    async with owner_session() as s:
+        assert (await s.get(Approval, aid)).status == ApprovalStatus.approved
 
 
 async def test_update_approval_status_returns_final_status(acts, tenant, run_row) -> None:

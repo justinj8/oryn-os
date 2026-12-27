@@ -54,6 +54,17 @@ async def test_only_an_address_that_will_never_work_is_given_up_on(mail) -> None
     assert not (await _why(_server(mail.url("wrong")))).refused
 
 
+@pytest.mark.parametrize("to", ["maria@acme..test", "maria@acme.test\nBcc: all@acme.test"])
+async def test_something_that_is_no_address_says_so(mail, to) -> None:
+    wrong = await _why(_server(mail.url()), to)
+    assert wrong.refused and "isn't an address" in str(wrong)
+
+
+async def test_a_subject_written_over_two_lines_still_goes(mail) -> None:
+    await _server(mail.url()).send("maria@acme.test", "Your visit\nis booked", "Hi", "k")
+    assert mail.mail[0]["Subject"] == "Your visit is booked"
+
+
 async def test_an_untrusted_certificate_is_named(mail, monkeypatch) -> None:
     monkeypatch.delenv("SSL_CERT_FILE")
     assert "certificate" in str(await _why(_server(mail.url())))

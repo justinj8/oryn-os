@@ -4,6 +4,7 @@ import uuid
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal, Protocol
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict
 
@@ -112,7 +113,11 @@ class CRM(Protocol):
 
 
 class Calendar(Protocol):
-    async def find_slots(self, duration_min: int, within_days: int, prefer: Preference) -> list[Slot]: ...
+    tz: ZoneInfo  # where the business is
+
+    async def find_slots(
+        self, duration_min: int, within_days: int, prefer: Preference, day: date | None = None
+    ) -> list[Slot]: ...
     async def book(self, slot: Slot, title: str, contact_id: uuid.UUID | None, idempotency_key: str) -> BookingDTO: ...
     async def cancel(self, booking_id: uuid.UUID, idempotency_key: str) -> None: ...
 

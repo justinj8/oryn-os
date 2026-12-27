@@ -1,6 +1,7 @@
 """People hear that something is waiting for them, once, and only when they can do something about it."""
 
 import asyncio
+import re
 import time
 import uuid
 from contextlib import suppress
@@ -90,7 +91,7 @@ async def test_the_people_who_can_decide_are_told_what_who_and_by_when(mail, ten
     assert (m["To"], m["Subject"]) == ("operator@acme.test", "Acme: an approval is waiting for you")
     text = m.get_payload(decode=True).decode()
     assert "Refund $120 on INV-1001" in text and "For: Ticket for Dana Reyes" in text
-    assert "(New York time), it goes to an admin." in text
+    assert re.search(r"by \w{3} \w{3} \d+, \d+:\d\d [AP]M \(New York time\), it goes to an admin\.", text)
     base = get_settings().public_base_url
     assert f"{base}/approvals/{approval_id}?workspace=acme" in text and f"{base}/settings?workspace=acme" in text
 
@@ -325,6 +326,13 @@ async def test_an_address_that_does_not_exist_is_tried_once_and_holds_up_nobody(
     before = mail.tried
     await alerts.tell(tenant.id, acts.settings)
     assert mail.tried == before
+
+
+async def test_a_mistyped_address_holds_up_nobody(mail, tenant, run_row, acts) -> None:
+    await make_member(tenant, Role.owner, "maria@acme..test")
+    zoe = await make_member(tenant, Role.owner, "zoe@acme.test")
+    await ActivityEnvironment().run(acts.request_approval, ask(tenant, run_row, min_role=Role.owner))
+    assert recipients(mail) == [zoe.email]
 
 
 async def test_a_mail_server_that_hangs_does_not_hold_up_the_work(

@@ -20,9 +20,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any
-from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, func, or_, select, text, update
+from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,6 +30,7 @@ from oryn.core.config import Settings
 from oryn.core.db import system_session, tenant_session
 from oryn.core.logging import log
 from oryn.core.tenancy import Role
+from oryn.core.times import said
 from oryn.models import (
     Approval,
     ApprovalStatus,
@@ -153,11 +153,7 @@ async def _requests(s: AsyncSession, now: datetime) -> list[tuple[Approval, Run]
             or_(Approval.status == ApprovalStatus.pending, Approval.updated_at > now - GATHER),
             Run.kind != "practice",
             Approval.requested_at > Approval.created_at - timedelta(minutes=1),  # else it stands for the past
-            or_(
-                Event.id.is_(None),
-                # Seeded events (the latest are shifted by only seconds), and the made-up traffic.
-                and_(Event.source != "backfill", Event.idempotency_key.not_like("traffic:%")),
-            ),
+            or_(Event.id.is_(None), ~Event.invented()),  # the latest seeded ones are shifted by only seconds
         )
         .order_by(Approval.requested_at)
     )
@@ -269,14 +265,13 @@ def _deadline(w: _Waiting, tz: str) -> str:
     a = w.approval
     if a.expires_at is None:
         return "It waits until someone answers."
-    at = a.expires_at.astimezone(ZoneInfo(tz))
     place = tz.rsplit("/", 1)[-1].replace("_", " ")
     step = next_escalation(a.min_role, a.escalation_level, w.policy)
     if step.next_role:
         then = f"it goes to {GOES_TO.get(step.next_role, step.next_role.value)}"
     else:
         then = "the run stops" if a.kind in STOPS else "it counts as a no"
-    return f"If nobody decides by {at:%H:%M} on {at:%a %b} {at.day} ({place} time), {then}."
+    return f"If nobody decides by {said(a.expires_at, tz)} ({place} time), {then}."
 
 
 def _item(w: _Waiting, tz: str, base_url: str, workspace: str) -> str:

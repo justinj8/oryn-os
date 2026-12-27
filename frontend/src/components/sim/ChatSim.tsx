@@ -53,7 +53,7 @@ export function ChatSim({ slug }: { slug: string }) {
   const kept = `oryn.chat.${slug}`;
   const [session, setSession] = useState(() => localStorage.getItem(kept));
   const [sending, setSending] = useState<{ text: string; after: number; error?: string } | null>(null);
-  const [status, setStatus] = useState<S["AgentReply"]["status"]>("ok");
+  const [left, setLeft] = useState<{ status: S["AgentReply"]["status"]; answers: number } | null>(null); // how the last message was left
   const chat = useQuery({
     queryKey: ["visitor-chat", slug, session],
     queryFn: () => api.get<S["TranscriptItem"][]>(`/api/chat/${slug}/sessions/${session}/messages`),
@@ -62,6 +62,7 @@ export function ChatSim({ slug }: { slug: string }) {
   });
   const said = chat.data ?? [];
   const written = said.filter((m) => m.direction === "in").length;
+  const answers = (lines: typeof said) => lines.filter((m) => m.direction === "out").length;
 
   async function send(text: string) {
     setSending({ text, after: written });
@@ -70,8 +71,8 @@ export function ChatSim({ slug }: { slug: string }) {
       localStorage.setItem(kept, sid);
       setSession(sid);
       const r = await api.post<S["AgentReply"]>(`/api/chat/${slug}/sessions/${sid}/messages`, { text });
-      setStatus(r.status);
-      await chat.refetch();
+      const now = await chat.refetch();
+      setLeft({ status: r.status, answers: answers(now.data ?? []) });
       setSending(null);
     } catch (e) {
       setSending({ text, after: written, error: (e as Error).message });
@@ -81,13 +82,13 @@ export function ChatSim({ slug }: { slug: string }) {
     localStorage.removeItem(kept);
     setSession(null);
     setSending(null);
-    setStatus("ok");
+    setLeft(null);
   }
 
   const lines: Line[] = said.map((m) => ({ who: m.direction === "in" ? "you" : "agent", text: m.body, status: m.from_person ? "From a person" : undefined }));
   if (sending && written === sending.after) lines.push({ who: "you", text: sending.text });
   if (sending?.error) lines.push({ who: "agent", text: sending.error, status: "Not sent" });
-  const waiting = !said.at(-1)?.from_person && WAITING[status];
+  const waiting = left?.answers === answers(said) && WAITING[left.status]; // until anyone answers
   return (
     <div>
       <Thread lines={lines.length ? lines : [{ who: "agent", text: "Try “I'd like to book an appointment” or “What is your refund policy?”" }]} />

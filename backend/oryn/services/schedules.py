@@ -15,11 +15,14 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio.client import Client, WorkflowHandle
+from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
+from oryn.core.db import tenant_session
 from oryn.core.logging import log
 from oryn.core.tenancy import Role
+from oryn.core.times import said
 from oryn.llm.catalog import UnknownModel, require
 from oryn.models import DEFAULT_TIMEZONE, AgentKey, Event, Run, RunStatus, Schedule, Tenant, Workflow, WorkflowVersion
 from oryn.orchestration.models import PreparedRun, RunInput
@@ -147,7 +150,7 @@ async def tenant_timezone(s: AsyncSession, tenant_id: uuid.UUID) -> str:
 def _gate(s: Schedule, occurrence: datetime) -> ApprovalStep:
     return ApprovalStep(
         id="scheduled_run_ok",
-        description=f"Go ahead with the scheduled '{s.name}' ({occurrence:%a %b %-d, %H:%M} UTC)?",
+        description=f"Go ahead with the scheduled '{s.name}' ({said(occurrence, s.timezone)})?",
         min_role=s.approval_role,
     )
 
@@ -190,9 +193,12 @@ async def prepare_run(
     manual: bool = False,
     late: bool = False,
     started_by: uuid.UUID | None = None,
+    once: str | None = None,
 ) -> PreparedRun:
     """Create the run row (and its event) for one occurrence, idempotently. Returns what to start, or
-    why nothing should start (its workflow is off, skipped, overlapping, missed, finished)."""
+    why nothing should start (its workflow is off, skipped, overlapping, missed, finished).
+
+    A ``manual`` run is a new one each time, unless it is asked for under the same ``once``."""
 
     def outcome(o: str) -> PreparedRun:
         if not manual:
@@ -200,6 +206,13 @@ async def prepare_run(
         return PreparedRun(outcome=o)
 
     iso = occurrence.isoformat()
+    key = f"schedule:{sched.id}:{once or 'manual:' + uuid.uuid4().hex if manual else iso}"
+    temporal_id = f"{sched.tenant_id}:{key}"
+    existing = (await s.execute(select(Run).where(Run.temporal_workflow_id == temporal_id))).scalar_one_or_none()
+    if existing is not None:
+        # A retried activity, perhaps of the last run allowed: start the same run (the id makes it a no-op if live).
+        again = await _prepared(s, sched, existing, occurrence)
+        return again.model_copy(update={"outcome": "already_started"}) if manual else again
     if not manual:
         if iso in (sched.skip_occurrences or []):
             return outcome("skipped")
@@ -207,11 +220,6 @@ async def prepare_run(
             return outcome("finished")
         if late and not sched.catch_up:
             return outcome("missed")
-    key = f"schedule:{sched.id}:{'manual:' + uuid.uuid4().hex if manual else iso}"
-    temporal_id = f"{sched.tenant_id}:{key}"
-    existing = (await s.execute(select(Run).where(Run.temporal_workflow_id == temporal_id))).scalar_one_or_none()
-    if existing is not None:  # a retried activity: start the same run again (the id makes it a no-op if live)
-        return await _prepared(s, sched, existing, occurrence)
     if sched.target == "workflow" and sched.workflow_id:
         wf = await s.get(Workflow, sched.workflow_id)
         if wf is not None and (not wf.enabled or wf.archived_at is not None):
@@ -253,7 +261,7 @@ async def prepare_run(
         workflow_id=ctx[0].id if ctx else None,
         workflow_version_id=ctx[1].id if ctx else None,
         kind="workflow" if ctx else "task",
-        title=f"{sched.name} · {'run now' if manual else occurrence.strftime('%a %b %-d %H:%M UTC')}"[:300],
+        title=f"{sched.name} · {'run now' if manual else said(occurrence, sched.timezone)}"[:300],
         temporal_workflow_id=temporal_id,
         status=RunStatus.running,
         trigger_event_id=event_id,
@@ -281,6 +289,34 @@ async def prepare_run(
             started_by_user_id=started_by,
         ),
     )
+
+
+async def run_now(
+    client: Client, tenant_id: uuid.UUID, schedule_id: uuid.UUID, by: uuid.UUID | None, *, once: str | None = None
+) -> tuple[Run, bool] | None:
+    """Run what a schedule runs, now, outside its cadence. None if there is nothing to run: its workflow is off
+    or gone. Asked twice under the same ``once``, it runs once: the second time gives that run, and False."""
+    from oryn.orchestration.client import get_task_queue
+    from oryn.orchestration.run_workflow import OrynRunWorkflow
+
+    async with tenant_session(tenant_id) as s:
+        # Locked, so a double click under one ``once`` finds the first click's run.
+        sched = await s.get(Schedule, schedule_id, with_for_update={"key_share": True})
+        if sched is None:
+            return None
+        prepared = await prepare_run(s, sched, datetime.now(UTC), manual=True, started_by=by, once=once)
+        if prepared.run_input is None or prepared.workflow_id is None:
+            return None
+        run = await s.get_one(Run, prepared.run_input.run_id)
+    with contextlib.suppress(WorkflowAlreadyStartedError):
+        await client.start_workflow(
+            OrynRunWorkflow.run,
+            prepared.run_input,
+            id=prepared.workflow_id,
+            task_queue=get_task_queue(),
+            id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
+        )
+    return run, prepared.outcome == "started"
 
 
 async def _prepared(s: AsyncSession, sched: Schedule, run: Run, occurrence: datetime) -> PreparedRun:

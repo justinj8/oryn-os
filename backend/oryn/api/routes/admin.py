@@ -123,7 +123,7 @@ async def remove_member(user_id: uuid.UUID, ctx: TenantContext = Depends(require
 
 class InviteIn(BaseModel):
     # Plain pattern on purpose: demo tenants use reserved .test domains that EmailStr rejects.
-    email: str = Field(pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$", max_length=320)
+    email: str = Field(pattern=r"^[^@\s,;<>]+@[^@\s,;<>.]+(\.[^@\s,;<>.]+)+$", max_length=320)
     role: Role
 
 
@@ -295,7 +295,7 @@ class AuditAbout(StrEnum):
 
 _ABOUT = {
     AuditAbout.people: ("member", "invite", "password"),
-    AuditAbout.approvals: ("approval",),
+    AuditAbout.approvals: ("approval", "customer"),
     AuditAbout.agents: ("agent", "agent_test", "memory"),
     AuditAbout.workflows: ("workflow", "schedule", "calendar"),
     AuditAbout.runs: ("run",),

@@ -1,10 +1,13 @@
 """The audit log says who did what in words, a page at a time."""
 
+import re
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
-from oryn.core.audit_words import describe
+import oryn
+from oryn.core.audit_words import _WORDS, describe
 from oryn.core.db import owner_session
 from oryn.core.tenancy import Role
 from oryn.models import Agent, AgentRole, AuditLog
@@ -15,6 +18,12 @@ async def _lines(client, headers, **params) -> list[tuple[str, str]]:
     r = await client.get("/api/audit", headers=headers, params=params)
     assert r.status_code == 200, r.text
     return [(i["who"], i["what"]) for i in r.json()["items"]]
+
+
+def test_everything_that_is_logged_has_words() -> None:
+    code = "\n".join(p.read_text() for p in Path(oryn.__file__).parent.rglob("*.py"))
+    logged = set(re.findall(r"""record_audit\([^"]*?"([a-z_]+\.[a-z_]+)\"""", code))
+    assert len(logged) > 25 and logged - set(_WORDS) == set()
 
 
 async def test_it_reads_as_sentences(client) -> None:
@@ -124,6 +133,12 @@ def test_an_action_nobody_has_words_for_is_still_readable() -> None:
     [
         ("approval.approved", {}, {"comment": "ok this once"}, "approved “Refund $480”, saying “ok this once”"),
         ("approval.rejected", {}, {"comment": None}, "turned down “Refund $480”"),
+        ("approval.approved", {}, {"response": {"edited_args": {}}}, "approved “Refund $480”"),
+        ("approval.approved", {}, {"response": {"edited_args": {"a": 1}}}, "approved “Refund $480” with changes"),
+        ("approval.approved", {}, {"response": {"answer": "INV-1003"}}, "answered “Refund $480”: “INV-1003”"),
+        ("approval.approved", {}, {"response": {"choice": "skip"}}, "chose to skip the step after “Refund $480”"),
+        ("approval.rejected", {}, {"kind": "budget"}, "chose to stop the run after “Refund $480”"),
+        ("approval.rejected", {}, {"kind": "question"}, "left it to the agent: “Refund $480”"),
         ("mcp.tool_used", {}, {"tool": "crm.find_contact"}, "used the tool crm.find_contact"),
         ("password.changed", {}, {}, "changed their password"),
         ("member.joined", {}, {"role": "owner"}, "joined as an owner"),

@@ -5,7 +5,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,7 +35,7 @@ from oryn.observability.bus import LiveEvent, get_event_bus
 from oryn.orchestration.client import get_task_queue, temporal_client
 from oryn.services import agents as svc
 from oryn.services import pausing
-from oryn.services.inputs import Plain
+from oryn.services.inputs import VersionNumber
 from oryn.tools.registry import default_registry
 
 router = APIRouter(prefix="/api", tags=["agents"])
@@ -125,7 +125,7 @@ async def _agent_out(s: AsyncSession, a: Agent) -> AgentOut:
 
 
 class PauseIn(BaseModel):
-    reason: Annotated[str, StringConstraints(strip_whitespace=True, max_length=300), Plain] = ""
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)] = ""
 
 
 class AgentIn(BaseModel):
@@ -476,7 +476,7 @@ async def agent_versions(
 
 @router.post("/agents/{agent_id}/versions/{version}/restore", response_model=AgentOut)
 async def restore_version(
-    agent_id: uuid.UUID, version: int, ctx: TenantContext = Depends(require_role(Role.admin))
+    agent_id: uuid.UUID, version: VersionNumber, ctx: TenantContext = Depends(require_role(Role.admin))
 ) -> AgentOut:
     async with tenant_session(ctx.tenant_id) as s:
         a = await _agent(s, agent_id)
@@ -540,7 +540,9 @@ async def list_tools(ctx: TenantContext = Depends(require_role(Role.viewer))) ->
 
 @router.get("/memories", response_model=list[MemoryOut])
 async def list_memories(
-    subject_key: str | None = None, limit: int = 200, ctx: TenantContext = Depends(require_role(Role.viewer))
+    subject_key: str | None = None,
+    limit: int = Query(200, ge=1, le=500),
+    ctx: TenantContext = Depends(require_role(Role.viewer)),
 ) -> list[MemoryOut]:
     # What agents noted; what people taught them is on the agent (routes/lessons.py).
     q = select(Memory).where(Memory.kind == "fact").order_by(Memory.created_at.desc()).limit(min(limit, 500))

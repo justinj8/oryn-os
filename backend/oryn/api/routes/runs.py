@@ -20,9 +20,10 @@ from oryn.core.tenancy import Role
 from oryn.models import Approval, ApprovalStatus, Event, Outcome, RequestKind, Run, RunStatus, Span
 from oryn.orchestration.client import temporal_client
 from oryn.policies.edits import editable_fields
+from oryn.services import schedules
 from oryn.services.decision_rules import blocked_reason, deciders
-from oryn.services.ingest import ingest_event
-from oryn.services.inputs import MOMENT, Plain
+from oryn.services.ingest import IngestResult, ingest_event
+from oryn.services.inputs import MOMENT
 from oryn.services.request_context import CustomerOut, RequestContext, request_contexts
 from oryn.services.run_records import OPEN, end_run
 from oryn.services.run_search import run_matches
@@ -190,7 +191,7 @@ async def list_runs(
     status_: RunStatus | None = Query(None, alias="status"),
     workflow_id: uuid.UUID | None = None,
     q: Annotated[
-        str | None, Query(max_length=200, description="Title, or the customer's name, company, email or phone"), Plain
+        str | None, Query(max_length=200, description="Title, or the customer's name, company, email or phone")
     ] = None,
     limit: int = Query(50, ge=1),
     before: str | None = Query(None, max_length=100, description="`next_cursor` of the page before, or a time"),
@@ -227,7 +228,7 @@ def _older_than(cursor: str) -> Any:
 
 @router.get("/runs/counts", response_model=dict[str, int])
 async def run_counts(
-    q: Annotated[str | None, Query(max_length=200), Plain] = None,
+    q: Annotated[str | None, Query(max_length=200)] = None,
     ctx: TenantContext = Depends(require_role(Role.viewer)),
 ) -> dict[str, int]:
     """Runs per status (every status present, zero included) plus ``all``, for filter chips."""
@@ -365,7 +366,8 @@ async def rerun(
 
     The replay is a new event (source ``rerun``) under its own idempotency key, so a double click with
     the same ``Idempotency-Key`` starts one run, and the person re-running it counts as its starter:
-    they can't approve its risky actions themselves.
+    they can't approve its risky actions themselves. A scheduled run goes back through its schedule, so if
+    that asks a person before each run, it asks again.
     """
     async with tenant_session(ctx.tenant_id) as s:
         run = await _get_run(s, run_id)
@@ -375,17 +377,28 @@ async def rerun(
         if run.kind != "workflow" or run.workflow_id is None or event is None:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "this run has no triggering event to replay")
         type_, payload, workflow_id = event.type, dict(event.payload), run.workflow_id
+        schedule_id, scheduled = run.schedule_id, event.source == "schedule"
 
-    result = await ingest_event(
-        client,
-        ctx.tenant_id,
-        type_,
-        "rerun",
-        payload,
-        f"rerun:{run_id}:{idempotency_key or uuid.uuid4()}",
-        started_by_user_id=ctx.user_id,
-        only_workflow_id=workflow_id,
-    )
+    key = f"rerun:{run_id}:{idempotency_key or uuid.uuid4()}"
+    if schedule_id:
+        ran = await schedules.run_now(client, ctx.tenant_id, schedule_id, ctx.user_id, once=key)
+        result = IngestResult(event.id, created=False, run_ids=[], listening=0)
+        if ran:
+            new, created = ran
+            result = IngestResult(new.trigger_event_id or event.id, created, [new.id], listening=1)
+    elif scheduled:
+        raise HTTPException(status.HTTP_409_CONFLICT, "the schedule that started this run has been deleted")
+    else:
+        result = await ingest_event(
+            client,
+            ctx.tenant_id,
+            type_,
+            "rerun",
+            payload,
+            key,
+            started_by_user_id=ctx.user_id,
+            only_workflow_id=workflow_id,
+        )
     if not result.run_ids:
         raise HTTPException(status.HTTP_409_CONFLICT, "the workflow is turned off or no longer matches this event")
     if result.created:

@@ -1,6 +1,6 @@
 import asyncio
 import random
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -44,6 +44,15 @@ async def test_find_slots_business_hours_and_skips_booked(session, tenant, no_fa
     await cal.book(slots[0], "Consult", None, idempotency_key="k1")
     again = await cal.find_slots(30, 5, "any")
     assert slots[0].starts_at not in {s.starts_at for s in again}
+
+
+async def test_openings_on_the_day_a_customer_asked_for(session, tenant, no_faults) -> None:
+    cal = _cal(session, tenant, no_faults)
+    today = FIXED_NOW.astimezone(cal.tz).date()  # a Monday
+    slots = await cal.find_slots(30, 5, "morning", today + timedelta(days=8))
+    assert {s.starts_at.astimezone(cal.tz).date() for s in slots} == {today + timedelta(days=8)}
+    for closed in (5, -1, 400):  # a Saturday, yesterday, and too far ahead to say
+        assert await cal.find_slots(30, 5, "any", today + timedelta(days=closed)) == []
 
 
 async def test_one_slot_booked_many_times_at_once_goes_to_one_customer(tenant, no_faults) -> None:
@@ -116,6 +125,24 @@ async def test_crm_upsert_find_and_deal(session, tenant, no_faults) -> None:
     disc = await crm.apply_discount(deal.id, 15, idempotency_key="disc1")
     assert disc.discount_pct == Decimal(15)
     assert [d.id for d in await crm.list_deals(c.id)] == [deal.id]
+
+
+async def test_two_refunds_at_once_cannot_exceed_the_invoice(tenant, no_faults) -> None:
+    async with tenant_session(tenant.id) as s:
+        c = await SandboxCRM(s, tenant.id, no_faults).upsert_contact(ContactIn(name="D", email="d@x.com"))
+        inv = await SandboxBilling(s, tenant.id, no_faults).create_invoice(c.id, 300, idempotency_key="i1")
+    ready = asyncio.Barrier(6)
+
+    async def refund(i: int) -> bool:
+        async with tenant_session(tenant.id) as s:
+            await ready.wait()
+            try:
+                await SandboxBilling(s, tenant.id, no_faults).issue_refund(inv.id, 200, idempotency_key=f"r{i}")
+            except NonRetryableConnectorError:
+                return False
+            return True
+
+    assert sum(await asyncio.gather(*(refund(i) for i in range(6)))) == 1
 
 
 async def test_refund_cannot_exceed_invoice(session, tenant, no_faults) -> None:
