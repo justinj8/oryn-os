@@ -14,7 +14,7 @@ all computed from real run rows.
 2. As the owner, go to *Simulators* and send **New lead asking for a 15% discount**.
 3. The run appears on the board as *Running*, then *Needs approval*.
 4. As the admin, open *Approvals*. The card shows the amount, the tool, and every reason it was held
-   ("discount 15% exceeds 10% policy", "crm.apply_discount is a high-risk action"). Approve it.
+   ("a discount of 15% is over the 10% limit", "an action like this always needs a person"). Approve it.
 5. The run turns *Completed*. Open it: the trace shows Sales qualifying, the approval, the discount
    applied, the handoff to Scheduler, the booking and the confirmation email, with tokens and cost per
    model call.

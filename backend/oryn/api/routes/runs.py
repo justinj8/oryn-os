@@ -1,11 +1,13 @@
 import uuid
+from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
+from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio.client import Client
 from temporalio.service import RPCError, RPCStatusCode
 
@@ -15,11 +17,15 @@ from oryn.core.audit import record_audit
 from oryn.core.db import tenant_session
 from oryn.core.logging import log
 from oryn.core.tenancy import Role
-from oryn.models import Approval, Event, Outcome, RequestKind, Run, RunStatus, Span
+from oryn.models import Approval, ApprovalStatus, Event, Outcome, RequestKind, Run, RunStatus, Span
 from oryn.orchestration.client import temporal_client
 from oryn.policies.edits import editable_fields
+from oryn.services.decision_rules import blocked_reason, deciders
 from oryn.services.ingest import ingest_event
+from oryn.services.inputs import MOMENT, Plain
+from oryn.services.request_context import CustomerOut, RequestContext, request_contexts
 from oryn.services.run_records import OPEN, end_run
+from oryn.services.run_search import run_matches
 
 router = APIRouter(prefix="/api", tags=["runs"])
 
@@ -67,7 +73,7 @@ class RunOut(BaseModel):
 
 class RunPage(BaseModel):
     items: list[RunOut]
-    next_cursor: datetime | None
+    next_cursor: str | None  # pass back as `before` for the next page
 
 
 class ApprovalOut(BaseModel):
@@ -92,13 +98,25 @@ class ApprovalOut(BaseModel):
     decided_at: datetime | None
     comment: str | None
     escalation_level: int
+    # What the person deciding needs to see (services/request_context.py), and whether the decision is theirs to make.
+    can_decide: bool = False
+    blocked_reason: str | None = None
+    customer: CustomerOut | None = None
+    customer_message: str | None = None
+    about: str | None = None
+    agent_id: uuid.UUID | None = None
+    agent_name: str | None = None
+    agent_note: str | None = None
+    decided_by_name: str | None = None
+    escalates_to: Role | None = None
 
     @classmethod
-    def of(cls, a: Approval, run_title: str | None = None) -> "ApprovalOut":
+    def of(cls, a: Approval, run: Run, blocked: str | None, context: RequestContext) -> "ApprovalOut":
+        pending = a.status == ApprovalStatus.pending
         return cls(
             id=a.id,
             run_id=a.run_id,
-            run_title=run_title,
+            run_title=run.title,
             step_id=a.step_id,
             kind=RequestKind(a.kind).value,
             action_tool=a.action_tool,
@@ -116,7 +134,23 @@ class ApprovalOut(BaseModel):
             decided_at=a.decided_at,
             comment=a.comment,
             escalation_level=a.escalation_level,
+            can_decide=pending and blocked is None,
+            blocked_reason=blocked if pending else None,
+            **vars(context),
         )
+
+
+async def approvals_out(s: AsyncSession, ctx: TenantContext, rows: Sequence[tuple[Approval, Run]]) -> list[ApprovalOut]:
+    """Requests as the person asking sees them. The only way one leaves the API, so every screen says the same."""
+    people = await deciders(s)
+    contexts = await request_contexts(s, rows)
+
+    def blocked(a: Approval, run: Run) -> str | None:
+        if ctx.via == "api_key":
+            return "approvals must be decided by a person signed in to Oryn OS"
+        return blocked_reason(a, run, user_id=ctx.user_id, role=ctx.role, people=people)
+
+    return [ApprovalOut.of(a, run, blocked(a, run), contexts[a.id]) for a, run in rows]
 
 
 class OutcomeOut(BaseModel):
@@ -155,44 +189,51 @@ class SpanOut(BaseModel):
 async def list_runs(
     status_: RunStatus | None = Query(None, alias="status"),
     workflow_id: uuid.UUID | None = None,
-    q: str | None = Query(None, max_length=200, description="Case-insensitive match on the run title"),
-    limit: int = 50,
-    before: datetime | None = None,
+    q: Annotated[
+        str | None, Query(max_length=200, description="Title, or the customer's name, company, email or phone"), Plain
+    ] = None,
+    limit: int = Query(50, ge=1),
+    before: str | None = Query(None, max_length=100, description="`next_cursor` of the page before, or a time"),
     ctx: TenantContext = Depends(require_role(Role.viewer)),
 ) -> RunPage:
     """Real runs, newest first. Practice runs and rehearsals are only on the pages that started them."""
-    limit = max(1, min(limit, 200))
-    stmt = select(Run).where(Run.kind != "practice").order_by(Run.started_at.desc()).limit(limit + 1)
+    limit = min(limit, 200)
+    stmt = select(Run).where(Run.kind != "practice").order_by(Run.started_at.desc(), Run.id.desc()).limit(limit + 1)
     if status_:
         stmt = stmt.where(Run.status == status_)
     if workflow_id:
         stmt = stmt.where(Run.workflow_id == workflow_id)
     if before:
-        stmt = stmt.where(Run.started_at < before)
+        stmt = stmt.where(_older_than(before))
     if q and q.strip():
-        stmt = stmt.where(title_matches(Run.title, q))
+        stmt = stmt.where(run_matches(q))
     async with tenant_session(ctx.tenant_id) as s:
         rows = (await s.execute(stmt)).scalars().all()
         routes = await _routes(s, [r.id for r in rows[:limit]])
     items = [RunOut.of(r).model_copy(update={"route": routes.get(r.id, [])}) for r in rows[:limit]]
-    return RunPage(items=items, next_cursor=items[-1].started_at if len(rows) > limit else None)
+    last = items[-1] if len(rows) > limit else None
+    return RunPage(items=items, next_cursor=f"{last.started_at.isoformat()}~{last.id}" if last else None)
 
 
-def title_matches(column: Any, text: str) -> Any:
-    """Substring match where %, _ and \\ in the user's text are literal characters, not wildcards."""
-    escaped = text.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return column.ilike(f"%{escaped}%", escape="\\")
+def _older_than(cursor: str) -> Any:
+    """What comes after this row in the list. The id settles runs that started at the same moment."""
+    at, _, last_id = cursor.partition("~")
+    try:
+        moment = MOMENT.validate_python(at)
+        return tuple_(Run.started_at, Run.id) < (moment, uuid.UUID(last_id)) if last_id else Run.started_at < moment
+    except ValueError as e:
+        raise HTTPException(422, "that page can't be found; start again from the first page") from e
 
 
 @router.get("/runs/counts", response_model=dict[str, int])
 async def run_counts(
-    q: str | None = Query(None, max_length=200),
+    q: Annotated[str | None, Query(max_length=200), Plain] = None,
     ctx: TenantContext = Depends(require_role(Role.viewer)),
 ) -> dict[str, int]:
     """Runs per status (every status present, zero included) plus ``all``, for filter chips."""
     stmt = select(Run.status, func.count()).where(Run.kind != "practice").group_by(Run.status)
     if q and q.strip():
-        stmt = stmt.where(title_matches(Run.title, q))
+        stmt = stmt.where(run_matches(q))
     async with tenant_session(ctx.tenant_id) as s:
         found = {st.value: n for st, n in (await s.execute(stmt)).all()}
     counts = {st.value: found.get(st.value, 0) for st in RunStatus}
@@ -235,6 +276,7 @@ async def get_run(
             .scalars()
             .all()
         )
+        requests = await approvals_out(s, ctx, [(a, run) for a in approvals])
         outcomes = (await s.execute(select(Outcome).where(Outcome.run_id == run_id))).scalars().all()
     live = None
     if run.status in (RunStatus.running, RunStatus.waiting_approval) and run.kind == "workflow":
@@ -246,7 +288,7 @@ async def get_run(
     return RunDetail(
         **RunOut.of(run).model_dump(),
         blackboard=run.blackboard or {},
-        approvals=[ApprovalOut.of(a) for a in approvals],
+        approvals=requests,
         outcomes=[
             OutcomeOut(
                 type=o.type.value, value_usd=o.value_usd, minutes_saved=o.minutes_saved, occurred_at=o.occurred_at
@@ -351,4 +393,4 @@ async def rerun(
             await record_audit(
                 s, ctx, "run.rerun", "run", run_id, after={"new_run_ids": [str(x) for x in result.run_ids]}
             )
-    return IngestOut(event_id=str(result.event_id), created=result.created, run_ids=[str(x) for x in result.run_ids])
+    return IngestOut.of(result)

@@ -51,6 +51,19 @@ async function demo<T>(method: string, path: string, query?: Query, body?: unkno
   }
 }
 
+const UNREACHABLE = "The server couldn't be reached. Check your connection and try again.";
+
+/** A body that isn't JSON came from something in between (a proxy's error page) or from a server that broke. */
+function parse(res: Response, text: string): unknown {
+  if (!text) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    const broke = res.status === 500;
+    throw new ApiError(res.ok ? 502 : res.status, broke ? "Something went wrong on the server. Try again in a moment." : UNREACHABLE);
+  }
+}
+
 async function request<T>(method: string, path: string, opts: { query?: Query; body?: unknown; headers?: Record<string, string> } = {}): Promise<T> {
   if (DEMO) return demo<T>(method, path, opts.query, opts.body);
   const qs = opts.query
@@ -69,12 +82,13 @@ async function request<T>(method: string, path: string, opts: { query?: Query; b
     method,
     headers,
     body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+  }).catch(() => {
+    throw new ApiError(0, UNREACHABLE);
   });
   if (res.status === 204) return undefined as T;
-  const text = await res.text();
-  const data = text ? JSON.parse(text) : undefined;
+  if (res.status === 401 && auth.token) onUnauthorized?.();
+  const data = parse(res, await res.text()) as { detail?: unknown } | undefined;
   if (!res.ok) {
-    if (res.status === 401 && auth.token) onUnauthorized?.();
     throw new ApiError(res.status, data?.detail ?? data);
   }
   return data as T;

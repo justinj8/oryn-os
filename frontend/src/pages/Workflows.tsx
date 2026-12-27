@@ -104,11 +104,13 @@ function Archived() {
   const rows = q.data?.filter((w) => w.archived_at) ?? [];
   return (
     <div className="mt-4">
-      <Button size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {open ? "Hide archived" : "Show archived"}
-      </Button>
+      <div className="on-scene">
+        <Button size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? "Hide archived" : "Show archived"}
+        </Button>
+      </div>
       <ErrorNote error={q.error} />
-      {open && q.data && !rows.length && <p className="mt-2 px-3 text-sm text-ink-3">Nothing is archived.</p>}
+      {open && q.data && !rows.length && <p className="on-scene mt-2 px-3 text-sm text-ink-3">Nothing is archived.</p>}
       {rows.length > 0 && (
         <ul className="card mt-2 divide-y divide-line/70" aria-label="Archived workflows">
           {rows.map((w) => (

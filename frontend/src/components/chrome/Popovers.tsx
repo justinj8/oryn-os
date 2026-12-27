@@ -4,8 +4,8 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
-import { cx, Empty, Skeleton } from "@/components/ui";
-import { ago, usd } from "@/lib/format";
+import { cx, Empty, ErrorNote, Skeleton } from "@/components/ui";
+import { ago, sentence, usd } from "@/lib/format";
 
 /** A toolbar popover: opens under its button, closes on Escape, outside click or navigation. */
 function Popover({ button, children, label }: { button: (open: boolean) => ReactNode; children: (close: () => void) => ReactNode; label: string }) {
@@ -150,6 +150,10 @@ export function ActivityButton() {
               </div>
             ) : items.length ? (
               <ActivityList items={items} seenAt={shownSeen} onNavigate={close} />
+            ) : q.error ? (
+              <div className="px-4 pb-4">
+                <ErrorNote error={q.error} what="Activity" onRetry={q.refetch} />
+              </div>
             ) : (
               <Empty title="Nothing to report">Failures, approvals and outcomes show up here as they happen.</Empty>
             )}
@@ -172,8 +176,10 @@ export function StatusButton() {
   });
   const d = q.data;
   const issues = d?.checks.filter((c) => !c.ok) ?? [];
-  const tone = !d ? "bg-idle" : d.ok ? "bg-clear" : "bg-hold";
-  const label = !d ? "Checking systems" : d.ok ? "All systems normal" : `${issues.length} ${issues.length === 1 ? "issue" : "issues"}`;
+  // An old answer is no answer about now.
+  const lost = !!q.error;
+  const tone = lost ? "bg-fail" : !d ? "bg-idle" : d.ok ? "bg-clear" : "bg-hold";
+  const label = lost ? "Can't check systems" : !d ? "Checking systems" : d.ok ? "All systems normal" : `${issues.length} ${issues.length === 1 ? "issue" : "issues"}`;
   return (
     <Popover
       label="System status"
@@ -190,17 +196,17 @@ export function StatusButton() {
       {() => (
         <div className="p-4">
           <div className="mb-3 flex items-center gap-3">
-            <span className={cx("flex h-9 w-9 items-center justify-center rounded-full text-white", d?.ok ? "bg-clear" : "bg-hold")} aria-hidden>
-              {d?.ok ? <CheckCircle2 size={18} /> : <CircleAlert size={18} />}
+            <span className={cx("flex h-9 w-9 items-center justify-center rounded-full text-white", lost ? "bg-fail" : d?.ok ? "bg-clear" : "bg-hold")} aria-hidden>
+              {d?.ok && !lost ? <CheckCircle2 size={18} /> : <CircleAlert size={18} />}
             </span>
             <div>
               <h2 className="text-[17px] font-semibold tracking-[-0.022em]">{label}</h2>
               <p className="text-[12px] text-ink-3">
-                {d ? `Checked ${ago(d.checked_at)}. Model provider: ${d.llm_provider === "replay" ? "offline replay" : "Claude"}.` : "Asking each service…"}
+                {lost ? sentence((q.error as Error).message) : d ? `Checked ${ago(d.checked_at)}. Model provider: ${d.llm_provider === "replay" ? "offline replay" : "Claude"}.` : "Asking each service…"}
               </p>
             </div>
           </div>
-          <ul className="card overflow-hidden">
+          <ul className={cx("card overflow-hidden", (lost || !d) && "hidden")}>
             {(d?.checks ?? []).map((c, i) => (
               <li key={c.name} className={cx("flex items-start gap-3 px-4 py-3", i > 0 && "border-t border-line/70")}>
                 <span className={cx("mt-1.5 h-2 w-2 shrink-0 rounded-full", c.ok ? "bg-clear" : "bg-fail")} aria-hidden />

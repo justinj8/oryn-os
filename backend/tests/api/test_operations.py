@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from oryn.core.db import owner_session
 from oryn.core.tenancy import Role
-from oryn.models import Approval, ApprovalStatus, AuditLog, Event, Outcome, OutcomeType, Run, RunStatus
+from oryn.models import Approval, ApprovalStatus, AuditLog, Event, Outcome, OutcomeType, Run, RunStatus, User
 from tests.factories import auth_headers, make_member
 from tests.orchestration.wf_helpers import GOLDEN, LEAD, worker
 from tests.workflow_factory import make_workflow
@@ -101,6 +101,7 @@ async def test_rerun_starts_only_the_same_workflow_from_the_original_event(api, 
         assert r.status_code == 202, r.text
         new_ids = r.json()["run_ids"]
         assert len(new_ids) == 1
+        assert r.json()["listening"] == 1  # only the run's own workflow counts, not the other listener
         async with owner_session() as s:
             new = await s.get(Run, uuid.UUID(new_ids[0]))
             event = await s.get(Event, new.trigger_event_id)
@@ -190,6 +191,51 @@ async def test_activity_lists_what_needs_attention_newest_first(api, tenant) -> 
     assert times == sorted(times, reverse=True)
 
 
+async def test_activity_opens_the_request_itself_and_says_who_decided(api, tenant) -> None:
+    run = await _run(tenant, title="Ticket for Ann", status=RunStatus.waiting_approval)
+    maria = await make_member(tenant, Role.admin, email="maria@acme.test")
+    now = datetime.now(UTC)
+    shared = {"tenant_id": tenant.id, "run_id": run, "action_args": {}, "risk_reasons": [], "min_role": Role.operator}
+    async with owner_session() as s:
+        (await s.get(User, maria.id)).name = "Maria Lopez"
+        waiting = Approval(
+            **shared, step_id="a", description="Refund", idempotency_key="a", status="pending", requested_at=now
+        )
+        s.add(waiting)
+        s.add(
+            Approval(
+                **shared,
+                step_id="b",
+                description="Discount",
+                idempotency_key="b",
+                status="rejected",
+                requested_at=now - timedelta(minutes=5),
+                decided_at=now - timedelta(minutes=4),
+                decided_by=maria.id,
+                comment="Too much",
+            )
+        )
+        s.add(
+            Approval(
+                **shared,
+                step_id="c",
+                description="Credit",
+                idempotency_key="c",
+                status="rejected",
+                requested_at=now - timedelta(minutes=9),
+                decided_at=now - timedelta(minutes=8),
+                comment="no decision within the time limit",
+            )
+        )
+        await s.flush()
+        href = f"/approvals/{waiting.id}"
+    items = (await api.get("/api/activity", headers=auth_headers(maria, tenant))).json()
+    by = {(i["kind"], i["title"]): i for i in items}
+    assert by[("approval_requested", "Refund")]["href"] == href
+    assert by[("approval_decided", "Rejected: Discount")]["detail"] == "Maria Lopez: Too much"
+    assert by[("approval_decided", "Rejected: Credit")]["detail"] == "Nobody decided in time"
+
+
 async def test_activity_is_paged_by_time(api, tenant) -> None:
     for i in range(5):
         await _run(tenant, title=f"fail {i}", status=RunStatus.failed, days_ago=0.01 * (i + 1))
@@ -213,6 +259,26 @@ async def test_system_status_checks_every_dependency(api, tenant, temporal_env, 
     assert checks["Database"]["ok"] and checks["Redis"]["ok"] and checks["Temporal"]["ok"]
     assert all(isinstance(c["latency_ms"], (int, float)) for c in body["checks"])
     assert body["ok"] is all(c["ok"] for c in body["checks"])
+
+
+async def test_system_status_answers_when_temporal_is_down(tenant, monkeypatch) -> None:
+    from httpx import ASGITransport, AsyncClient
+
+    from oryn.api.app import create_app
+
+    async def refused(*_: object, **__: object) -> None:
+        raise RuntimeError("Failed client connect: tcp connect error: Connection refused (os error 111)")
+
+    monkeypatch.setattr("oryn.orchestration.client._client", None)
+    monkeypatch.setattr("oryn.orchestration.client.Client.connect", refused)
+    viewer = await make_member(tenant, Role.viewer)
+    async with AsyncClient(transport=ASGITransport(app=create_app()), base_url="http://t") as api:
+        r = await api.get("/api/system/status", headers=auth_headers(viewer, tenant))
+    assert r.status_code == 200, r.text
+    checks = {c["name"]: c for c in r.json()["checks"]}
+    assert r.json()["ok"] is False and checks["Database"]["ok"] and checks["Redis"]["ok"]
+    assert not checks["Temporal"]["ok"] and not checks["Workers"]["ok"]
+    assert "tcp connect" not in r.text and "Runs can't start" in checks["Temporal"]["detail"]
 
 
 async def test_runs_say_whether_they_can_be_rerun(api, tenant) -> None:

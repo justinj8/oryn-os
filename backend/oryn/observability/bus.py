@@ -13,6 +13,7 @@ from redis.asyncio import Redis
 from oryn.core.config import get_settings
 
 EventType = Literal[
+    "ready",
     "run.started",
     "run.updated",
     "span.started",
@@ -49,10 +50,13 @@ class EventBus:
 
             log.warning("bus.publish_failed", type=event.type)
 
-    async def subscribe(self, tenant_id: uuid.UUID) -> AsyncIterator[LiveEvent]:
+    async def subscribe(self, tenant_id: uuid.UUID, *, announce: bool = False) -> AsyncIterator[LiveEvent]:
+        """The tenant's events from now on. ``announce`` starts with a ``ready`` event once nothing can be missed."""
         pubsub = self.redis.pubsub()
         await pubsub.subscribe(channel(tenant_id))
         try:
+            if announce:
+                yield LiveEvent(type="ready", tenant_id=tenant_id)
             async for msg in pubsub.listen():
                 if msg.get("type") == "message":
                     yield LiveEvent.model_validate(json.loads(msg["data"]))

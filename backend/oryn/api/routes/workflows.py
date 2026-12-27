@@ -1,7 +1,7 @@
 import json
 import uuid
 from datetime import UTC, datetime
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, ValidationError, field_validator
@@ -21,6 +21,7 @@ from oryn.models import Agent, Event, Run, Schedule, User, Workflow, WorkflowVer
 from oryn.orchestration.client import LazyClient, get_task_queue, lazy_temporal_client
 from oryn.orchestration.templates import TEAM_TEMPLATES, TEMPLATES
 from oryn.services import rehearsals
+from oryn.services.inputs import Plain
 from oryn.services.schedules import ensure_default_schedule, follow_workflow, sync, tenant_timezone
 from oryn.workflows.dsl import WorkflowDefinition
 
@@ -309,7 +310,7 @@ async def _rehearse(
 
 @router.post("/rehearse", response_model=RehearsalStarted, status_code=202)
 async def rehearse(
-    body: RehearseIn,
+    body: Annotated[RehearseIn, Plain],
     ctx: TenantContext = Depends(require_role(Role.admin)),
     temporal: LazyClient = Depends(lazy_temporal_client),
 ) -> RehearsalStarted:
@@ -324,7 +325,7 @@ async def rehearse(
 
 @router.post("/rehearse/example", response_model=rehearsals.ExampleOut)
 async def rehearsal_example(
-    body: RehearseExampleIn, ctx: TenantContext = Depends(require_role(Role.admin))
+    body: Annotated[RehearseExampleIn, Plain], ctx: TenantContext = Depends(require_role(Role.admin))
 ) -> rehearsals.ExampleOut:
     """Something to rehearse this workflow on: an invented example, and recent real events to pick instead."""
     d = _validated(DefinitionIn(definition=body.definition))
@@ -439,7 +440,7 @@ async def _workflow(s, workflow_id: uuid.UUID) -> Workflow:
 @router.post("/{workflow_id}/rehearse", response_model=RehearsalStarted, status_code=202)
 async def rehearse_saved(
     workflow_id: uuid.UUID,
-    body: RehearseSavedIn,
+    body: Annotated[RehearseSavedIn, Plain],
     ctx: TenantContext = Depends(require_role(Role.admin)),
     temporal: LazyClient = Depends(lazy_temporal_client),
 ) -> RehearsalStarted:

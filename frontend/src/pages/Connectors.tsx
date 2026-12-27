@@ -97,8 +97,11 @@ function SandboxBrowser() {
           </button>
         ))}
       </div>
-      <ErrorNote error={q.error} />
-      {q.data?.items.length ? (
+      {q.error ? (
+        <ErrorNote error={q.error} what="This data" onRetry={q.refetch} />
+      ) : q.isLoading ? (
+        <Skeleton className="h-40" />
+      ) : q.data?.items.length ? (
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead className="text-left text-ink-3">
@@ -140,7 +143,7 @@ export default function Connectors() {
         title="Connectors"
         sub="The systems agents work in. Sandbox connectors run offline; set Twilio or SMTP keys to send real texts and email."
       />
-      <ErrorNote error={q.error} />
+      <ErrorNote error={q.error} what="The connectors" onRetry={q.refetch} />
       {q.isLoading ? (
         <Skeleton className="h-40" />
       ) : (

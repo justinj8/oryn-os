@@ -157,6 +157,13 @@ async def test_only_admins_rehearse_and_only_what_could_run(api, tenant) -> None
     big = {"definition": LEADS, "example": {"body": "x" * 60_000}}
     r = await api.post("/api/workflows/rehearse", headers=h, json=big)
     assert r.status_code == 422 and "too long" in r.text
+    null = {"example": {"name": "Da\x00na"}}
+    for path, body in (
+        ("/api/workflows/rehearse", {"definition": LEADS, **null}),
+        (f"/api/workflows/{wid}/rehearse", null),
+    ):
+        r = await api.post(path, headers=h, json=body)
+        assert r.status_code == 422 and "null character" in r.text, path
     other = await make_tenant("other")
     theirs = auth_headers(await make_member(other, Role.admin), other)
     r = await api.post(f"/api/workflows/{wid}/rehearse", headers=theirs, json={"example": {}})

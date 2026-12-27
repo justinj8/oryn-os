@@ -82,7 +82,7 @@ export function Rehearsal({ definition, workflowId, unsaved, onClose }: { defini
         <div className="grid grid-cols-[minmax(0,1fr)] gap-6 p-5 pt-3 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
           <div>
             {made.error ? (
-              <ErrorNote error={made.error} />
+              <ErrorNote error={made.error} what="The example" onRetry={made.refetch} />
             ) : !made.data ? (
               <Skeleton className="h-48" />
             ) : (
@@ -162,7 +162,7 @@ export function Rehearsal({ definition, workflowId, unsaved, onClose }: { defini
             {result.data ? (
               <Reading result={result.data} outdated={going!.of !== JSON.stringify(definition)} />
             ) : result.error ? (
-              <ErrorNote error={result.error} />
+              <ErrorNote error={result.error} what="The rehearsal" onRetry={result.refetch} />
             ) : going ? (
               <Skeleton className="h-48" />
             ) : (

@@ -61,7 +61,7 @@ async def test_request_approval_idempotent(acts, tenant, run_row) -> None:
         args={"discount_pct": 15},
         idempotency_key="k-approve",
         description="Discount 15%",
-        reasons=["discount 15% exceeds 10% policy"],
+        reasons=["a discount of 15% is over the 10% limit"],
         min_role=Role.operator,
         expires_in_s=3600,
     )

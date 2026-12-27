@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Bot,
   Building2,
+  CalendarDays,
   CheckCircle2,
   CornerDownLeft,
   FlaskConical,
@@ -13,6 +14,7 @@ import {
   Moon,
   Plug,
   Plus,
+  Repeat,
   Route,
   Search,
   Settings,
@@ -27,6 +29,7 @@ import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import { cx, Kbd } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
+import { useDialog } from "@/hooks/useDialog";
 import { useScenery } from "@/hooks/useScenery";
 import type { Theme } from "@/hooks/useTheme";
 import { SCENES } from "@/scenery/Scene";
@@ -43,8 +46,8 @@ export type Command = {
   run: () => void;
 };
 
-const HIT_ICON: Record<string, LucideIcon> = { approval: CheckCircle2, run: Route, agent: Bot, workflow: Workflow };
-const HIT_GROUP: Record<string, string> = { approval: "Waiting on you", run: "Runs", agent: "Agents", workflow: "Workflows" };
+const HIT_ICON: Record<string, LucideIcon> = { approval: CheckCircle2, run: Route, agent: Bot, workflow: Workflow, schedule: Repeat };
+const HIT_GROUP: Record<string, string> = { approval: "Waiting on you", run: "Runs", agent: "Agents", workflow: "Workflows", schedule: "Schedules" };
 
 /** Every word the person typed must appear; earlier and prefix matches rank higher. */
 export function rank(query: string, c: Pick<Command, "label" | "keywords" | "group">): number {
@@ -78,12 +81,8 @@ export function CommandPalette({
   const [active, setActive] = useState(0);
   const deferred = useDeferredValue(query.trim());
   const listId = useId();
-  const input = useRef<HTMLInputElement>(null);
+  const box = useDialog<HTMLDivElement>(true, onClose);
   const list = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    input.current?.focus();
-  }, []);
 
   const fire = useMutation({
     mutationFn: (p: (typeof PRESETS)[number]) => api.post<S["IngestOut"]>("/api/simulate/events", { type: p.type, payload: p.payload(tenant?.slug) }),
@@ -107,14 +106,18 @@ export function CommandPalette({
       { id: "go-overview", group: "Go to", label: "Overview", icon: Gauge, keys: ["G", "O"], run: go("/") },
       { id: "go-runs", group: "Go to", label: "Runs", icon: Route, keys: ["G", "R"], run: go("/runs") },
       { id: "go-approvals", group: "Go to", label: "Approvals", icon: CheckCircle2, keys: ["G", "A"], keywords: "inbox decide", run: go("/approvals") },
+      { id: "go-calendar", group: "Go to", label: "Calendar", icon: CalendarDays, keys: ["G", "L"], keywords: "upcoming bookings deadlines", run: go("/calendar") },
       { id: "go-agents", group: "Go to", label: "Agents", icon: Bot, keys: ["G", "E"], run: go("/agents") },
       { id: "go-workflows", group: "Go to", label: "Workflows", icon: Workflow, keys: ["G", "W"], run: go("/workflows") },
+      { id: "go-schedules", group: "Go to", label: "Schedules", icon: Repeat, keys: ["G", "T"], keywords: "recurring cron pause resume run now", run: go("/schedules") },
       { id: "go-connectors", group: "Go to", label: "Connectors", icon: Plug, keys: ["G", "C"], keywords: "integrations crm email phone", run: go("/connectors") },
       { id: "go-sim", group: "Go to", label: "Simulators", icon: FlaskConical, keys: ["G", "S"], keywords: "test chat phone email", run: go("/simulators") },
       { id: "go-settings", group: "Go to", label: "Settings", icon: Settings, keywords: "people api keys policy", run: go("/settings") },
     ];
     if (can("admin")) {
+      base.push({ id: "new-agent", group: "Create", label: "New agent", hint: "Give it a job, its tools and its limits", icon: Plus, keywords: "assistant hire", run: go("/agents/new") });
       base.push({ id: "new-workflow", group: "Create", label: "New workflow", hint: "Describe it in plain English", icon: Plus, keywords: "builder automate", run: go("/workflows/new") });
+      base.push({ id: "new-schedule", group: "Create", label: "New scheduled task", hint: "Run a workflow or an agent on a cadence", icon: Plus, keywords: "recurring every", run: go("/schedules/new") });
     }
     if (can("operator")) {
       for (const p of PRESETS) {
@@ -200,16 +203,13 @@ export function CommandPalette({
       e.preventDefault();
       choose(results.flat[active]);
     }
-    else if (e.key === "Escape") {
-      e.preventDefault();
-      onClose();
-    }
   };
 
   const searching = deferred.length >= 2 && hits.isFetching;
   return (
     <div className="fixed inset-0 z-50 flex animate-[dim_180ms_ease-out] items-start justify-center bg-black/20 px-3 pt-[12vh]" onMouseDown={onClose} role="presentation">
       <div
+        ref={box}
         role="dialog"
         aria-modal="true"
         aria-label="Command menu"
@@ -220,13 +220,13 @@ export function CommandPalette({
         <div className="flex items-center gap-3 border-b border-line px-4">
           <Search size={18} className="shrink-0 text-ink-3" aria-hidden />
           <input
-            ref={input}
+            data-autofocus
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
               setActive(0);
             }}
-            placeholder="Search runs, approvals, agents, or type a command"
+            placeholder="Search by customer, run or page"
             className="h-14 min-w-0 flex-1 bg-transparent text-[16px] outline-none placeholder:text-ink-3 focus-visible:outline-none"
             role="combobox"
             aria-expanded="true"
