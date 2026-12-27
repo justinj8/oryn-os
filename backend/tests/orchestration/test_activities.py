@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -7,10 +8,13 @@ from sqlalchemy import func, select
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
-from oryn.agents.state import ExecutedAction
+from oryn.agents.state import AgentStepInput, ExecutedAction
 from oryn.core.db import owner_session
 from oryn.core.tenancy import Role
+from oryn.llm.replay.provider import ReplayProvider
 from oryn.models import (
+    AgentRole,
+    AgentThread,
     Approval,
     ApprovalStatus,
     Event,
@@ -34,6 +38,8 @@ from oryn.orchestration.models import (
 )
 from oryn.workflows.dsl import NotifyStep
 from tests.factories import make_member, make_tenant
+from tests.fakes import PairedLLM
+from tests.orchestration.test_operator_loop import with_llm
 
 ENV = ActivityEnvironment()
 SLOT = {"starts_at": "2026-11-17T15:00:00Z", "ends_at": "2026-11-17T15:30:00Z", "title": "Consult"}
@@ -362,6 +368,37 @@ async def test_retry_closes_spans_left_open_by_a_crashed_attempt(acts, tenant, r
     assert rows[("Scheduler · book", 1)] == "interrupted"
     assert rows[("calendar.book", 1)] == "interrupted"
     assert rows[("Sales · other-step", 1)] == "running"  # another step's spans are left alone
+
+
+def _attempt(n: int, activity_id: str = "1") -> ActivityEnvironment:
+    env = ActivityEnvironment()
+    env.info = dataclasses.replace(env.info, attempt=n, activity_id=activity_id)
+    return env
+
+
+async def test_a_step_that_was_saved_is_not_done_again_when_its_answer_got_lost(acts, tenant, run_row, invoice) -> None:
+    """The worker stopped after saving the step and before saying so. Trying it again answered the customer twice, and
+    lost the actions that were waiting to be approved."""
+    llm = PairedLLM(ReplayProvider())
+    acts = with_llm(acts, llm)
+    asked = AgentStepInput(
+        tenant_id=tenant.id,
+        run_id=run_row,
+        step_key="conv-support",
+        agent_role=AgentRole.support,
+        goal="help",
+        inbound_message="I want a refund of $250 for invoice INV-1001",
+    )
+    first = await _attempt(1).run(acts.run_agent_step, asked)
+    assert first.status == "pending_action"
+    again = await _attempt(2).run(acts.run_agent_step, asked)
+    assert again == first
+    # The same words in the next message are another turn, not another attempt at this one.
+    assert (await _attempt(1, "2").run(acts.run_agent_step, asked)).iterations > first.iterations
+    async with owner_session() as s:
+        thread = (await s.execute(select(AgentThread))).scalar_one()
+    assert sum(m["role"] == "user" and "refund of $250" in m["content"] for m in thread.messages) == 2
+    assert llm.problems == []
 
 
 async def test_a_decision_being_saved_as_the_time_runs_out_stands(acts, tenant, run_row) -> None:

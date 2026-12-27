@@ -191,7 +191,7 @@ export function RequestDecision({ a, onDecided, onBack, onNext, settle = false, 
     },
     onError: (e) => {
       if (e instanceof ApiError && e.status === 409) {
-        toast(kind === "customer" ? e.message : "Someone else already decided this one.");
+        toast(e.message.startsWith("already ") ? "Someone else already decided this one." : e.message);
         qc.invalidateQueries({ queryKey: ["approvals"] });
       } else toast((e as Error).message, "error");
     },

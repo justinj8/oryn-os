@@ -47,6 +47,16 @@ test("a 409 tells the user someone else already decided", async () => {
   expect(await screen.findByText("Someone else already decided this one.")).toBeInTheDocument();
 });
 
+test("a 409 about a withdrawn request says what happened to it", async () => {
+  signInAs("admin");
+  const why = "This was withdrawn, so there's nothing left to decide. The run ended.";
+  respond((_url, init) => (init?.method === "POST" ? [409, { detail: why }] : [200, [approval]]));
+  renderWithApp(<Approvals />);
+  const btn = await screen.findByRole("button", { name: "Approve" });
+  await act(() => userEvent.click(btn));
+  expect(await screen.findByText(why)).toBeInTheDocument();
+});
+
 function posted(spy: ReturnType<typeof respond>) {
   const call = spy.mock.calls.find(([, init]) => init?.method === "POST");
   return call ? JSON.parse(String(call[1]!.body)) : null;

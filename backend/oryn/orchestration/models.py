@@ -72,6 +72,7 @@ class ChannelMessageInput(_TenantRun):
     message_id: str
     deliver: bool = False  # out-of-band follow-up: actually send through the channel connector
     said_by: "SaidBy | None" = None  # the person who wrote it, when it wasn't the agent or the customer
+    held_by: uuid.UUID | None = None  # the open request it was written on, while a person has the chat
 
 
 class SaidBy(BaseModel):
