@@ -2,9 +2,11 @@ import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { createBrowserRouter, Navigate, useLocation } from "react-router-dom";
 import { DEMO } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
+import { InvitePage } from "@/auth/InvitePage";
 import { LoginPage } from "@/auth/LoginPage";
 import { Skeleton } from "@/components/ui";
 import { Layout } from "./Layout";
+import { LinkedWorkspace } from "./LinkedWorkspace";
 
 const Landing = lazy(() => import("@/pages/Landing"));
 const Overview = lazy(() => import("@/pages/Overview"));
@@ -24,7 +26,14 @@ const Schedules = lazy(() => import("@/pages/Schedules"));
 function Root() {
   const { user } = useAuth();
   const loc = useLocation();
-  if (user) return <Layout />;
+  if (user) {
+    // Another tab can sign in as someone else while this one is open: what was typed here isn't theirs.
+    return (
+      <LinkedWorkspace key={user.id}>
+        <Layout />
+      </LinkedWorkspace>
+    );
+  }
   if (loc.pathname === "/") {
     return (
       <Suspense fallback={<div className="min-h-dvh bg-paper" />}>
@@ -51,6 +60,7 @@ const page = (el: ReactNode) => <Suspense fallback={<Skeleton className="h-64" /
 
 export const router = createBrowserRouter([
   { path: "/login", element: <LoginPage /> },
+  { path: "/invite/:token", element: <InvitePage /> },
   { path: "/preview", element: <Preview /> },
   {
     path: "/",

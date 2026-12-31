@@ -7,8 +7,18 @@ from sqlalchemy import select
 
 from oryn.core.db import owner_session
 from oryn.core.tenancy import Role
-from oryn.models import Approval, ApprovalStatus, AuditLog, Run, RunStatus, SbCalendarEvent, Schedule
-from tests.factories import auth_headers, make_member
+from oryn.models import (
+    DEFAULT_TIMEZONE,
+    Approval,
+    ApprovalStatus,
+    AuditLog,
+    Run,
+    RunStatus,
+    SbCalendarEvent,
+    Schedule,
+    Tenant,
+)
+from tests.factories import auth_headers, make_member, make_tenant
 from tests.workflow_factory import make_workflow
 
 DAILY_9 = {"kind": "daily", "times": ["09:00"]}
@@ -115,6 +125,57 @@ async def test_edit_skip_pause_run_now_and_delete(api, tenant, temporal_env) -> 
     )
 
 
+async def test_a_skipped_run_stays_skipped_when_something_else_changes(api, tenant, temporal_env) -> None:
+    h, op = await _h(tenant), await _h(tenant, Role.operator)
+    made = (await api.post("/api/schedules", headers=h, json={**TASK, "timezone": "UTC"})).json()
+    holiday = made["next_runs"][0]
+    await api.post(f"/api/schedules/{made['id']}/skip", headers=op, json={"occurrence": holiday})
+    # The page sends everything it shows, so the cadence and time zone come along unchanged.
+    whole = {k: made[k] for k in ("name", "goal", "cadence", "timezone", "starts_at", "ends_at", "max_runs", "overlap")}
+    saved = await api.patch(f"/api/schedules/{made['id']}", headers=h, json={**whole, "goal": "Chase, politely"})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["goal"] == "Chase, politely" and holiday not in saved.json()["next_runs"]
+    assert len(saved.json()["skip_occurrences"]) == 1
+    # The same times on another clock are other moments, so nothing skipped is left.
+    moved = await api.patch(f"/api/schedules/{made['id']}", headers=h, json={**whole, "timezone": "America/New_York"})
+    assert moved.json()["skip_occurrences"] == []
+
+
+async def test_operators_can_pause_and_resume(api, tenant, temporal_env) -> None:
+    from oryn.services.schedules import scheduler_id
+
+    sid = (await api.post("/api/schedules", headers=await _h(tenant), json=TASK)).json()["id"]
+    timer = temporal_env.client.get_workflow_handle(scheduler_id(tenant.id, uuid.UUID(sid)))
+    op, viewer = await _h(tenant, Role.operator), await _h(tenant, Role.viewer)
+
+    assert (await api.post(f"/api/schedules/{sid}/pause", headers=viewer)).status_code == 403
+    paused = await api.post(f"/api/schedules/{sid}/pause", headers=op)
+    assert paused.status_code == 200, paused.text
+    assert paused.json()["enabled"] is False and paused.json()["next_runs"] == []
+    assert (await timer.describe()).status.name != "RUNNING"
+    # Pressing it twice changes nothing more.
+    assert (await api.post(f"/api/schedules/{sid}/pause", headers=op)).json()["enabled"] is False
+
+    resumed = (await api.post(f"/api/schedules/{sid}/resume", headers=op)).json()
+    assert resumed["enabled"] is True and len(resumed["next_runs"]) == 3
+    assert (await timer.describe()).status.name == "RUNNING"
+    async with owner_session() as s:
+        actions = (await s.execute(select(AuditLog.action).order_by(AuditLog.created_at))).scalars().all()
+        assert actions == ["schedule.created", "schedule.paused", "schedule.resumed"]
+        assert (await s.get(Schedule, uuid.UUID(sid))).generation == 3
+
+
+async def test_a_schedule_with_no_runs_left_says_why_it_cannot_resume(api, tenant, temporal_env) -> None:
+    h = await _h(tenant)
+    sid = (await api.post("/api/schedules", headers=h, json=TASK)).json()["id"]
+    await api.post(f"/api/schedules/{sid}/pause", headers=h)
+    async with owner_session() as s:
+        (await s.get(Schedule, uuid.UUID(sid))).ends_at = datetime.now(UTC) - timedelta(days=1)
+    r = await api.post(f"/api/schedules/{sid}/resume", headers=h)
+    assert r.status_code == 422 and r.json()["detail"]["errors"]
+    assert (await api.get(f"/api/schedules/{sid}", headers=h)).json()["enabled"] is False
+
+
 async def test_every_monday_workflows_get_a_schedule(api, tenant) -> None:
     h = await _h(tenant)
     weekly = {
@@ -130,6 +191,133 @@ async def test_every_monday_workflows_get_a_schedule(api, tenant) -> None:
     again = {**weekly, "steps": [{**weekly["steps"][0], "goal": "Send KPIs to the owner"}]}
     await api.post(f"/api/workflows/{wid}/versions", headers=h, json={"definition": again})
     assert len((await api.get("/api/schedules", headers=h)).json()) == 1  # not duplicated
+
+
+async def test_a_workflow_runs_on_the_days_and_times_it_says_in_the_workspace_zone(api, tenant) -> None:
+    async with owner_session() as s:
+        (await s.get(Tenant, tenant.id)).settings = {"timezone": "America/Chicago"}
+    cadence = {"kind": "weekly", "weekdays": [1], "times": ["16:00"]}
+    d = {
+        "name": "Tuesday report",
+        "trigger": {"event": "schedule.weekly", "cadence": cadence},
+        "steps": [{"id": "r", "type": "agent", "role": "reporting", "goal": "Send KPIs"}],
+    }
+    h = await _h(tenant)
+    assert (await api.post("/api/workflows", headers=h, json={"definition": d})).status_code == 201
+    (sched,) = (await api.get("/api/schedules", headers=h)).json()
+    assert (sched["description"], sched["timezone"]) == ("Every Tuesday at 16:00", "America/Chicago")
+
+
+REPORT = [{"id": "r", "type": "agent", "role": "reporting", "goal": "Send KPIs"}]
+
+
+def _every(*weekdays: int, at: str = "09:00", name: str = "Report") -> dict:
+    cadence = {"kind": "weekly", "weekdays": list(weekdays), "times": [at]}
+    return {"definition": {"name": name, "trigger": {"event": "schedule.weekly", "cadence": cadence}, "steps": REPORT}}
+
+
+async def test_the_schedule_a_workflow_made_follows_its_timetable(api, tenant, temporal_env) -> None:
+    h = await _h(tenant)
+    wid = (await api.post("/api/workflows", headers=h, json=_every(0))).json()["id"]
+    versions = f"/api/workflows/{wid}/versions"
+
+    async def only() -> dict:
+        (sched,) = (await api.get("/api/schedules", headers=h)).json()
+        return sched
+
+    first = await only()
+    assert (await api.post(versions, headers=h, json=_every(1, 3, at="16:00", name="KPIs"))).status_code == 201
+    moved = await only()
+    assert moved["id"] == first["id"] and moved["name"] == "KPIs"
+    assert moved["description"] == "Tuesdays and Thursdays at 16:00"
+    async with owner_session() as s:
+        assert (await s.get(Schedule, uuid.UUID(first["id"]))).generation == 2  # the old timer can't fire
+
+    # Rolling back moves it back too.
+    assert (await api.post(f"/api/workflows/{wid}/rollback", headers=h, json={"version": 1})).status_code == 201
+    assert (await only())["description"] == "Every Monday at 09:00"
+
+    # A workflow that now starts on an event has no timetable, and gets it back if it's scheduled again.
+    event = {"definition": {"name": "Report", "trigger": {"event": "lead.created"}, "steps": REPORT}}
+    await api.post(versions, headers=h, json=event)
+    assert (await only())["enabled"] is False
+    await api.post(versions, headers=h, json=_every(4))
+    back = await only()
+    assert (back["enabled"], back["description"]) == (True, "Every Friday at 09:00")
+
+
+async def test_a_schedule_a_person_changed_is_left_alone(api, tenant, temporal_env) -> None:
+    h = await _h(tenant)
+    wid = (await api.post("/api/workflows", headers=h, json=_every(0))).json()["id"]
+    (sched,) = (await api.get("/api/schedules", headers=h)).json()
+    url = f"/api/schedules/{sched['id']}"
+    await api.patch(url, headers=h, json={"cadence": DAILY_9})
+    await api.post(f"/api/workflows/{wid}/versions", headers=h, json=_every(2))
+    assert (await api.get(url, headers=h)).json()["description"] == "Every day at 09:00"
+
+
+async def test_a_paused_schedule_stays_paused_when_its_timetable_changes(api, tenant, temporal_env) -> None:
+    h = await _h(tenant)
+    wid = (await api.post("/api/workflows", headers=h, json=_every(0))).json()["id"]
+    (sched,) = (await api.get("/api/schedules", headers=h)).json()
+    url = f"/api/schedules/{sched['id']}"
+    await api.patch(url, headers=h, json={"enabled": False})
+    await api.post(f"/api/workflows/{wid}/versions", headers=h, json=_every(2))
+    got = (await api.get(url, headers=h)).json()
+    assert (got["enabled"], got["description"]) == (False, "Every Wednesday at 09:00")
+
+
+async def test_turning_the_workflow_back_on_clears_why_it_did_not_run(api, tenant, temporal_env) -> None:
+    h = await _h(tenant)
+    wid = (await api.post("/api/workflows", headers=h, json=_every(0))).json()["id"]
+    (sched,) = (await api.get("/api/schedules", headers=h)).json()
+    await api.patch(f"/api/workflows/{wid}", headers=h, json={"enabled": False})
+    r = await api.post(f"/api/schedules/{sched['id']}/run-now", headers=h)
+    assert r.status_code == 409 and "its workflow is off" in r.text
+    async with owner_session() as s:
+        (await s.get(Schedule, uuid.UUID(sched["id"]))).last_outcome = "workflow_off"
+    await api.patch(f"/api/workflows/{wid}", headers=h, json={"enabled": True})
+    assert (await api.get(f"/api/schedules/{sched['id']}", headers=h)).json()["last_outcome"] is None
+
+
+async def test_a_schedule_whose_workflow_is_off_or_archived_shows_no_runs(api, tenant, temporal_env) -> None:
+    h = await _h(tenant)
+    wid = (await api.post("/api/workflows", headers=h, json=_every(0))).json()["id"]
+    (sched,) = (await api.get("/api/schedules", headers=h)).json()
+    task = (await api.post("/api/schedules", headers=h, json=TASK)).json()
+    assert (sched["workflow_state"], len(sched["next_runs"])) == ("on", 3)
+    assert task["workflow_state"] is None
+    now = datetime.now(UTC)
+    month = {"start": now.isoformat(), "end": (now + timedelta(days=30)).isoformat(), "layers": "scheduled"}
+
+    async def coming_up() -> set[str]:
+        items = (await api.get("/api/calendar", headers=h, params=month)).json()["items"]
+        return {i["schedule_id"] for i in items}
+
+    assert await coming_up() == {sched["id"], task["id"]}
+
+    await api.patch(f"/api/workflows/{wid}", headers=h, json={"enabled": False})
+    off = next(x for x in (await api.get("/api/schedules", headers=h)).json() if x["id"] == sched["id"])
+    # Still on itself, so it picks up again with the workflow, but nothing will run until then.
+    assert (off["enabled"], off["workflow_state"], off["next_runs"]) == (True, "off", [])
+    assert await coming_up() == {task["id"]}
+
+    await api.patch(f"/api/workflows/{wid}", headers=h, json={"archived": True})
+    assert [x["id"] for x in (await api.get("/api/schedules", headers=h)).json()] == [task["id"]]
+    kept = (await api.get(f"/api/schedules/{sched['id']}", headers=h)).json()
+    assert (kept["workflow_state"], kept["next_runs"]) == ("archived", [])
+    r = await api.post(f"/api/schedules/{sched['id']}/run-now", headers=h)
+    assert r.status_code == 409 and "archived" in r.json()["detail"]
+    assert await coming_up() == {task["id"]}
+    async with owner_session() as s:
+        assert (await s.execute(select(AuditLog).where(AuditLog.action == "schedule.run_now"))).first() is None
+
+
+async def test_a_timetable_that_never_runs_cannot_be_saved(api, tenant) -> None:
+    d = _every(0)
+    d["definition"]["trigger"]["cadence"] = {"kind": "cron", "cron": "0 0 30 2 *"}
+    r = await api.post("/api/workflows", headers=await _h(tenant), json=d)
+    assert r.status_code == 422 and "never runs" in r.text
 
 
 # ---------------------------------------------------------------- calendar
@@ -270,3 +458,29 @@ async def test_blocked_time_is_never_booked(api, tenant) -> None:
 async def test_new_tasks_default_to_the_workspace_time_zone(api, tenant) -> None:
     h = await _h(tenant, Role.viewer)
     assert (await api.get("/api/schedules/defaults", headers=h)).json() == {"timezone": "America/New_York"}
+
+
+async def test_a_workspace_with_no_time_zone_set_uses_the_calendars(api) -> None:
+    h = await _h(await make_tenant("plain"), Role.viewer)
+    assert (await api.get("/api/schedules/defaults", headers=h)).json() == {"timezone": DEFAULT_TIMEZONE}
+
+
+async def test_the_calendar_says_when_an_agent_a_task_needs_is_paused(api, tenant, temporal_env) -> None:
+    h = await _h(tenant)
+    task = (await api.post("/api/schedules", headers=h, json=TASK)).json()
+    timetable = _every(0)
+    timetable["definition"]["steps"][0] = {"id": "chase", "type": "agent", "role": "reporting", "goal": "Chase"}
+    wid = (await api.post("/api/workflows", headers=h, json=timetable)).json()["id"]
+    other = (await api.post("/api/schedules", headers=h, json={**TASK, "name": "Leads", "agent_role": "sales"})).json()
+    reporting = next(a for a in (await api.get("/api/agents", headers=h)).json() if a["key"] == "reporting")
+    now = datetime.now(UTC)
+    month = {"start": now.isoformat(), "end": (now + timedelta(days=30)).isoformat(), "layers": "scheduled"}
+
+    async def paused() -> set[str]:
+        items = (await api.get("/api/calendar", headers=h, params=month)).json()["items"]
+        return {i["schedule_id"] for i in items if i["subtitle"].endswith(f" · {reporting['name']} is paused")}
+
+    assert await paused() == set()
+    assert (await api.post(f"/api/agents/{reporting['id']}/pause", headers=h, json={"reason": ""})).status_code == 200
+    theirs = next(x["id"] for x in (await api.get("/api/schedules", headers=h)).json() if x["workflow_id"] == wid)
+    assert await paused() == {task["id"], theirs} and other["id"] not in await paused()

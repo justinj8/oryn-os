@@ -20,7 +20,7 @@ def test_read_only_never_needs_approval_even_under_suggest() -> None:
 def test_suggest_autonomy_gates_every_side_effect() -> None:
     r = evaluate_approval(act("crm.add_note", contact_id="x", text="hi"), Autonomy.suggest, POL)
     assert r.required and r.min_role is Role.operator
-    assert "agent autonomy is 'suggest'" in r.reasons
+    assert "this agent asks before everything it does" in r.reasons
 
 
 @pytest.mark.parametrize(("autonomy", "required"), [(Autonomy.autonomous, False), (Autonomy.act_with_approval, True)])
@@ -33,12 +33,12 @@ def test_medium_risk_depends_on_autonomy(autonomy: Autonomy, required: bool) -> 
 def test_small_discount_still_gated_as_high_risk() -> None:
     r = evaluate_approval(act("crm.apply_discount", deal_id="d", discount_pct=8), Autonomy.autonomous, POL)
     assert r.required and r.min_role is Role.operator
-    assert r.reasons == ("crm.apply_discount is a high-risk action",)
+    assert r.reasons == ("an action like this always needs a person",)
 
 
 def test_discount_over_policy_adds_reason() -> None:
     r = evaluate_approval(act("crm.apply_discount", deal_id="d", discount_pct=15), Autonomy.autonomous, POL)
-    assert "discount 15% exceeds 10% policy" in r.reasons
+    assert "a discount of 15% is over the 10% limit" in r.reasons
     assert r.min_role is Role.operator
 
 
@@ -54,10 +54,38 @@ def test_refund_thresholds(amount: float, role: Role) -> None:
 def test_large_refund_accumulates_reasons() -> None:
     r = evaluate_approval(act("billing.issue_refund", invoice_id="i", amount_usd=6000), Autonomy.autonomous, POL)
     assert len(r.reasons) >= 3
-    assert "amount $6,000 exceeds $5,000 owner threshold" in r.reasons
+    assert "anything over $5,000 needs an owner" in r.reasons
 
 
 def test_policies_are_configurable() -> None:
     strict = WorkflowPolicies(discount_pct_over=5)
     r = evaluate_approval(act("crm.apply_discount", deal_id="d", discount_pct=8), Autonomy.autonomous, strict)
-    assert "discount 8% exceeds 5% policy" in r.reasons
+    assert "a discount of 8% is over the 5% limit" in r.reasons
+
+
+def test_a_workflow_can_ask_for_someone_more_senior() -> None:
+    owner = WorkflowPolicies(discount_pct_over=5, discount_role=Role.owner, refund_usd_over=250, refund_role=Role.owner)
+    r = evaluate_approval(act("crm.apply_discount", deal_id="d", discount_pct=8), Autonomy.autonomous, owner)
+    assert r.min_role is Role.owner
+    r = evaluate_approval(act("billing.issue_refund", invoice_id="i", amount_usd=300), Autonomy.autonomous, owner)
+    assert r.min_role is Role.owner
+    # Under the line the rule doesn't fire, so the platform's own rules decide.
+    r = evaluate_approval(act("billing.issue_refund", invoice_id="i", amount_usd=100), Autonomy.autonomous, owner)
+    assert r.min_role is Role.operator
+
+
+def test_the_workflow_role_never_lowers_the_bar() -> None:
+    lax = WorkflowPolicies(refund_role=Role.operator, discount_role=Role.viewer)
+    r = evaluate_approval(act("billing.issue_refund", invoice_id="i", amount_usd=750), Autonomy.autonomous, lax)
+    assert r.min_role is Role.admin
+    r = evaluate_approval(act("crm.apply_discount", deal_id="d", discount_pct=15), Autonomy.autonomous, lax)
+    assert r.min_role is Role.operator
+
+
+def test_unset_roles_leave_stored_policies_as_they_were() -> None:
+    assert set(WorkflowPolicies().model_dump()) == {
+        "discount_pct_over",
+        "refund_usd_over",
+        "admin_refund_usd_over",
+        "owner_amount_usd_over",
+    }

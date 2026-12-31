@@ -92,7 +92,7 @@ export function LoginPage() {
             </form>
             <p className="mt-6 text-[13px] text-ink-3">
               {HOSTED_DEMO
-                ? "This hosted demo runs entirely in your browser on a recording of one business. Any password works. Run it locally to see a second, fully isolated business."
+                ? "This hosted demo runs entirely in your browser, starting from a recording of one business. Any password works until you change one. Run it locally to see a second, fully isolated business."
                 : "Every demo account uses the password oryn-demo. This runs on your machine only."}
             </p>
             <div className="mt-5 flex flex-wrap gap-2 lg:hidden">
@@ -149,8 +149,8 @@ export function LoginPage() {
               })}
             </ul>
             <p className="mt-6 text-sm leading-relaxed text-ink-3">
-              Try it with two windows: send a lead as the operator, then approve the discount as the admin. People can't approve runs they
-              started themselves.
+              See both sides: sign in as the operator and send a lead from Simulators, then sign out and approve its discount as the admin.
+              You can't approve a run you started while someone else can.
             </p>
           </aside>
         </div>

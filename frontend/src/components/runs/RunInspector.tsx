@@ -1,17 +1,19 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronLeft, ExternalLink, Hand, RotateCcw, ShieldCheck, ShieldX, Square } from "lucide-react";
+import { ChevronLeft, ExternalLink, Hand, Pause, RotateCcw, ShieldCheck, ShieldX, Square } from "lucide-react";
 import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
-import { api, type S } from "@/api/client";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { api, ApiError, DEMO, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import { RunRoute } from "@/components/runs/RouteBoard";
+import { WhatHappened } from "@/components/runs/WhatHappened";
 import { SpanDetail } from "@/components/trace/SpanDetail";
 import { TraceWaterfall, type SpanLike } from "@/components/trace/TraceWaterfall";
-import { Button, cx, Drawer, Empty, ErrorNote, Json, PANE, Segmented, Skeleton, StatusPill, Tag, Toolbar } from "@/components/ui";
+import { Button, cx, Dialog, Drawer, Empty, ErrorNote, Json, PANE, Segmented, Skeleton, StatusPill, Tag, Toolbar } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 import { useNow } from "@/hooks/useNow";
-import { ago, cost, duration, humanize, num, usd } from "@/lib/format";
-import { KIND_LABEL, kindOf, outcome, type RequestKind } from "@/lib/requests";
+import { ago, cost, duration, humanize, moment, num, usd } from "@/lib/format";
+import { decidedWords, kindOf, type RequestKind } from "@/lib/requests";
+import { waitingWords } from "@/lib/status";
 
 export const TEMPORAL_UI = import.meta.env.VITE_TEMPORAL_UI ?? "http://localhost:8233";
 const LIVE = ["running", "waiting_approval"];
@@ -40,6 +42,7 @@ const PAUSED: Record<RequestKind, string> = {
   question: "Paused: the agent asked a question only a person can answer.",
   failure: "Paused: a step failed, and someone needs to choose retry, skip or stop.",
   budget: "Paused: an agent reached its budget, and someone needs to allow more or stop.",
+  customer: "Paused: a customer is waiting for a person.",
 };
 
 /** Everything about one run, shown beside the list: route, numbers, trace, approvals and shared facts. */
@@ -47,12 +50,23 @@ export function RunInspector({ runId, onBack }: { runId: string; onBack?: () => 
   const { can } = useAuth();
   const toast = useToast();
   const qc = useQueryClient();
-  const [tab, setTab] = useState<"trace" | "approvals" | "facts">("trace");
+  const [params, setParams] = useSearchParams();
+  const tab = (["approvals", "facts"] as const).find((t) => t === params.get("tab")) ?? "trace";
+  const setTab = (t: "trace" | "approvals" | "facts") =>
+    setParams(
+      (p) => {
+        if (t === "trace") p.delete("tab");
+        else p.set("tab", t);
+        return p;
+      },
+      { replace: true },
+    );
+  const [asking, setAsking] = useState(false);
   const [selected, setSelected] = useState<SpanLike | null>(null);
   const now = useNow(1000);
   const run = useQuery({
     queryKey: ["run", runId],
-    queryFn: () => api.get<S["RunDetail"]>(`/api/runs/${runId}`),
+    queryFn: () => api.get<S["RunDetail"]>(`/api/runs/${encodeURIComponent(runId)}`),
     refetchInterval: (q) => (q.state.data && LIVE.includes(q.state.data.status) ? 3000 : false),
   });
   const spans = useQuery({
@@ -63,7 +77,7 @@ export function RunInspector({ runId, onBack }: { runId: string; onBack?: () => 
   const cancel = useMutation({
     mutationFn: () => api.post(`/api/runs/${runId}/cancel`),
     onSuccess: () => {
-      toast("Cancellation requested");
+      toast("Cancelling. The agents stop before their next step.");
       qc.invalidateQueries({ queryKey: ["run", runId] });
     },
     onError: (e) => toast((e as Error).message, "error"),
@@ -95,12 +109,20 @@ export function RunInspector({ runId, onBack }: { runId: string; onBack?: () => 
       <div className={cx(PANE, "min-w-0 flex-1")}>
         <Toolbar leading={back} />
         <div className="p-6">
-          <ErrorNote error={run.error ?? new Error("Run not found")} />
+          {run.error instanceof ApiError && [404, 422].includes(run.error.status) ? (
+            <Empty title="This run doesn't exist">The link may be cut short, or it belongs to another workspace.</Empty>
+          ) : (
+            <ErrorNote error={run.error ?? new Error("Nothing came back")} what="This run" onRetry={run.refetch} />
+          )}
         </div>
       </div>
     );
 
+  const held = waitingWords(r);
+  const heldBy = spans.data?.findLast((s) => s.kind === "wait" && s.status === "running" && s.agent_id)?.agent_id;
   const elapsed = r.duration_s ?? (now - new Date(r.started_at).getTime()) / 1000;
+  const stopped = r.status === "failed" || r.status === "escalated";
+  const rerunnable = !live && r.rerunnable && can("operator");
   const outcomeValue = r.outcomes.reduce((s, o) => s + Number(o.value_usd), 0);
   const route: string[] = [];
   for (const s of spans.data ?? []) {
@@ -112,26 +134,28 @@ export function RunInspector({ runId, onBack }: { runId: string; onBack?: () => 
   return (
     <section aria-label="Run details" className={cx(PANE, "min-w-0 flex-1")}>
       <Toolbar leading={back}>
-        {!live && r.rerunnable && can("operator") && (
+        {rerunnable && !stopped && (
           <Button size="sm" onClick={() => rerun.mutate()} disabled={rerun.isPending} title="Start this workflow again from the event that started it">
             <RotateCcw size={13} aria-hidden /> {rerun.isPending ? "Starting…" : "Run again"}
           </Button>
         )}
         {live && can("operator") && (
-          <Button size="sm" variant="danger" onClick={() => cancel.mutate()} disabled={cancel.isPending}>
+          <Button size="sm" variant="danger" onClick={() => setAsking(true)} disabled={cancel.isPending}>
             <Square size={11} fill="currentColor" aria-hidden /> Cancel run
           </Button>
         )}
-        <a
-          className="flex h-7 w-7 items-center justify-center rounded-md text-ink-2 hover:bg-fill hover:text-ink"
-          href={`${TEMPORAL_UI}/namespaces/default/workflows/${encodeURIComponent(r.temporal_workflow_id)}`}
-          target="_blank"
-          rel="noreferrer"
-          title="Open in Temporal"
-          aria-label="Open in Temporal"
-        >
-          <ExternalLink size={14} />
-        </a>
+        {!DEMO && (
+          <a
+            className="flex h-7 w-7 items-center justify-center rounded-md text-ink-2 hover:bg-fill hover:text-ink"
+            href={`${TEMPORAL_UI}/namespaces/default/workflows/${encodeURIComponent(r.temporal_workflow_id)}`}
+            target="_blank"
+            rel="noreferrer"
+            title="Open in Temporal"
+            aria-label="Open in Temporal"
+          >
+            <ExternalLink size={14} />
+          </a>
+        )}
         <span className="mx-1 h-4 w-px bg-line" aria-hidden />
       </Toolbar>
 
@@ -163,6 +187,20 @@ export function RunInspector({ runId, onBack }: { runId: string; onBack?: () => 
             </Link>
           )}
 
+          {held && (
+            <div className="mt-3 flex items-center gap-3 rounded-xl bg-hold/10 px-4 py-3 text-[13px]">
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-hold text-white">
+                <Pause size={11} fill="currentColor" aria-hidden />
+              </span>
+              <span className="min-w-0 flex-1">{held} It carries on by itself after that.</span>
+              <Link to={heldBy ? `/agents/${heldBy}` : "/agents"} className="shrink-0 font-medium text-accent hover:underline">
+                Open the agent
+              </Link>
+            </div>
+          )}
+
+          {stopped && <WhatHappened run={r} spans={spans.data ?? []} onRerun={rerunnable ? () => rerun.mutate() : undefined} rerunning={rerun.isPending} />}
+
           <dl className="mt-5 grid grid-cols-2 gap-px overflow-hidden rounded-xl bg-line/70 shadow-[inset_0_0_0_0.5px_var(--line)] sm:grid-cols-4">
             {[
               ["Duration", duration(elapsed), null],
@@ -182,8 +220,8 @@ export function RunInspector({ runId, onBack }: { runId: string; onBack?: () => 
           {r.outcomes.length > 0 && (
             <p className="mt-2 text-[12.5px] text-clear">{r.outcomes.map((o) => `${humanize(o.type)}${Number(o.value_usd) ? ` (${usd(o.value_usd)})` : ""}`).join(", ")}</p>
           )}
-          {r.outcome_summary && <p className="mt-4 max-w-2xl text-[14px] leading-relaxed text-ink-2">{r.outcome_summary}</p>}
-          {r.error && (
+          {r.outcome_summary && !held && <p className="mt-4 max-w-2xl text-[14px] leading-relaxed text-ink-2">{r.outcome_summary}</p>}
+          {r.error && !stopped && (
             <div className="mt-4">
               <ErrorNote error={new Error(r.error)} />
             </div>
@@ -207,6 +245,10 @@ export function RunInspector({ runId, onBack }: { runId: string; onBack?: () => 
             {tab === "trace" &&
               (spans.data?.length ? (
                 <TraceWaterfall spans={spans.data} onSelect={setSelected} selectedId={selected?.id} />
+              ) : spans.error ? (
+                <ErrorNote error={spans.error} what="The trace" onRetry={spans.refetch} />
+              ) : spans.isLoading ? (
+                <Skeleton className="h-40" />
               ) : (
                 <Empty title="No steps recorded yet">Steps appear the moment an agent starts working.</Empty>
               ))}
@@ -228,10 +270,13 @@ export function RunInspector({ runId, onBack }: { runId: string; onBack?: () => 
                           {pending ? <Hand size={13} /> : ok ? <ShieldCheck size={13} /> : <ShieldX size={13} />}
                         </span>
                         <span className="text-[13px]">
-                          <span className="block font-medium text-ink">{a.description}</span>
+                          <Link to={`/approvals/${a.id}`} className="block font-medium text-ink hover:underline">
+                            {a.description}
+                          </Link>
                           <span className="text-ink-3">
-                            {KIND_LABEL[kindOf(a)]} · {outcome(a) ?? humanize(a.status)}
-                            {a.comment ? `: “${a.comment}”` : ""}. Needs an {a.min_role} or above.
+                            {pending ? `Waiting for a decision, ${ago(a.requested_at)}` : decidedWords(a)}
+                            {a.decided_at && `, ${moment(a.decided_at)}`}
+                            {a.comment && a.decided_by ? `: “${a.comment}”` : ""}
                           </span>
                         </span>
                       </li>
@@ -246,6 +291,27 @@ export function RunInspector({ runId, onBack }: { runId: string; onBack?: () => 
           </div>
         </div>
       </div>
+
+      <Dialog open={asking} onClose={() => setAsking(false)} title="Cancel this run?">
+        <p className="text-[13px] leading-relaxed text-ink-2">
+          The agents stop before their next step, and anything waiting for a decision is closed. What they already did stays done, apart from
+          meetings this run booked: those are cancelled.
+        </p>
+        <div className="mt-4 flex flex-wrap justify-end gap-2">
+          <Button data-autofocus onClick={() => setAsking(false)}>
+            Keep it running
+          </Button>
+          <Button
+            variant="danger"
+            onClick={() => {
+              setAsking(false);
+              cancel.mutate();
+            }}
+          >
+            Cancel run
+          </Button>
+        </div>
+      </Dialog>
 
       <Drawer open={!!selected} onClose={() => setSelected(null)} title={selected?.name ?? ""}>
         {selected && <SpanDetail span={selected} />}

@@ -6,6 +6,7 @@ import { useAuth } from "@/auth/AuthProvider";
 import { Button, cx, ErrorNote, Skeleton, Tag } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 import { ago, humanize } from "@/lib/format";
+import { ReadBack } from "./ReadBack";
 import type { Definition } from "./WorkflowGraph";
 
 type Finding = S["Finding"];
@@ -17,8 +18,8 @@ export function Findings({ findings, title = "Before you save" }: { findings?: F
     <div className="mt-4 rounded-xl bg-group p-3 shadow-[inset_0_0_0_0.5px_var(--line)]" aria-label={title} role="region">
       <p className="px-1 pb-1.5 text-[11.5px] font-semibold text-ink-3">{title}</p>
       <ul className="space-y-1.5">
-        {findings.map((f) => (
-          <li key={`${f.step_id}:${f.message}`} className="flex items-start gap-2 px-1 text-[13px] text-ink-2">
+        {findings.map((f, i) => (
+          <li key={i} className="flex items-start gap-2 px-1 text-[13px] text-ink-2">
             {f.level === "warning" ? (
               <TriangleAlert size={14} className="mt-0.5 shrink-0 text-hold" aria-label="Warning" />
             ) : (
@@ -42,10 +43,10 @@ export function HealthCheck({ workflowId, definition }: { workflowId: string; de
     queryFn: () => api.post<S["CheckResult"]>("/api/workflows/check", { definition, workflow_id: workflowId }),
   });
   if (!q.data) return null;
-  if (!q.data.findings.length && !q.data.errors.length)
-    return <p className="mt-4 text-[13px] text-clear">Checked against this workspace: nothing looks off.</p>;
   return (
     <>
+      <ReadBack lines={q.data.explanation} title="What it does" />
+      {!q.data.findings.length && !q.data.errors.length && <p className="mt-3 text-[13px] text-clear">Checked against this workspace: nothing looks off.</p>}
       {q.data.errors.map((e) => (
         <p key={e} className="mt-2 text-sm text-fail">
           {e}

@@ -26,7 +26,7 @@ Use the golden path: a lead that asks for a 15% discount.
 | 3 | Workflow interprets the pinned definition and schedules the Sales step | `backend/oryn/orchestration/run_workflow.py:548` |
 | 4 | Activity opens one tenant-scoped transaction, loads the agent thread, runs LangGraph | `backend/oryn/orchestration/activities.py`, `backend/oryn/agents/runner.py:63` |
 | 5 | Sales proposes `crm.apply_discount`; the loop evaluates the approval policy and stops with a `PendingAction` | `backend/oryn/agents/graph.py:373` |
-| 6 | Workflow records the approval and waits durably, escalating on timeout | `backend/oryn/orchestration/approval_loop.py:66` |
+| 6 | Workflow records the approval and waits durably, escalating on timeout | `backend/oryn/orchestration/approval_loop.py:69` |
 | 7 | Admin approves; the API flips the row with a compare-and-set, then signals | `backend/oryn/services/approvals.py:150` |
 | 8 | `execute_action` applies the discount with the original idempotency key; Sales resumes and hands off | `backend/oryn/orchestration/run_workflow.py` |
 | 9 | Scheduler books, emails, reports `meeting_booked`; the explicit scheduler step is skipped because the handoff satisfied it | `backend/oryn/orchestration/run_workflow.py:562` |
@@ -62,10 +62,11 @@ rules and harder to explain. LLM self-assessment of risk: not auditable and not 
   function pure) and add one rule and one test row.
 
 ### 2. `next_escalation`: what happens when nobody answers
-`backend/oryn/policies/escalation.py:34`, tests in `backend/tests/policies/test_escalation.py`.
+`backend/oryn/policies/escalation.py:48`, tests in `backend/tests/policies/test_escalation.py`.
 
 **What it does.** On timeout it escalates to the next role up the ladder (operator → admin → owner),
-doubling the wait each time, and auto-rejects once the ladder runs out.
+doubling the wait each time. The last people asked get at least a day (`wait_seconds`), then it auto-rejects.
+A question or a waiting customer has no safe answer, so it never does (`may_lapse`).
 
 **Why it's shaped this way.**
 - It's called **from Temporal workflow code**, which must be deterministic so it can be replayed after a
@@ -76,7 +77,7 @@ doubling the wait each time, and auto-rejects once the ladder runs out.
 
 **Likely question.** *What if a manager approves at the same moment it auto-rejects?* The API's
 compare-and-set means exactly one decision wins. If the human's lands first, `update_approval_status`
-returns "approved" and the workflow honors it (`backend/oryn/orchestration/approval_loop.py:146`).
+returns "approved" and the workflow honors it (`backend/oryn/orchestration/approval_loop.py:179`).
 
 ### 3. `classify_error`: retry or give up
 `backend/oryn/connectors/errors.py:35`, tests in `backend/tests/connectors/test_errors.py`.
@@ -108,7 +109,7 @@ replayable. After approval, the action runs in its own idempotent activity, and 
 its saved thread with the outcome appended as the tool result (`backend/oryn/agents/runner.py:63`).
 
 ### 5. `run_approval_loop`: one durable wait, three callers
-`backend/oryn/orchestration/approval_loop.py:66`. Used by the run workflow, the conversation workflow
+`backend/oryn/orchestration/approval_loop.py:69`. Used by the run workflow, the conversation workflow
 (which replies "checking with a manager" immediately and follows up later) and the MCP action workflow.
 
 ### 6. `tenant_session` and row-level security

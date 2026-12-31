@@ -1,13 +1,14 @@
+import json
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import func, select
+from pydantic import BaseModel, Field, ValidationError, field_validator
+from sqlalchemy import func, select, update
 
 from oryn.api.deps import TenantContext, require_role
-from oryn.builder.check import CheckResult, Finding, check_definition
+from oryn.builder.check import CheckResult, Finding, check_definition, definition_errors
 from oryn.builder.diff import Change, diff_definitions
 from oryn.builder.drafts import draft_workflow
 from oryn.builder.examples import EXAMPLES
@@ -16,21 +17,26 @@ from oryn.builder.preview import PreviewResult, Sample, preview_paths
 from oryn.core.audit import record_audit
 from oryn.core.db import tenant_session
 from oryn.core.tenancy import Role
-from oryn.models import Agent, Event, Run, Workflow, WorkflowVersion
-from oryn.orchestration.client import LazyClient, lazy_temporal_client
-from oryn.services.schedules import ensure_default_schedule, sync
-from oryn.workflows.dsl import WorkflowDefinition, validate_definition
+from oryn.models import Agent, Event, Run, Schedule, User, Workflow, WorkflowVersion
+from oryn.orchestration.client import LazyClient, get_task_queue, lazy_temporal_client
+from oryn.orchestration.templates import TEAM_TEMPLATES, TEMPLATES
+from oryn.services import rehearsals
+from oryn.services.inputs import VersionNumber
+from oryn.services.schedules import ensure_default_schedule, follow_workflow, sync, tenant_timezone
+from oryn.workflows.dsl import WorkflowDefinition
 
 router = APIRouter(prefix="/api/workflows", tags=["workflows"])
+MAX_EXAMPLE = 50_000  # characters, as JSON
 
 
 class DraftIn(BaseModel):
-    text: str
+    text: str = Field(max_length=4000)
     workflow_id: uuid.UUID | None = None  # when drafting a new version of an existing workflow
 
 
 class DraftOut(DraftResult):
     findings: list[Finding] = []
+    explanation: list[str] = []  # the draft read back in plain sentences
 
 
 class CheckIn(BaseModel):
@@ -43,8 +49,33 @@ class PreviewIn(BaseModel):
     limit: int = Field(50, ge=1, le=200)
 
 
+class RehearseSavedIn(BaseModel):
+    example: dict[str, Any]  # what came in
+    if_asked: rehearsals.Answer = "approve"  # what people say to everything they'd have been asked
+
+    @field_validator("example")
+    @classmethod
+    def _short_enough(cls, v: dict[str, Any]) -> dict[str, Any]:
+        if len(json.dumps(v)) > MAX_EXAMPLE:
+            raise ValueError("this example is too long; keep it under 50,000 characters")
+        return v
+
+
+class RehearseIn(RehearseSavedIn):
+    definition: dict[str, Any]
+    workflow_id: uuid.UUID | None = None  # when these are unsaved changes to a workflow
+
+
+class RehearseExampleIn(BaseModel):
+    definition: dict[str, Any]
+
+
+class RehearsalStarted(BaseModel):
+    run_id: uuid.UUID
+
+
 class RollbackIn(BaseModel):
-    version: int = Field(ge=1)
+    version: VersionNumber
 
 
 class VersionDetail(BaseModel):
@@ -65,8 +96,18 @@ class DefinitionIn(BaseModel):
     source_text: str | None = None
 
 
-class EnabledIn(BaseModel):
-    enabled: bool
+class WorkflowPatch(BaseModel):
+    enabled: bool | None = None
+    archived: bool | None = None
+
+
+class ReadyMessage(BaseModel):
+    """A message a step can send as it is. ``{{first_name}}`` and the like are filled in when it's sent."""
+
+    template: str
+    subject: str
+    body: str
+    for_team: bool  # written to people in the workspace, not to a customer
 
 
 class WorkflowOut(BaseModel):
@@ -77,6 +118,7 @@ class WorkflowOut(BaseModel):
     current_version: int | None
     runs_total: int = 0
     updated_at: datetime
+    archived_at: datetime | None = None
 
 
 class VersionOut(BaseModel):
@@ -101,7 +143,7 @@ def _validated(body: DefinitionIn) -> WorkflowDefinition:
         d = WorkflowDefinition.model_validate(body.definition)
     except ValidationError as e:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, {"errors": _messages(e)}) from e
-    if errors := validate_definition(d):
+    if errors := definition_errors(d):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, {"errors": errors})
     return d
 
@@ -123,7 +165,8 @@ async def _detail(s, wid: uuid.UUID) -> WorkflowDetail:
         .all()
     )
     current = next((v for v in versions if v.id == wf.current_version_id), None)
-    runs = (await s.execute(select(func.count()).select_from(Run).where(Run.workflow_id == wid))).scalar_one()
+    mine = (Run.workflow_id == wid, Run.kind != "practice")
+    runs = (await s.execute(select(func.count()).select_from(Run).where(*mine))).scalar_one()
     return WorkflowDetail(
         id=wf.id,
         name=wf.name,
@@ -132,6 +175,7 @@ async def _detail(s, wid: uuid.UUID) -> WorkflowDetail:
         current_version=current.version if current else None,
         runs_total=runs,
         updated_at=wf.updated_at,
+        archived_at=wf.archived_at,
         definition=current.definition if current else None,
         source_text=current.source_text if current else None,
         versions=[
@@ -141,12 +185,17 @@ async def _detail(s, wid: uuid.UUID) -> WorkflowDetail:
 
 
 @router.get("", response_model=list[WorkflowOut])
-async def list_workflows(ctx: TenantContext = Depends(require_role(Role.viewer))) -> list[WorkflowOut]:
+async def list_workflows(
+    archived: bool = False, ctx: TenantContext = Depends(require_role(Role.viewer))
+) -> list[WorkflowOut]:
+    """The workflows in use, or with ``archived`` the ones put away."""
     async with tenant_session(ctx.tenant_id) as s:
-        runs = dict((await s.execute(select(Run.workflow_id, func.count()).group_by(Run.workflow_id))).all())
+        counted = select(Run.workflow_id, func.count()).where(Run.kind != "practice").group_by(Run.workflow_id)
+        runs = dict((await s.execute(counted)).all())
         rows = await s.execute(
             select(Workflow, WorkflowVersion.version)
             .outerjoin(WorkflowVersion, WorkflowVersion.id == Workflow.current_version_id)
+            .where(Workflow.archived_at.is_not(None) if archived else Workflow.archived_at.is_(None))
             .order_by(Workflow.name)
         )
         return [
@@ -158,6 +207,7 @@ async def list_workflows(ctx: TenantContext = Depends(require_role(Role.viewer))
                 current_version=v,
                 runs_total=runs.get(w.id, 0),
                 updated_at=w.updated_at,
+                archived_at=w.archived_at,
             )
             for w, v in rows
         ]
@@ -168,17 +218,29 @@ async def examples(ctx: TenantContext = Depends(require_role(Role.viewer))) -> l
     return EXAMPLES
 
 
+@router.get("/messages", response_model=list[ReadyMessage])
+async def ready_messages(ctx: TenantContext = Depends(require_role(Role.viewer))) -> list[ReadyMessage]:
+    """The ready-made messages a 'send an email or text' step can use."""
+    return [
+        ReadyMessage(template=name, subject=subject, body=body, for_team=name in TEAM_TEMPLATES)
+        for name, (subject, body) in TEMPLATES.items()
+    ]
+
+
 @router.post("/draft", response_model=DraftOut)
 async def draft(body: DraftIn, ctx: TenantContext = Depends(require_role(Role.admin))) -> DraftOut:
     async with tenant_session(ctx.tenant_id) as s:
         rows = await s.execute(select(Agent.key, Agent.name, Agent.description).order_by(Agent.name))
         agents = [(k, n, d) for k, n, d in rows]
-    result = await draft_workflow(body.text, agents=agents)
+        me = (await s.execute(select(User.email).where(User.id == ctx.user_id))).scalar_one_or_none()
+    result = await draft_workflow(body.text, agents=agents, me=me)
     out = DraftOut(**result.model_dump())
     out.definition = result.definition
     if result.definition is not None and not result.errors:
         async with tenant_session(ctx.tenant_id) as s:
-            out.findings = (await check_definition(s, result.definition, body.workflow_id)).findings
+            tz = await tenant_timezone(s, ctx.tenant_id)
+            checked = await check_definition(s, result.definition, body.workflow_id, tz)
+        out.findings, out.explanation = checked.findings, checked.explanation
     return out
 
 
@@ -190,7 +252,7 @@ async def check(body: CheckIn, ctx: TenantContext = Depends(require_role(Role.vi
     except ValidationError as e:
         return CheckResult(errors=_messages(e))
     async with tenant_session(ctx.tenant_id) as s:
-        return await check_definition(s, d, body.workflow_id)
+        return await check_definition(s, d, body.workflow_id, await tenant_timezone(s, ctx.tenant_id))
 
 
 @router.post("/preview", response_model=PreviewResult)
@@ -228,6 +290,59 @@ async def preview(body: PreviewIn, ctx: TenantContext = Depends(require_role(Rol
         for e in events
     ]
     return preview_paths(d, samples)
+
+
+async def _rehearse(
+    ctx: TenantContext,
+    temporal: LazyClient,
+    d: WorkflowDefinition,
+    body: RehearseSavedIn,
+    workflow_id: uuid.UUID | None,
+) -> RehearsalStarted:
+    async with tenant_session(ctx.tenant_id) as s:
+        inp = rehearsals.begin(s, ctx.tenant_id, ctx.user_id, d, body.example, body.if_asked, workflow_id)
+        about = {"name": d.name, "run_id": str(inp.run_id), "if_asked": body.if_asked}
+        await record_audit(s, ctx, "workflow.rehearsed", "workflow", workflow_id, after=about)
+    if not await rehearsals.start(temporal, inp, get_task_queue()):
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "The rehearsal couldn't start. Try again in a minute.")
+    return RehearsalStarted(run_id=inp.run_id)
+
+
+@router.post("/rehearse", response_model=RehearsalStarted, status_code=202)
+async def rehearse(
+    body: RehearseIn,
+    ctx: TenantContext = Depends(require_role(Role.admin)),
+    temporal: LazyClient = Depends(lazy_temporal_client),
+) -> RehearsalStarted:
+    """Run a workflow that isn't saved yet on an example. It reads real data and decides for real, but sends, books,
+    changes, remembers and counts nothing, and asks nobody."""
+    d = _validated(DefinitionIn(definition=body.definition))
+    if body.workflow_id:
+        async with tenant_session(ctx.tenant_id) as s:
+            await _workflow(s, body.workflow_id)
+    return await _rehearse(ctx, temporal, d, body, body.workflow_id)
+
+
+@router.post("/rehearse/example", response_model=rehearsals.ExampleOut)
+async def rehearsal_example(
+    body: RehearseExampleIn, ctx: TenantContext = Depends(require_role(Role.admin))
+) -> rehearsals.ExampleOut:
+    """Something to rehearse this workflow on: an invented example, and recent real events to pick instead."""
+    d = _validated(DefinitionIn(definition=body.definition))
+    async with tenant_session(ctx.tenant_id) as s:
+        return await rehearsals.example(s, ctx.tenant_id, d)
+
+
+@router.get("/rehearsals/{run_id}", response_model=rehearsals.RehearsalOut)
+async def rehearsal(
+    run_id: uuid.UUID, ctx: TenantContext = Depends(require_role(Role.viewer))
+) -> rehearsals.RehearsalOut:
+    """What each step did or would have done, so far if it's still running."""
+    async with tenant_session(ctx.tenant_id) as s:
+        found = await rehearsals.result(s, ctx.tenant_id, run_id)
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "rehearsal not found")
+    return found
 
 
 @router.get("/{workflow_id}", response_model=WorkflowDetail)
@@ -282,8 +397,10 @@ async def _version(s, workflow_id: uuid.UUID, version: int) -> WorkflowVersion:
 
 async def _add_version(
     s, ctx: TenantContext, wf: Workflow, d: WorkflowDefinition, source_text: str | None, action: str, **audit
-) -> WorkflowVersion:
-    """Append a version and make it current. History is never rewritten, even by a rollback."""
+) -> list[Schedule]:
+    """Append a version and make it current. History is never rewritten, even by a rollback.
+    Returns the schedules that changed with it, to be synced once this is committed."""
+    _in_use(wf)
     dumped = d.model_dump(mode="json", by_alias=True)
     current = await s.get(WorkflowVersion, wf.current_version_id) if wf.current_version_id else None
     if current is not None and WorkflowDefinition.model_validate(current.definition) == d:
@@ -301,10 +418,16 @@ async def _add_version(
     )
     s.add(v)
     await s.flush()
+    previous_id, was_called = wf.current_version_id, wf.name
     wf.current_version_id, wf.name, wf.trigger_event = v.id, d.name, d.trigger.event
     await record_audit(s, ctx, action, "workflow", wf.id, after={"version": v.version, **audit})
     await s.flush()
-    return v
+    return await follow_workflow(s, ctx.tenant_id, wf, previous_id, was_called)
+
+
+def _in_use(wf: Workflow) -> None:
+    if wf.archived_at is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "This workflow is archived. Bring it back first.")
 
 
 async def _workflow(s, workflow_id: uuid.UUID) -> Workflow:
@@ -312,6 +435,25 @@ async def _workflow(s, workflow_id: uuid.UUID) -> Workflow:
     if wf is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "workflow not found")
     return wf
+
+
+@router.post("/{workflow_id}/rehearse", response_model=RehearsalStarted, status_code=202)
+async def rehearse_saved(
+    workflow_id: uuid.UUID,
+    body: RehearseSavedIn,
+    ctx: TenantContext = Depends(require_role(Role.admin)),
+    temporal: LazyClient = Depends(lazy_temporal_client),
+) -> RehearsalStarted:
+    """The same for a saved workflow, on its current version. It doesn't have to be turned on."""
+    async with tenant_session(ctx.tenant_id) as s:
+        wf = await _workflow(s, workflow_id)
+        if wf.archived_at is not None:
+            raise HTTPException(status.HTTP_409_CONFLICT, f"{wf.name} is archived. Bring it back to rehearse it.")
+        current = await s.get(WorkflowVersion, wf.current_version_id) if wf.current_version_id else None
+        if current is None:
+            raise HTTPException(status.HTTP_409_CONFLICT, f"{wf.name} has no saved version to rehearse yet.")
+        d = _validated(DefinitionIn(definition=current.definition))
+    return await _rehearse(ctx, temporal, d, body, workflow_id)
 
 
 @router.post("/{workflow_id}/versions", response_model=WorkflowDetail, status_code=201)
@@ -324,17 +466,16 @@ async def new_version(
     d = _validated(body)
     async with tenant_session(ctx.tenant_id) as s:
         wf = await _workflow(s, workflow_id)
-        await _add_version(s, ctx, wf, d, body.source_text, "workflow.versioned")
-        sched = await ensure_default_schedule(s, ctx.tenant_id, wf)
+        schedules = await _add_version(s, ctx, wf, d, body.source_text, "workflow.versioned")
         detail = await _detail(s, wf.id)
-    if sched is not None:
+    for sched in schedules:
         await sync(await temporal(), sched)
     return detail
 
 
 @router.get("/{workflow_id}/versions/{version}", response_model=VersionDetail)
 async def get_version(
-    workflow_id: uuid.UUID, version: int, ctx: TenantContext = Depends(require_role(Role.viewer))
+    workflow_id: uuid.UUID, version: VersionNumber, ctx: TenantContext = Depends(require_role(Role.viewer))
 ) -> VersionDetail:
     async with tenant_session(ctx.tenant_id) as s:
         await _workflow(s, workflow_id)
@@ -347,8 +488,8 @@ async def get_version(
 @router.get("/{workflow_id}/diff", response_model=DiffOut)
 async def diff(
     workflow_id: uuid.UUID,
-    from_version: int | None = None,
-    to_version: int | None = None,
+    from_version: VersionNumber | None = None,
+    to_version: VersionNumber | None = None,
     ctx: TenantContext = Depends(require_role(Role.viewer)),
 ) -> DiffOut:
     """What changed between two versions (by default, the previous one and the current one)."""
@@ -369,29 +510,49 @@ async def diff(
 
 @router.post("/{workflow_id}/rollback", response_model=WorkflowDetail, status_code=201)
 async def rollback(
-    workflow_id: uuid.UUID, body: RollbackIn, ctx: TenantContext = Depends(require_role(Role.admin))
+    workflow_id: uuid.UUID,
+    body: RollbackIn,
+    ctx: TenantContext = Depends(require_role(Role.admin)),
+    temporal: LazyClient = Depends(lazy_temporal_client),
 ) -> WorkflowDetail:
     """Make an earlier version current again, as a new version. Runs in progress keep theirs."""
     async with tenant_session(ctx.tenant_id) as s:
         wf = await _workflow(s, workflow_id)
         old = await _version(s, workflow_id, body.version)
         d = WorkflowDefinition.model_validate(old.definition)
-        await _add_version(
+        schedules = await _add_version(
             s, ctx, wf, d, f"Rolled back to version {old.version}.", "workflow.rolled_back", restored=old.version
         )
-        return await _detail(s, wf.id)
+        detail = await _detail(s, wf.id)
+    for sched in schedules:
+        await sync(await temporal(), sched)
+    return detail
 
 
 @router.patch("/{workflow_id}", response_model=WorkflowDetail)
-async def set_enabled(workflow_id: uuid.UUID, body: EnabledIn, ctx: TenantContext = Depends(require_role(Role.admin))):
+async def update_workflow(
+    workflow_id: uuid.UUID, body: WorkflowPatch, ctx: TenantContext = Depends(require_role(Role.admin))
+):
+    """Turn a workflow on or off, or put it away. Archiving turns it off; bringing it back leaves it off,
+    so nothing starts until someone says so."""
     async with tenant_session(ctx.tenant_id) as s:
-        wf = await s.get(Workflow, workflow_id)
-        if wf is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "workflow not found")
-        before = wf.enabled
-        wf.enabled = body.enabled
-        await record_audit(
-            s, ctx, "workflow.toggled", "workflow", wf.id, {"enabled": before}, {"enabled": body.enabled}
-        )
+        wf = await _workflow(s, workflow_id)
+        if body.archived is not None and body.archived != (wf.archived_at is not None):
+            wf.archived_at = datetime.now(UTC) if body.archived else None
+            wf.enabled = False
+            action = "workflow.archived" if body.archived else "workflow.restored"
+            await record_audit(s, ctx, action, "workflow", wf.id, after={"name": wf.name})
+        if body.enabled is not None and body.enabled != wf.enabled:
+            if body.enabled:
+                _in_use(wf)
+                # "Didn't run: its workflow is off" stops being true now, not at the next run.
+                await s.execute(
+                    update(Schedule)
+                    .where(Schedule.workflow_id == wf.id, Schedule.last_outcome == "workflow_off")
+                    .values(last_outcome=None)
+                )
+            wf.enabled = body.enabled
+            before, after = {"enabled": not body.enabled}, {"enabled": body.enabled}
+            await record_audit(s, ctx, "workflow.toggled", "workflow", wf.id, before, after)
         await s.flush()
         return await _detail(s, wf.id)

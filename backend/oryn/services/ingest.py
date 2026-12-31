@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select, true
+from sqlalchemy import func, select, true
 from sqlalchemy.dialects.postgresql import insert
 from temporalio.client import Client
 from temporalio.common import WorkflowIDReusePolicy
@@ -31,10 +31,15 @@ class IngestResult:
     event_id: uuid.UUID
     created: bool
     run_ids: list[uuid.UUID]
+    listening: int  # workflows switched on for this type of event, whether or not their filter let it in
 
 
-def _title(name: str, payload: dict[str, Any]) -> str:
-    who = payload.get("name") or payload.get("company") or payload.get("email") or payload.get("subject")
+def who_from(payload: dict[str, Any]) -> str:
+    return str(payload.get("name") or payload.get("company") or payload.get("email") or payload.get("subject") or "")
+
+
+def run_title(name: str, payload: dict[str, Any]) -> str:
+    who = who_from(payload)
     return f"{name} for {who}" if who else name
 
 
@@ -47,6 +52,7 @@ async def ingest_event(
     idempotency_key: str,
     *,
     started_by_user_id: uuid.UUID | None = None,
+    started_by_api_key_id: uuid.UUID | None = None,
     time_offset_seconds: float = 0,
     time_scale: float = 1.0,
     task_queue: str | None = None,
@@ -56,7 +62,13 @@ async def ingest_event(
     run's own workflow without waking every other workflow that listens for the same event type."""
     now = datetime.now(UTC) + timedelta(seconds=time_offset_seconds)
     to_start: list[tuple[Run, RunInput]] = []
+    listens = (
+        Workflow.trigger_event == type_,
+        Workflow.enabled.is_(True),
+        Workflow.id == only_workflow_id if only_workflow_id else true(),
+    )
     async with tenant_session(tenant_id) as s:
+        listening = (await s.execute(select(func.count()).select_from(Workflow).where(*listens))).scalar_one()
         event_id = (
             await s.execute(
                 insert(Event)
@@ -101,7 +113,7 @@ async def ingest_event(
                         )
                     )
             if not to_start:
-                return IngestResult(existing.id, False, [r.id for r in runs])
+                return IngestResult(existing.id, False, [r.id for r in runs], listening)
             event_id, created, all_run_ids = existing.id, False, [r.id for r in runs]
         else:
             created, all_run_ids = True, []
@@ -110,11 +122,7 @@ async def ingest_event(
             rows = await s.execute(
                 select(Workflow, WorkflowVersion)
                 .join(WorkflowVersion, WorkflowVersion.id == Workflow.current_version_id)
-                .where(
-                    Workflow.trigger_event == type_,
-                    Workflow.enabled.is_(True),
-                    Workflow.id == only_workflow_id if only_workflow_id else true(),
-                )
+                .where(*listens)
             )
             for wf, ver in rows:
                 definition = WorkflowDefinition.model_validate(ver.definition)
@@ -126,11 +134,12 @@ async def ingest_event(
                     workflow_id=wf.id,
                     workflow_version_id=ver.id,
                     kind="workflow",
-                    title=_title(wf.name, payload)[:300],
+                    title=run_title(wf.name, payload)[:300],
                     temporal_workflow_id=f"{tenant_id}:{wf.id}:{event_id}",
                     status=RunStatus.running,
                     trigger_event_id=event_id,
                     started_by_user_id=started_by_user_id,
+                    started_by_api_key_id=started_by_api_key_id,
                     started_at=now,
                 )
                 s.add(run)
@@ -175,4 +184,4 @@ async def ingest_event(
                     r.status, r.error, r.ended_at = RunStatus.failed, f"could not start: {e}", datetime.now(UTC)
             continue
         await bus.publish(LiveEvent(type="run.started", tenant_id=tenant_id, run_id=run.id, data={"title": run.title}))
-    return IngestResult(event_id, created, all_run_ids or [r.id for r, _ in to_start])
+    return IngestResult(event_id, created, all_run_ids or [r.id for r, _ in to_start], listening)

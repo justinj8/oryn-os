@@ -1,10 +1,11 @@
+import type { Cadence } from "@/components/schedules/CadencePicker";
 import { cx } from "@/components/ui";
 
 type FailurePolicy = { then?: "stop" | "ask" | "skip" | "goto"; retries?: number; goto?: string | null };
 type Step = { id: string; type: string; next?: string | null; then?: string; else?: string; on_failure?: FailurePolicy | null; [k: string]: unknown };
 export type Definition = {
   name: string;
-  trigger: { event: string; filter?: Record<string, unknown> };
+  trigger: { event: string; filter?: Record<string, unknown>; cadence?: Cadence | null };
   steps: Step[];
   policies?: { on_failure?: FailurePolicy; [k: string]: unknown };
 };
@@ -40,8 +41,10 @@ function describe(s: Step): [string, string] {
       const sec = Number(s.seconds);
       return ["Wait", sec >= 86400 ? `${sec / 86400} day(s)` : sec >= 3600 ? `${sec / 3600} hour(s)` : `${sec}s`];
     }
-    case "notify":
-      return [`Send ${s.channel === "sms" ? "text" : "email"}`, String(s.template ?? "").replace(/_/g, " ")];
+    case "notify": {
+      const team = { "role:owner": " to owners", "role:admin": " to admins", "role:operator": " to managers", "role:viewer": " to viewers" }[String(s.to)] ?? "";
+      return [`Send ${s.channel === "sms" ? "text" : "email"}${team}`, String(s.message ?? String(s.template ?? "").replace(/_/g, " "))];
+    }
     case "parallel":
       return ["In parallel", `${(s.branches as unknown[])?.length ?? 0} agents`];
     default:
@@ -112,7 +115,7 @@ export function WorkflowGraph({ definition, onSelect, selected }: { definition: 
     <div className="overflow-x-auto">
       <svg width={width} height={height} role="img" aria-label={`Workflow graph: ${definition.name}`} className="mx-auto block">
         <text x={width / 2} y={18} textAnchor="middle" className="fill-[var(--ink-3)] text-[12px]">
-          When {definition.trigger.event}
+          {definition.trigger.event.startsWith("schedule.") ? "On its days and times" : `When ${definition.trigger.event}`}
         </text>
         <line x1={width / 2} y1={24} x2={width / 2} y2={40} stroke="var(--ink-3)" />
         {edges.map((e, i) => {

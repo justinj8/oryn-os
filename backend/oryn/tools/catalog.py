@@ -1,13 +1,14 @@
 """Business tools agents can call. Risk levels drive the approval policy."""
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 from oryn.connectors.base import ContactIn, DealIn, Slot
+from oryn.core.times import said
 from oryn.models import ConnectorKind
 from oryn.tools.registry import RiskLevel, ToolContext, ToolRegistry, ToolSpec
 
@@ -18,6 +19,11 @@ def _dump(m: Any) -> Any:
     if isinstance(m, list):
         return [_dump(x) for x in m]
     return m
+
+
+def _when(ctx: ToolContext, at: datetime) -> str:
+    """How to say a time to a customer."""
+    return said(at, ctx.connectors.calendar.tz)
 
 
 # ---------- input models
@@ -38,10 +44,25 @@ class FindSlotsIn(BaseModel):
     duration_min: int = Field(30, ge=15, le=240)
     within_days: int = Field(5, ge=1, le=30)
     prefer: Literal["morning", "afternoon", "any"] = "any"
+    day: date | None = Field(None, description="Only this day, when the customer asked for one (YYYY-MM-DD)")
 
 
 class EmptyIn(BaseModel):
     pass
+
+
+# What db.query can read, and the columns worth knowing. A test checks it against the database's own grants.
+WAREHOUSE = {
+    "sb_contacts": "id, name, email, phone, company, status, source, created_at",
+    "sb_deals": "id, contact_id, title, amount_usd, stage, discount_pct, created_at",
+    "sb_calendar_events": "id, contact_id, title, starts_at, ends_at, status (confirmed or cancelled), "
+    "kind (booking or block)",
+    "sb_messages": "id, conversation_id, channel (email, sms, voice, chat or api), direction (in or out), to_addr, "
+    "from_addr, subject, body, sent_at",
+    "sb_invoices": "id, contact_id, number, amount_usd, status (open, paid or refunded), due_date, refunded_usd",
+    "sb_tickets": "id, contact_id, subject, body, status, priority, created_at",
+    "sb_documents": "id, title, body",
+}
 
 
 class QueryIn(BaseModel):
@@ -123,7 +144,8 @@ async def list_deals(ctx: ToolContext, a: ListDealsIn) -> dict:
 
 
 async def find_slots(ctx: ToolContext, a: FindSlotsIn) -> dict:
-    return {"slots": _dump(await ctx.connectors.calendar.find_slots(a.duration_min, a.within_days, a.prefer))}
+    slots = await ctx.connectors.calendar.find_slots(a.duration_min, a.within_days, a.prefer, a.day)
+    return {"slots": [_dump(s) | {"when": _when(ctx, s.starts_at)} for s in slots]}
 
 
 async def list_overdue(ctx: ToolContext, a: EmptyIn) -> dict:
@@ -162,7 +184,7 @@ async def book(ctx: ToolContext, a: BookIn) -> dict:
     b = await ctx.connectors.calendar.book(
         Slot(starts_at=a.starts_at, ends_at=a.ends_at), a.title, a.contact_id, ctx.idempotency_key
     )
-    return _dump(b)
+    return _dump(b) | {"when": _when(ctx, b.starts_at)}
 
 
 async def cancel(ctx: ToolContext, a: CancelIn) -> dict:
@@ -204,7 +226,8 @@ def register_catalog(reg: ToolRegistry) -> None:
     add("crm.list_deals", "List deals, optionally for one contact.", ListDealsIn, list_deals, R.low, False, K.crm)
     add(
         "calendar.find_slots",
-        "Find open appointment slots in business hours.",
+        "Find open appointment slots in business hours: the next ones, or those on one day. "
+        "Tell the customer the time as `when` says it; that is local time.",
         FindSlotsIn,
         find_slots,
         R.low,
@@ -214,7 +237,9 @@ def register_catalog(reg: ToolRegistry) -> None:
     add("billing.list_overdue", "List overdue open invoices.", EmptyIn, list_overdue, R.low, False, K.billing)
     add(
         "db.query",
-        "Run a read-only SQL query against the internal data warehouse.",
+        "Look things up in the business's own records with a read-only SQL query.\n"
+        "One Postgres SELECT; write values as :name and put them in params. The tables:\n"
+        + "\n".join(f"- {table}: {columns}" for table, columns in WAREHOUSE.items()),
         QueryIn,
         db_query,
         R.low,
@@ -226,7 +251,16 @@ def register_catalog(reg: ToolRegistry) -> None:
     add("crm.upsert_contact", "Create or update a contact.", ContactIn, upsert_contact, R.medium, True, K.crm)
     add("crm.add_note", "Add a note to a contact.", AddNoteIn, add_note, R.medium, True, K.crm)
     add("crm.create_deal", "Create a sales deal for a contact.", CreateDealIn, create_deal, R.medium, True, K.crm)
-    add("calendar.book", "Book an appointment in an open slot.", BookIn, book, R.medium, True, K.calendar)
+    add(
+        "calendar.book",
+        "Book an appointment in an open slot. If the slot is no longer available, someone else just took it: "
+        "look for slots again and offer or book another time.",
+        BookIn,
+        book,
+        R.medium,
+        True,
+        K.calendar,
+    )
     add("calendar.cancel", "Cancel a booked appointment.", CancelIn, cancel, R.medium, True, K.calendar)
     add("messaging.send_email", "Send an email.", SendEmailIn, send_email, R.medium, True, K.email)
     add("messaging.send_sms", "Send an SMS.", SendSmsIn, send_sms, R.medium, True, K.sms)

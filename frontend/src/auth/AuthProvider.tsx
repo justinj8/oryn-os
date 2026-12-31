@@ -1,10 +1,14 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { api, setAuth, setUnauthorizedHandler, type S } from "@/api/client";
+import { api, DEMO, getAuth, setAuth, setUnauthorizedHandler, type S } from "@/api/client";
 import { load, save } from "./storage";
 
 type Membership = S["MembershipOut"];
-type Role = "viewer" | "operator" | "admin" | "owner";
+export type Role = "viewer" | "operator" | "admin" | "owner";
 const RANK: Record<Role, number> = { viewer: 0, operator: 1, admin: 2, owner: 3 };
+
+type Session = S["SessionOut"];
+type Saved = { user: S["UserOut"]; memberships: Membership[] };
 
 type AuthState = {
   token: string | null;
@@ -13,6 +17,10 @@ type AuthState = {
   tenant: Membership | null;
   role: Role | null;
   login: (email: string, password: string) => Promise<void>;
+  /** Signs in with a session the API gave us, opening this workspace if they belong to it. */
+  begin: (session: Session, tenantId?: string | null) => void;
+  /** Carries on with a new token, after a change of password ended the old one. */
+  renew: (token: string) => void;
   logout: () => void;
   setTenant: (tenantId: string) => void;
   can: (minimum: Role) => boolean;
@@ -21,43 +29,98 @@ type AuthState = {
 const Ctx = createContext<AuthState | null>(null);
 const K = { token: "oryn.token", tenant: "oryn.tenant", session: "oryn.session" };
 
+function savedSession(): Saved | null {
+  const raw = load(K.session);
+  try {
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const qc = useQueryClient();
   const [token, setToken] = useState<string | null>(() => load(K.token));
-  const [session, setSession] = useState<{ user: S["UserOut"]; memberships: Membership[] } | null>(() => {
-    const raw = load(K.session);
-    try {
-      return raw ? JSON.parse(raw) : null;
-    } catch {
-      return null;
-    }
-  });
+  const [session, setSession] = useState<Saved | null>(savedSession);
   const [tenantId, setTenantId] = useState<string | null>(() => load(K.tenant));
   setAuth({ token, tenantId });
 
-  const logout = useCallback(() => {
+  // Nothing one person loaded may be there for the next one, so whatever is cached goes with them.
+  const leave = useCallback(() => {
+    setAuth({ token: null, tenantId: null });
+    qc.clear();
     setToken(null);
     setSession(null);
     setTenantId(null);
-    setAuth({ token: null, tenantId: null });
+  }, [qc]);
+
+  const logout = useCallback(() => {
+    leave();
     [K.token, K.tenant, K.session].forEach((k) => save(k, null));
-  }, []);
+  }, [leave]);
 
   useEffect(() => {
-    setUnauthorizedHandler(logout);
-    return () => setUnauthorizedHandler(null);
-  }, [logout]);
+    // Another tab signed out, signed in again or changed the password: carry on from there.
+    const follow = () => {
+      const newer = load(K.token);
+      if (newer === token) return;
+      if (!newer) return leave();
+      const saved = savedSession();
+      // The other tab may be in another workspace; this one stays where it is if it can.
+      const stays = saved?.memberships.some((m) => m.tenant_id === tenantId);
+      const place = stays ? tenantId : load(K.tenant);
+      setAuth({ token: newer, tenantId: place });
+      if (saved?.user.id !== session?.user.id || place !== tenantId) qc.clear();
+      setToken(newer);
+      setSession(saved);
+      setTenantId(place);
+    };
+    const onStorage = (e: StorageEvent) => (e.key === K.token || e.key === null) && follow();
+    setUnauthorizedHandler(() => (load(K.token) === token ? logout() : follow()));
+    window.addEventListener("storage", onStorage);
+    return () => {
+      setUnauthorizedHandler(null);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [leave, logout, qc, token, session, tenantId]);
 
-  const login = useCallback(async (email: string, password: string) => {
-    const s = await api.post<S["SessionOut"]>("/api/auth/login", { email, password });
-    const first = s.memberships[0]?.tenant_id ?? null;
-    const keep = s.memberships.some((m) => m.tenant_id === load(K.tenant)) ? load(K.tenant) : first;
+  // Roles and workspaces may have changed since this browser last signed in.
+  useEffect(() => {
+    const asked = load(K.token);
+    if (!asked || DEMO) return;
+    api
+      .get<Session>("/api/auth/me")
+      .then(({ user, memberships }) => {
+        if (!user || !memberships || getAuth().token !== asked) return;
+        setSession({ user, memberships });
+        save(K.session, JSON.stringify({ user, memberships }));
+        setTenantId((now) => (memberships.some((m) => m.tenant_id === now) ? now : (memberships[0]?.tenant_id ?? null)));
+      })
+      .catch(() => {});
+  }, []);
+
+  const begin = useCallback((s: Session, tenantId?: string | null) => {
+    const wanted = tenantId ?? load(K.tenant);
+    const keep = s.memberships.some((m) => m.tenant_id === wanted) ? wanted : (s.memberships[0]?.tenant_id ?? null);
     setAuth({ token: s.access_token, tenantId: keep });
+    qc.clear();
     setToken(s.access_token);
     setSession({ user: s.user, memberships: s.memberships });
     setTenantId(keep);
-    save(K.token, s.access_token);
     save(K.session, JSON.stringify({ user: s.user, memberships: s.memberships }));
     save(K.tenant, keep);
+    save(K.token, s.access_token); // last: other tabs read the rest when they hear of it
+  }, [qc]);
+
+  const login = useCallback(
+    async (email: string, password: string) => begin(await api.post<Session>("/api/auth/login", { email, password })),
+    [begin],
+  );
+
+  const renew = useCallback((next: string) => {
+    setAuth({ token: next });
+    setToken(next);
+    save(K.token, next);
   }, []);
 
   const setTenant = useCallback((id: string) => {
@@ -77,11 +140,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       tenant,
       role,
       login,
+      begin,
+      renew,
       logout,
       setTenant,
       can: (minimum: Role) => role !== null && RANK[role] >= RANK[minimum],
     };
-  }, [token, session, tenantId, login, logout, setTenant]);
+  }, [token, session, tenantId, login, begin, renew, logout, setTenant]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

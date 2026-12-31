@@ -18,7 +18,7 @@ Design choices worth defending:
 from dataclasses import dataclass
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
 
 from oryn.core.tenancy import Role
 from oryn.models import Autonomy
@@ -30,6 +30,19 @@ class WorkflowPolicies(BaseModel):
     refund_usd_over: float = 200
     admin_refund_usd_over: float = 500
     owner_amount_usd_over: float = 5000
+    # Who decides a discount or refund past the lines above, when it should be someone more senior
+    # than the rules already ask for. They only ever raise the bar.
+    discount_role: Role | None = None
+    refund_role: Role | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_roles(self, handler: SerializerFunctionWrapHandler):
+        data = handler(self)
+        if isinstance(data, dict):
+            for optional in ("discount_role", "refund_role"):
+                if data.get(optional) is None:
+                    data.pop(optional, None)
+        return data
 
 
 @dataclass(frozen=True)
@@ -75,6 +88,10 @@ def _fmt(x: float) -> str:
     return f"{x:,.0f}" if float(x).is_integer() else f"{x:,.2f}"
 
 
+def _stricter(a: Role, b: Role | None) -> Role:
+    return b if b is not None and b.rank > a.rank else a
+
+
 def evaluate_approval(action: ProposedAction, autonomy: Autonomy, policies: WorkflowPolicies) -> ApprovalRequirement:
     if not action.side_effect:
         return NOT_REQUIRED
@@ -89,30 +106,32 @@ def evaluate_approval(action: ProposedAction, autonomy: Autonomy, policies: Work
             role = minimum
 
     if autonomy is Autonomy.suggest:
-        need(Role.operator, "agent autonomy is 'suggest'")
+        need(Role.operator, "this agent asks before everything it does")
     elif autonomy is Autonomy.act_with_approval and action.risk is not RiskLevel.low:
-        need(Role.operator, f"agent autonomy requires approval for {action.risk.value}-risk actions")
+        need(Role.operator, "this agent asks before changes like this one")
 
     if action.risk is RiskLevel.high:
-        need(Role.operator, f"{action.tool} is a high-risk action")
+        need(Role.operator, "an action like this always needs a person")
 
     if action.percent is not None and action.percent > policies.discount_pct_over:
-        need(Role.operator, f"discount {action.percent:g}% exceeds {policies.discount_pct_over:g}% policy")
+        need(
+            _stricter(Role.operator, policies.discount_role),
+            f"a discount of {action.percent:g}% is over the {policies.discount_pct_over:g}% limit",
+        )
 
     if action.amount_usd is not None and "refund" in action.tool:
         if action.amount_usd > policies.admin_refund_usd_over:
-            need(
-                Role.admin,
-                f"refund ${_fmt(action.amount_usd)} exceeds ${_fmt(policies.admin_refund_usd_over)} admin threshold",
-            )
+            who = _stricter(Role.admin, policies.refund_role)
+            limit = _fmt(policies.admin_refund_usd_over)
+            need(who, f"a refund over ${limit} needs {'an owner' if who is Role.owner else 'an admin'}")
         elif action.amount_usd > policies.refund_usd_over:
-            need(Role.operator, f"refund ${_fmt(action.amount_usd)} exceeds ${_fmt(policies.refund_usd_over)} policy")
+            need(
+                _stricter(Role.operator, policies.refund_role),
+                f"a refund of ${_fmt(action.amount_usd)} is over the ${_fmt(policies.refund_usd_over)} limit",
+            )
 
     if action.amount_usd is not None and action.amount_usd > policies.owner_amount_usd_over:
-        need(
-            Role.owner,
-            f"amount ${_fmt(action.amount_usd)} exceeds ${_fmt(policies.owner_amount_usd_over)} owner threshold",
-        )
+        need(Role.owner, f"anything over ${_fmt(policies.owner_amount_usd_over)} needs an owner")
 
     if role is None:
         return NOT_REQUIRED

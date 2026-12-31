@@ -46,8 +46,24 @@ async function demo<T>(method: string, path: string, query?: Query, body?: unkno
   try {
     return (await demoRequest(method, path, query, body)) as T;
   } catch (e) {
-    if (e instanceof DemoError) throw new ApiError(e.status, e.detail);
+    if (e instanceof DemoError) {
+      if (e.status === 401 && auth.token) onUnauthorized?.();
+      throw new ApiError(e.status, e.detail);
+    }
     throw e;
+  }
+}
+
+const UNREACHABLE = "The server couldn't be reached. Check your connection and try again.";
+
+/** A body that isn't JSON came from something in between (a proxy's error page) or from a server that broke. */
+function parse(res: Response, text: string): unknown {
+  if (!text) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    const broke = res.status === 500;
+    throw new ApiError(res.ok ? 502 : res.status, broke ? "Something went wrong on the server. Try again in a moment." : UNREACHABLE);
   }
 }
 
@@ -63,18 +79,21 @@ async function request<T>(method: string, path: string, opts: { query?: Query; b
     : "";
   const headers: Record<string, string> = { Accept: "application/json", ...opts.headers };
   if (opts.body !== undefined) headers["Content-Type"] = "application/json";
-  if (auth.token) headers.Authorization = `Bearer ${auth.token}`;
+  const sentAs = auth.token;
+  if (sentAs) headers.Authorization = `Bearer ${sentAs}`;
   if (auth.tenantId) headers["X-Tenant-Id"] = auth.tenantId;
   const res = await fetch(path + (qs === "?" ? "" : qs), {
     method,
     headers,
     body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+  }).catch(() => {
+    throw new ApiError(0, UNREACHABLE);
   });
   if (res.status === 204) return undefined as T;
-  const text = await res.text();
-  const data = text ? JSON.parse(text) : undefined;
+  // A refused token only ends the session if it is still the one in use: a new password replaces it while requests are out.
+  if (res.status === 401 && sentAs && sentAs === auth.token) onUnauthorized?.();
+  const data = parse(res, await res.text()) as { detail?: unknown } | undefined;
   if (!res.ok) {
-    if (res.status === 401 && auth.token) onUnauthorized?.();
     throw new ApiError(res.status, data?.detail ?? data);
   }
   return data as T;

@@ -1,9 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Ban, CalendarClock, ChevronRight, Clock, Hand, Hourglass, Repeat, Video, Zap } from "lucide-react";
+import { Ban, CalendarClock, ChevronRight, Clock, Hand, Hourglass, Pause, Repeat, Video, Zap } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
+import { useAgents } from "@/components/agents/form";
 import { MetricChart } from "@/components/charts/MetricChart";
 import { Sparkline } from "@/components/charts/Sparkline";
 import { ActivityList, useActivity } from "@/components/chrome/Popovers";
@@ -11,9 +12,11 @@ import { RunRoute } from "@/components/runs/RouteBoard";
 import { Button, cx, DeltaText, Empty, ErrorNote, PageHeader, Segmented, Skeleton, StatusDot, Tag, type Delta } from "@/components/ui";
 import { useToast } from "@/components/ui/toast";
 import { useNow } from "@/hooks/useNow";
+import { useWaiting } from "@/hooks/useWaiting";
 import { changeOf, pointsOf } from "@/lib/deltas";
 import { cost, duration, num, pct, usd } from "@/lib/format";
 import { PRESETS } from "@/lib/presets";
+import { waitingWords } from "@/lib/status";
 
 type Metric = "value" | "runs" | "completion" | "cost";
 
@@ -25,7 +28,7 @@ function greeting(now = new Date()) {
 const B = ({ children }: { children: ReactNode }) => <span className="font-semibold text-ink">{children}</span>;
 
 /** A tab that is also a figure: label, value and its change. Picking it puts its series in the chart. */
-function MetricTab({ on, label, value, delta, trend, onClick, testId }: { on: boolean; label: string; value: ReactNode; delta?: Delta | null; trend?: number[]; onClick: () => void; testId?: string }) {
+function MetricTab({ on, label, value, note, delta, trend, onClick, testId }: { on: boolean; label: string; value: ReactNode; note?: string | null; delta?: Delta | null; trend?: number[]; onClick: () => void; testId?: string }) {
   return (
     <button
       role="tab"
@@ -38,12 +41,20 @@ function MetricTab({ on, label, value, delta, trend, onClick, testId }: { on: bo
       <p className="mt-1 font-figure text-[26px] text-ink" data-testid={testId}>
         {value}
       </p>
+      {note && <Tag>{note}</Tag>}
       <div className="mt-1 flex items-end justify-between gap-3">
         {delta ? <DeltaText delta={delta} className="text-[12px]" /> : <p className="text-[12px] text-ink-3">No earlier period</p>}
         {trend && <Sparkline values={trend} on={on} className="hidden h-7 w-[38%] max-w-[120px] shrink-0 sm:block" />}
       </div>
     </button>
   );
+}
+
+/** How much of the model cost is simulated, in words, or nothing when it is all real. Never rounds a part to all or none. */
+function simulatedWords(d: S["OverviewMetrics"]): string | null {
+  const share = d.simulated_share === undefined ? Number(d.simulated_cost) : (d.simulated_share ?? 0);
+  if (share <= 0) return null;
+  return share >= 1 ? "Simulated" : `${Math.min(99, Math.max(1, Math.round(share * 100)))}% simulated`;
 }
 
 const KIND_ICON = { scheduled: Repeat, run: CalendarClock, booking: Video, block: Ban, timer: Hourglass, deadline: Clock } as const;
@@ -97,6 +108,8 @@ function UpNext() {
     >
       {q.isLoading ? (
         <Skeleton className="m-3 h-24" />
+      ) : q.error ? (
+        <ErrorNote error={q.error} what="The calendar" onRetry={q.refetch} />
       ) : items.length ? (
         <ul>
           {items.map((i) => {
@@ -135,6 +148,7 @@ function LiveRun({ run }: { run: S["RunOut"] }) {
       </div>
       <div className="mt-1.5 pl-4">
         <RunRoute run={run} />
+        {waitingWords(run) && <p className="mt-1 text-[12px] text-hold">{waitingWords(run)}</p>}
       </div>
     </Link>
   );
@@ -162,8 +176,9 @@ export default function Overview() {
   const m = useQuery({ queryKey: ["metrics", "overview", tid, range], queryFn: () => api.get<S["OverviewMetrics"]>("/api/metrics/overview", { range }) });
   const ts = useQuery({ queryKey: ["metrics", "ts", tid, range], queryFn: () => api.get<S["TimeseriesPoint"][]>("/api/metrics/timeseries", { range }) });
   const agents = useQuery({ queryKey: ["metrics", "agents", tid, range], queryFn: () => api.get<S["AgentLeaderboardRow"][]>("/api/metrics/agents", { range }) });
+  const paused = (useAgents().data ?? []).filter((a) => a.enabled && a.paused_at);
   const runs = useQuery({ queryKey: ["runs", "board", tid], queryFn: () => api.get<S["RunPage"]>("/api/runs", { limit: 12 }) });
-  const pending = useQuery({ queryKey: ["approvals", "pending", tid], queryFn: () => api.get<S["ApprovalOut"][]>("/api/approvals", { status: "pending" }) });
+  const { query: pending, mine: waiting, count: waitingCount } = useWaiting();
   const activity = useActivity(8);
   const fire = useMutation({
     mutationFn: () => api.post<S["IngestOut"]>("/api/simulate/events", { type: PRESETS[0].type, payload: PRESETS[0].payload(tenant?.slug) }),
@@ -176,9 +191,11 @@ export default function Overview() {
 
   const d = m.data;
   const p = d?.previous ?? null;
+  const simulated = d ? simulatedWords(d) : null;
+  const hours = Math.round((d?.minutes_saved ?? 0) / 60);
   const points = ts.data ?? [];
   const live = (runs.data?.items ?? []).filter((r) => r.status === "running" || r.status === "waiting_approval");
-  const waiting = pending.data ?? [];
+  const running = live.filter((r) => r.status === "running").length;
   const first = user?.name?.split(" ")[0];
   const today = new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
   const series: Record<Metric, { label: string; data: { day: string; value: number }[]; format: (n: number) => string }> = {
@@ -223,11 +240,11 @@ export default function Overview() {
               {first ? `, ${first}.` : "."}{" "}
               {d ? (
                 <span className="font-normal text-ink-2">
-                  In the last {range} days your agents booked <B>{num(d.meetings_booked)} meetings</B>, created <B>{usd(d.pipeline_usd)}</B> in pipeline and saved{" "}
-                  <B>{num(Math.round(d.minutes_saved / 60))} hours</B> of work.
+                  In the last {range} days your agents booked <B>{num(d.meetings_booked)} meetings</B>, created <B>{usd(d.pipeline_usd)}</B> in pipeline and saved {hours > 0 && "about "}
+                  <B>{d.minutes_saved > 0 && hours === 0 ? "under an hour" : `${num(hours)} ${hours === 1 ? "hour" : "hours"}`}</B> of work.
                 </span>
               ) : (
-                <span className="font-normal text-ink-2">Gathering the numbers…</span>
+                !m.error && <span className="font-normal text-ink-2">Gathering the numbers…</span>
               )}
             </p>
           </div>
@@ -237,17 +254,25 @@ export default function Overview() {
                 <span className="flex h-5 w-5 items-center justify-center rounded-full bg-hold text-white">
                   <Hand size={11} aria-hidden />
                 </span>
-                {waiting.length} waiting on you
+                {waitingCount} waiting on you
+              </Link>
+            )}
+            {paused.length > 0 && (
+              <Link to={`/agents/${paused[0].id}`} className="glass floating flex items-center gap-2 rounded-full py-1.5 pr-3 pl-1.5 text-[13px] font-medium text-hold [text-shadow:none] hover:bg-hold/12">
+                <span className="flex h-5 w-5 items-center justify-center rounded-full bg-hold text-white">
+                  <Pause size={10} fill="currentColor" aria-hidden />
+                </span>
+                {paused.length === 1 ? `${paused[0].name} is paused` : `${paused.length} agents are paused`}
               </Link>
             )}
             <span className="glass floating flex items-center gap-2 rounded-full px-3 py-1.5 text-[13px] text-ink-2 [text-shadow:none]">
-              <span className={cx("h-2 w-2 rounded-full", live.length ? "beacon bg-accent" : "bg-idle")} aria-hidden />
-              {live.length ? `${live.length} running` : "Nothing running"}
+              <span className={cx("h-2 w-2 rounded-full", running ? "beacon bg-accent" : "bg-idle")} aria-hidden />
+              {running ? `${running} running` : "Nothing running"}
             </span>
           </div>
         </header>
 
-        <ErrorNote error={m.error} />
+        <ErrorNote error={m.error} what="The numbers" onRetry={m.refetch} />
         <section className="card mt-7 overflow-hidden">
           {d ? (
             <div role="tablist" aria-label="Metric" className="grid grid-cols-2 divide-x divide-line/70 border-b border-line/70 lg:grid-cols-4">
@@ -261,13 +286,19 @@ export default function Overview() {
                 delta={pointsOf(d.completion_rate, p?.completion_rate, range)}
                 trend={trend("completion")}
               />
-              <MetricTab on={metric === "cost"} onClick={() => setMetric("cost")} label="Model cost" value={cost(d.llm_cost_usd)} delta={changeOf(d.llm_cost_usd, p?.llm_cost_usd, range, "none")} trend={trend("cost")} />
+              <MetricTab on={metric === "cost"} onClick={() => setMetric("cost")} label="Model cost" note={simulated} value={cost(d.llm_cost_usd)} delta={changeOf(d.llm_cost_usd, p?.llm_cost_usd, range, "none")} trend={trend("cost")} />
             </div>
           ) : (
-            <Skeleton className="m-4 h-20" />
+            !m.error && <Skeleton className="m-4 h-20" />
           )}
           <div className="bg-pane px-3 pt-3 pb-2">
-            {ts.data ? <MetricChart key={metric} label={series[metric].label} data={series[metric].data} format={series[metric].format} /> : <Skeleton className="h-60" />}
+            {ts.data ? (
+              <MetricChart key={metric} label={series[metric].label} data={series[metric].data} format={series[metric].format} />
+            ) : ts.error ? (
+              <ErrorNote error={ts.error} what="The chart" onRetry={ts.refetch} />
+            ) : (
+              <Skeleton className="h-60" />
+            )}
           </div>
         </section>
 
@@ -302,8 +333,12 @@ export default function Overview() {
                   );
                 })}
               </ul>
+            ) : pending.error ? (
+              <ErrorNote error={pending.error} what="What needs you" onRetry={pending.refetch} />
+            ) : pending.isLoading ? (
+              <Skeleton className="m-3 h-24" />
             ) : (
-              <p className="px-3 py-6 text-center text-[13px] text-ink-3">Nothing is waiting on a decision.</p>
+              <p className="px-3 py-6 text-center text-[13px] text-ink-3">Nothing is waiting on you.</p>
             )}
           </Panel>
 
@@ -317,6 +352,8 @@ export default function Overview() {
           >
             {runs.isLoading ? (
               <Skeleton className="m-3 h-24" />
+            ) : runs.error ? (
+              <ErrorNote error={runs.error} what="Runs" onRetry={runs.refetch} />
             ) : live.length ? (
               <div>
                 {live.slice(0, 4).map((r) => (
@@ -346,6 +383,8 @@ export default function Overview() {
               <ActivityList items={activity.data.slice(0, 5)} />
             ) : activity.isLoading ? (
               <Skeleton className="m-3 h-24" />
+            ) : activity.error ? (
+              <ErrorNote error={activity.error} what="Activity" onRetry={activity.refetch} />
             ) : (
               <p className="px-3 py-6 text-center text-[13px] text-ink-3">Failures, approvals and outcomes will show up here.</p>
             )}
@@ -356,10 +395,10 @@ export default function Overview() {
           <section className="card mt-5 grid grid-cols-2 gap-px overflow-hidden bg-line/70 sm:grid-cols-3 lg:grid-cols-6">
             {(
               [
-                ["Hours saved", num(Math.round(d.minutes_saved / 60)), `${usd(d.labor_savings_usd)} of work`],
+                ["Hours saved (estimate)", d.minutes_saved > 0 && hours === 0 ? "Under 1" : num(hours), `${usd(d.labor_savings_usd)} of work`],
                 ["Meetings booked", num(d.meetings_booked), null],
                 ["Tickets resolved", num(d.tickets_resolved), null],
-                ["Typical run (p95)", duration(d.p95_duration_s), null],
+                ["Typical run", duration(d.p50_duration_s), `1 in 20 takes over ${duration(d.p95_duration_s)}`],
                 ["Waiting for approval", num(d.approvals_pending), d.in_flight ? `${d.in_flight} live` : null],
               ] as [string, string, string | null][]
             ).map(([label, value, note]) => (
@@ -370,14 +409,19 @@ export default function Overview() {
               </div>
             ))}
             <div className="bg-group px-4 py-3.5">
-              <p className="text-[11.5px] text-ink-3">Return on model cost</p>
+              <p className="text-[11.5px] text-ink-3">Estimated return on model cost</p>
               <p className="mt-1 flex items-baseline gap-1.5">
                 <span className="font-figure text-[20px]" data-testid="roi">
                   {d.roi_multiple ? `${Math.round(d.roi_multiple).toLocaleString()}×` : "—"}
                 </span>
-                {d.simulated_cost && <Tag>Simulated</Tag>}
               </p>
             </div>
+            {d.savings_basis && (
+              <p className="col-span-full bg-group px-4 py-2.5 text-[12px] text-ink-3">
+                {d.savings_basis}
+                {simulated && ` The return is worked out against a model cost that is ${simulated.toLowerCase()}.`}
+              </p>
+            )}
           </section>
         )}
 
@@ -406,6 +450,11 @@ export default function Overview() {
                       <td className="px-4 py-2.5">
                         <span className="font-medium">{a.name}</span>
                         {a.name.toLowerCase() !== a.role && <span className="ml-2 text-ink-3 capitalize">{a.role}</span>}
+                        {paused.some((p) => p.id === a.agent_id) && (
+                          <span className="ml-2">
+                            <Tag tone="hold">Paused</Tag>
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-2.5 text-right tabular-nums">{num(a.runs)}</td>
                       <td className="px-4 py-2.5">
@@ -423,6 +472,12 @@ export default function Overview() {
                 </tbody>
               </table>
             </div>
+          ) : agents.error ? (
+            <div className="px-4 pb-4">
+              <ErrorNote error={agents.error} what="Agents" onRetry={agents.refetch} />
+            </div>
+          ) : agents.isLoading ? (
+            <Skeleton className="m-4 h-20" />
           ) : (
             <Empty title="No agent activity in this range" />
           )}

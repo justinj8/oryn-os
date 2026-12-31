@@ -8,7 +8,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from oryn.models import AgentKey, MemoryScope, OutcomeType
+from oryn.models import AgentKey, OutcomeType
 from oryn.tools.registry import RiskLevel, ToolContext, ToolRegistry, ToolSpec
 
 
@@ -20,15 +20,17 @@ class HandoffIn(BaseModel):
 
 class FinishIn(BaseModel):
     summary: str
-    reply: str | None = Field(None, description="Message to send back to the customer, if any.")
+    reply: str | None = Field(
+        None, description="What to say to the customer you are talking to. Outside a conversation nobody sees it."
+    )
     outcome: OutcomeType | None = None
     outcome_value_usd: float | None = None
 
 
 class RememberIn(BaseModel):
-    scope: MemoryScope = MemoryScope.contact
-    subject_key: str
-    fact: str
+    """Only the fact: whose record it goes on is the run's business, not the model's (agents/graph.py)."""
+
+    fact: str = Field(min_length=1, max_length=1000)
 
 
 class EscalateIn(BaseModel):
@@ -55,7 +57,11 @@ def register_control(reg: ToolRegistry) -> None:
     tools: list[tuple[str, str, type[BaseModel]]] = [
         ("control.handoff", "Hand the task to another specialist agent with a clear goal.", HandoffIn),
         ("control.finish", "Finish your task with a summary (and a customer reply if conversational).", FinishIn),
-        ("control.remember", "Save a durable fact about a contact/account for future conversations.", RememberIn),
+        (
+            "control.remember",
+            "Save a durable fact about the customer this run is about, for future conversations with them.",
+            RememberIn,
+        ),
         ("control.escalate_to_human", "Escalate to a human when you cannot proceed safely.", EscalateIn),
         ("control.update_blackboard", "Share structured facts with other agents on this run.", BlackboardIn),
         (

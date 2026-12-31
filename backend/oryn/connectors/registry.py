@@ -18,7 +18,7 @@ from oryn.connectors.sandbox.database import SandboxDatabase
 from oryn.connectors.sandbox.docs import SandboxDocs
 from oryn.connectors.sandbox.messaging import SandboxMessaging
 from oryn.core.config import Settings
-from oryn.models import Connector, ConnectorKind, Tenant
+from oryn.models import DEFAULT_TIMEZONE, Connector, ConnectorKind, Event, Run, Tenant
 
 
 @dataclass
@@ -38,13 +38,15 @@ async def build_connector_set(
     now: Callable[[], datetime] | None = None,
     rng: random.Random | None = None,
     attempt: int = 1,
+    run_id: uuid.UUID | None = None,
 ) -> ConnectorSet:
+    """``run_id`` is the run these are for: one about an invented customer never sends anything for real."""
     now = now or (lambda: datetime.now(UTC))
     rng = rng or random.Random()
     rows = (await session.execute(select(Connector))).scalars().all()
     by_kind = {c.kind: c for c in rows}
     tenant = await session.get(Tenant, tenant_id)
-    tz = (tenant.settings or {}).get("timezone", "America/New_York") if tenant else "America/New_York"
+    tz = tenant.timezone if tenant else DEFAULT_TIMEZONE
 
     def faults(kind: ConnectorKind) -> FaultInjector:
         cfg = by_kind[kind].settings if kind in by_kind else {}
@@ -56,7 +58,9 @@ async def build_connector_set(
             attempt=attempt,
         )
 
-    messaging = _real_messaging(settings, SandboxMessaging(session, tenant_id, faults(ConnectorKind.email), now=now))
+    sandbox = SandboxMessaging(session, tenant_id, faults(ConnectorKind.email), now=now)
+    pretend = run_id is not None and await _invented(session, run_id)
+    messaging = sandbox if pretend else _real_messaging(settings, sandbox)
     return ConnectorSet(
         crm=SandboxCRM(session, tenant_id, faults(ConnectorKind.crm)),
         calendar=SandboxCalendar(session, tenant_id, faults(ConnectorKind.calendar), tz=tz, now=now),
@@ -65,6 +69,11 @@ async def build_connector_set(
         database=SandboxDatabase(session, tenant_id, faults(ConnectorKind.database)),
         docs=SandboxDocs(session, tenant_id, faults(ConnectorKind.docs)),
     )
+
+
+async def _invented(session: AsyncSession, run_id: uuid.UUID) -> bool:
+    q = select(Event.id).join(Run, Run.trigger_event_id == Event.id).where(Run.id == run_id, Event.invented())
+    return (await session.execute(q)).first() is not None
 
 
 class CompositeMessaging:

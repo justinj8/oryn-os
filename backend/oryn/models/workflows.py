@@ -6,14 +6,18 @@ from typing import Any
 from sqlalchemy import (
     ARRAY,
     Boolean,
+    ColumnElement,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
     Text,
     UniqueConstraint,
+    and_,
     func,
+    or_,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -28,6 +32,8 @@ class Workflow(Base, TenantScoped):
     trigger_event: Mapped[str] = mapped_column(String(64), index=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     current_version_id: Mapped[uuid.UUID | None]
+    # Off every list and never started again; its past runs keep their name.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class WorkflowVersion(Base, TenantScoped):
@@ -84,6 +90,11 @@ class Event(Base, TenantScoped):
     payload: Mapped[dict[str, Any]] = mapped_column(default=dict)
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
+    @classmethod
+    def invented(cls) -> ColumnElement[bool]:
+        """Seeded history and the live traffic simulator: the customer doesn't exist, so nothing real is sent."""
+        return or_(cls.source == "backfill", and_(cls.source == "simulator", cls.idempotency_key.like("traffic:%")))
+
 
 class Run(Base, TenantScoped):
     __tablename__ = "runs"
@@ -97,6 +108,7 @@ class Run(Base, TenantScoped):
     status: Mapped[RunStatus] = mapped_column(str_enum(RunStatus), default=RunStatus.running, index=True)
     trigger_event_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("events.id", ondelete="SET NULL"))
     started_by_user_id: Mapped[uuid.UUID | None]
+    started_by_api_key_id: Mapped[uuid.UUID | None]
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     total_input_tokens: Mapped[int] = mapped_column(Integer, default=0)
@@ -155,6 +167,12 @@ class Approval(Base, TenantScoped):
     comment: Mapped[str | None] = mapped_column(Text)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     escalation_level: Mapped[int] = mapped_column(Integer, default=0)
+    # What the person deciding needs to see: who the customer is, what they wrote, the agent's reason.
+    context: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default="{}")
+    # Set when a customer in a chat is waiting for a person.
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("conversations.id", ondelete="SET NULL"), index=True
+    )
 
 
 class AgentThread(Base, TenantScoped):
@@ -167,6 +185,8 @@ class AgentThread(Base, TenantScoped):
     input_tokens: Mapped[int] = mapped_column(Integer, default=0)
     output_tokens: Mapped[int] = mapped_column(Integer, default=0)
     cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), default=Decimal(0))
+    # The totals above as they stood when the current turn began: limits are per turn, pauses included.
+    turn_base: Mapped[dict[str, Any] | None]
 
 
 class Outcome(Base, TenantScoped):
@@ -190,3 +210,16 @@ class Conversation(Base, TenantScoped):
     temporal_workflow_id: Mapped[str] = mapped_column(String(255))
     status: Mapped[str] = mapped_column(String(16), default="open")
     last_message_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+# Every list reads one workspace, newest first.
+Index("ix_runs_tenant_started", Run.tenant_id, Run.started_at.desc(), Run.id.desc())
+Index("ix_approvals_tenant_requested", Approval.tenant_id, Approval.requested_at.desc(), Approval.id.desc())
+Index("ix_outcomes_tenant_occurred", Outcome.tenant_id, Outcome.occurred_at.desc())
+Index(
+    "ix_spans_tenant_kind_started",
+    Span.tenant_id,
+    Span.kind,
+    Span.started_at,
+    postgresql_include=["run_id", "agent_id", "cost_usd"],
+)

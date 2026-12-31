@@ -173,6 +173,16 @@ async def usage(s: AsyncSession, key: str) -> list[AgentUsage]:
     return out
 
 
+async def paused_users(s: AsyncSession) -> dict[uuid.UUID, list[str]]:
+    """The names of the paused agents that each workflow and scheduled task calls."""
+    out: dict[uuid.UUID, list[str]] = {}
+    q = select(Agent.key, Agent.name).where(Agent.paused_at.is_not(None), Agent.enabled.is_(True)).order_by(Agent.name)
+    for key, name in (await s.execute(q)).all():
+        for used in await usage(s, key):
+            out.setdefault(used.id, []).append(name)
+    return out
+
+
 class AgentStats(BaseModel):
     days: int
     runs: int  # runs it took part in (practice runs never count)
@@ -202,7 +212,7 @@ async def stats(s: AsyncSession, a: Agent, days: int = 30) -> AgentStats:
                 func.count().filter(real),
                 func.count().filter(real & (Run.status == RunStatus.completed)),
                 func.count().filter(real & Run.status.in_([RunStatus.failed, RunStatus.escalated])),
-                func.count().filter(Run.kind == PRACTICE),
+                func.count().filter((Run.kind == PRACTICE) & ~Run.temporal_workflow_id.contains(":rehearsal:")),
                 func.max(case((real, Run.started_at))),
             ).where(Run.id.in_(run_ids))
         )

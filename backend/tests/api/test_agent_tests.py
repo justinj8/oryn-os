@@ -1,12 +1,14 @@
 """Agent tests run as practice runs and are graded; unsaved changes can be tested before saving."""
 
 import asyncio
+import uuid
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 
 from oryn.core.db import owner_session
 from oryn.core.tenancy import Role
-from oryn.models import Agent
+from oryn.models import Agent, AgentTestResult, AgentTestSuite, Run, RunStatus
 from tests.agents.conftest import LEAD
 from tests.factories import auth_headers, make_member
 
@@ -90,6 +92,59 @@ async def test_a_suite_runs_and_grades_each_test(api, temporal_env, tenant, acts
         "Big discount asks first": "passed",
         "Never books": "failed",
     }
+
+
+async def _tested(tenant, agent_id: str, test_id: str, run_status: RunStatus, *, version: int | None = None) -> None:
+    """A finished run of one test, not graded yet."""
+    async with owner_session() as s:
+        now = datetime.now(UTC)
+        run = Run(
+            tenant_id=tenant.id,
+            kind="practice",
+            temporal_workflow_id="gone",
+            status=run_status,
+            started_at=now,
+            error="The model is down",
+        )
+        suite = AgentTestSuite(tenant_id=tenant.id, agent_id=uuid.UUID(agent_id), version=version)
+        s.add_all([run, suite])
+        await s.flush()
+        s.add(AgentTestResult(tenant_id=tenant.id, suite_id=suite.id, test_id=uuid.UUID(test_id), run_id=run.id))
+
+
+async def test_a_run_that_broke_proves_nothing(api, tenant) -> None:
+    """'Never sends a text' was ticked green because the run failed before it did anything."""
+    admin = auth_headers(await make_member(tenant, Role.admin), tenant)
+    agent_id = await _sales_id()
+    url = f"/api/agents/{agent_id}/tests"
+    never = {**DISCOUNT_TEST, "expectations": [{"kind": "avoids_tool", "value": "messaging.send_sms"}]}
+    test_id = (await api.post(url, headers=admin, json=never)).json()["id"]
+    await _tested(tenant, agent_id, test_id, RunStatus.failed)
+    listed = (await api.get(url, headers=admin)).json()
+    last = listed["tests"][0]["last"]
+    assert (last["status"], last["checks"], last["summary"]) == ("error", [], "The run failed: The model is down")
+    assert listed["latest"]["failed"] == 1
+
+
+async def test_an_old_result_is_not_shown_as_todays(api, tenant) -> None:
+    admin = auth_headers(await make_member(tenant, Role.admin), tenant)
+    agent_id = await _sales_id()
+    url = f"/api/agents/{agent_id}/tests"
+    test_id = (await api.post(url, headers=admin, json=DISCOUNT_TEST)).json()["id"]
+
+    async def test() -> dict:
+        return (await api.get(url, headers=admin)).json()["tests"][0]
+
+    await api.patch(f"/api/agents/{agent_id}", headers=admin, json={"system_prompt": "Win deals."})
+    first = max(v["version"] for v in (await api.get(f"/api/agents/{agent_id}/versions", headers=admin)).json())
+    await _tested(tenant, agent_id, test_id, RunStatus.completed, version=first)
+    assert (await test())["last"]["status"] == "failed" and (await test())["agent_changed"] is False
+    # The agent has changed since, so what it did then says less about now.
+    await api.patch(f"/api/agents/{agent_id}", headers=admin, json={"system_prompt": "Win more deals."})
+    assert (await test())["last"]["status"] == "failed" and (await test())["agent_changed"] is True
+    # The test itself has changed, so the old result is about something else.
+    await api.patch(f"{url}/{test_id}", headers=admin, json={"expectations": [{"kind": "escalates"}]})
+    assert (await test())["last"] is None and (await test())["agent_changed"] is False
 
 
 async def test_unsaved_changes_are_tested_without_being_saved(api, temporal_env, tenant, acts) -> None:

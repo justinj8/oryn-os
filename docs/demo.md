@@ -3,24 +3,23 @@
 Start the stack with `make up` and open http://localhost:5173. The Overview fills with two weeks of
 history over the first few minutes; you can start the demo straight away.
 
-## 1. The board (30 seconds)
-Sign in as `owner@northwind.test` / `oryn-demo`. The Overview opens on the live board: each run is a
-strip whose left edge is its state (running, needs approval, completed, escalated, failed) and whose
-second line is the route of agents that held it. Below are completion rate, cost, and business impact,
-all computed from real run rows.
+## 1. The overview (30 seconds)
+Sign in as `owner@northwind.test` / `oryn-demo`. The Overview says in a sentence what the agents did in the
+period, then what needs you, what is running now, what comes up next and what just happened. The numbers
+(outcome value, completion rate, cost, hours saved) are computed from real run rows, and estimates say so.
 
 ## 2. A lead that needs a manager (90 seconds)
 1. Open a second browser profile (or a private window) and sign in as `admin@northwind.test`.
 2. As the owner, go to *Simulators* and send **New lead asking for a 15% discount**.
-3. The run appears on the board as *Running*, then *Needs approval*.
+3. The run appears under *Running now*, then waits for approval.
 4. As the admin, open *Approvals*. The card shows the amount, the tool, and every reason it was held
-   ("discount 15% exceeds 10% policy", "crm.apply_discount is a high-risk action"). Approve it.
+   ("a discount of 15% is over the 10% limit", "an action like this always needs a person"). Approve it.
 5. The run turns *Completed*. Open it: the trace shows Sales qualifying, the approval, the discount
    applied, the handoff to Scheduler, the booking and the confirmation email, with tokens and cost per
    model call.
 
-Point out: the people who start a run can't approve it, an operator can't approve admin-level refunds,
-and clicking approve twice returns "already decided".
+Point out: whoever starts a run can't approve it while someone else could, an operator can't approve
+admin-level refunds, and a second person who presses *Approve* is told it has already been decided.
 
 ## 3. Talk to an agent (60 seconds)
 In *Simulators*:
@@ -31,6 +30,11 @@ In *Simulators*:
 
 Then try "Please refund $750 on INV-1001" in chat: the agent replies that a manager is checking, and an
 admin-level approval appears.
+
+Last, start a new website chat with "I want to talk to a real person". A request appears under *Approvals*
+with the conversation: write a reply and it shows up in the chat under the visitor's eyes, then *Hand back to
+Support* with a note, and the agent carries on from there. *Pause* on an agent's page is the other half: its
+work waits, customers go to a person, and everything carries on when you resume it.
 
 ## 4. Crash the worker (60 seconds)
 ```bash
@@ -83,6 +87,11 @@ workflow on the same trigger, an agent that doesn't exist). *Preview* shows whic
 take, and on a saved workflow *History* shows what changed between versions and restores any of them.
 Runs in progress keep the version they started with. On a saved workflow, click any step on the
 diagram to change it, add a step after it or delete it, then save the result as a new version.
+
+Press *Rehearse*, before or after saving: it fills in an invented customer (or pick a past event), and
+*Start the rehearsal* runs the whole workflow without reaching anyone. Read what each step would have done,
+with the exact messages and who'd have been asked, then choose *Decline everything* and rehearse again to
+see the other path.
 
 ## 9. Tenant isolation (15 seconds)
 Sign in as `owner@brightsmile.test`: a dental practice with its own agents, workflows and history, and no

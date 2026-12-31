@@ -2,12 +2,12 @@
 
 import uuid
 from datetime import UTC, datetime
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Request, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
-from temporalio.client import Client, WorkflowUpdateFailedError
-from temporalio.service import RPCError
+from temporalio.client import Client
 
 from oryn.api.routes.webhooks import tenant_by_slug
 from oryn.core.db import tenant_session
@@ -15,15 +15,11 @@ from oryn.models import Conversation, SbMessage
 from oryn.observability.bus import get_event_bus
 from oryn.orchestration.client import temporal_client
 from oryn.orchestration.conversation_workflow import AgentReply, UserMessage
-from oryn.services.conversations import send_message
+from oryn.services.conversations import ConversationUnavailable, send_message
+from oryn.services.handovers import authors
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 RATE_LIMIT_PER_MIN = 30
-
-
-class SessionIn(BaseModel):
-    name: str | None = None
-    email: str | None = None
 
 
 class MessageIn(BaseModel):
@@ -42,6 +38,7 @@ class TranscriptItem(BaseModel):
     direction: str
     body: str
     sent_at: datetime
+    from_person: bool = False  # someone from the team wrote it, not the agent
 
 
 async def rate_limit(request: Request) -> None:
@@ -58,8 +55,12 @@ async def rate_limit(request: Request) -> None:
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "slow down")
 
 
+SessionId = Annotated[str, Path(max_length=100)]
+
+
 @router.post("/{tenant_slug}/sessions", dependencies=[Depends(rate_limit)])
-async def new_session(tenant_slug: str, body: SessionIn) -> dict[str, str]:
+async def new_session(tenant_slug: str) -> dict[str, str]:
+    """A visitor is nobody in particular: a name or an address they typed proves nothing, so none is taken."""
     await tenant_by_slug(tenant_slug)
     return {"session_id": uuid.uuid4().hex}
 
@@ -68,19 +69,19 @@ async def new_session(tenant_slug: str, body: SessionIn) -> dict[str, str]:
     "/{tenant_slug}/sessions/{session_id}/messages", response_model=AgentReply, dependencies=[Depends(rate_limit)]
 )
 async def post_message(
-    tenant_slug: str, session_id: str, body: MessageIn, client: Client = Depends(temporal_client)
+    tenant_slug: str, session_id: SessionId, body: MessageIn, client: Client = Depends(temporal_client)
 ) -> AgentReply:
     tenant = await tenant_by_slug(tenant_slug)
     try:
         return await send_message(
             client, tenant.id, "chat", session_id, UserMessage(text=body.text, message_id=body.message_id)
         )
-    except (WorkflowUpdateFailedError, RPCError) as e:
-        raise HTTPException(status.HTTP_409_CONFLICT, f"conversation unavailable: {e}") from e
+    except ConversationUnavailable as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from e
 
 
 @router.get("/{tenant_slug}/sessions/{session_id}/messages", response_model=list[TranscriptItem])
-async def transcript(tenant_slug: str, session_id: str) -> list[TranscriptItem]:
+async def transcript(tenant_slug: str, session_id: SessionId) -> list[TranscriptItem]:
     tenant = await tenant_by_slug(tenant_slug)
     async with tenant_session(tenant.id) as s:
         conv = (
@@ -90,7 +91,10 @@ async def transcript(tenant_slug: str, session_id: str) -> list[TranscriptItem]:
         ).scalar_one_or_none()
         if conv is None:
             return []
-        rows = (
-            await s.execute(select(SbMessage).where(SbMessage.conversation_id == conv.id).order_by(SbMessage.sent_at))
-        ).scalars()
-        return [TranscriptItem(direction=m.direction, body=m.body, sent_at=m.sent_at) for m in rows]
+        q = select(SbMessage).where(SbMessage.conversation_id == conv.id).order_by(SbMessage.sent_at)
+        rows = (await s.execute(q)).scalars().all()
+        people = await authors(s, rows)
+        return [
+            TranscriptItem(direction=m.direction, body=m.body, sent_at=m.sent_at, from_person=m.id in people)
+            for m in rows
+        ]

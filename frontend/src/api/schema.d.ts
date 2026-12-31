@@ -55,6 +55,87 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/auth/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Change Password
+         * @description Ends every other sign-in. The new token keeps this one going.
+         */
+        post: operations["change_password_api_auth_password_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/invites/open": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Open Invite
+         * @description What the link is for, before deciding to accept.
+         */
+        post: operations["open_invite_api_auth_invites_open_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/invites/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Accept Invite
+         * @description Joins the workspace and signs in. Someone with an account proves it's theirs (their password, or being signed
+         *     in already) and it is left as it is; someone new chooses a name and a password.
+         */
+        post: operations["accept_invite_api_auth_invites_accept_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/events/ticket": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Events Ticket
+         * @description Opens ``GET /api/events/stream?ticket=…`` once, within a minute.
+         */
+        post: operations["events_ticket_api_events_ticket_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/health/tenant": {
         parameters: {
             query?: never;
@@ -82,8 +163,7 @@ export interface paths {
         /** List Members */
         get: operations["list_members_api_members_get"];
         put?: never;
-        /** Invite Member */
-        post: operations["invite_member_api_members_post"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -100,11 +180,57 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Remove Member
+         * @description They lose this workspace at once. Their account, and any other workspace they're in, stays as it is.
+         */
+        delete: operations["remove_member_api_members__user_id__delete"];
         options?: never;
         head?: never;
         /** Change Role */
         patch: operations["change_role_api_members__user_id__patch"];
+        trace?: never;
+    };
+    "/api/invites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Invites
+         * @description Links nobody has used yet, newest first.
+         */
+        get: operations["list_invites_api_invites_get"];
+        put?: never;
+        /**
+         * Create Invite
+         * @description Makes a one-time link for this person. Nothing sends it: whoever makes it passes it on. Nobody becomes a
+         *     member until the invited person opens it and proves who they are.
+         */
+        post: operations["create_invite_api_invites_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/invites/{invite_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke Invite */
+        delete: operations["revoke_invite_api_invites__invite_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/api-keys": {
@@ -149,7 +275,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Audit */
+        /**
+         * List Audit
+         * @description Who did what, newest first.
+         */
         get: operations["list_audit_api_audit_get"];
         put?: never;
         post?: never;
@@ -168,8 +297,7 @@ export interface paths {
         };
         /**
          * Events Stream
-         * @description Server-sent events for one tenant. ``EventSource`` can't send headers, so the JWT comes
-         *     as a query parameter; membership is checked exactly like ``X-Tenant-Id``.
+         * @description Server-sent events for one tenant, opened with a one-time ticket from ``POST /api/events/ticket``.
          */
         get: operations["events_stream_api_events_stream_get"];
         put?: never;
@@ -187,7 +315,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Runs */
+        /**
+         * List Runs
+         * @description Real runs, newest first. Practice runs and rehearsals are only on the pages that started them.
+         */
         get: operations["list_runs_api_runs_get"];
         put?: never;
         post?: never;
@@ -283,7 +414,8 @@ export interface paths {
          *
          *     The replay is a new event (source ``rerun``) under its own idempotency key, so a double click with
          *     the same ``Idempotency-Key`` starts one run, and the person re-running it counts as its starter:
-         *     they can't approve its risky actions themselves.
+         *     they can't approve its risky actions themselves. A scheduled run goes back through its schedule, so if
+         *     that asks a person before each run, it asks again.
          */
         post: operations["rerun_api_runs__run_id__rerun_post"];
         delete?: never;
@@ -309,6 +441,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/approvals/{approval_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Approval
+         * @description One request, whatever became of it, so a link to a decided one can say who decided.
+         */
+        get: operations["get_approval_api_approvals__approval_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/approvals/{approval_id}/decision": {
         parameters: {
             query?: never;
@@ -320,6 +472,81 @@ export interface paths {
         put?: never;
         /** Decide Route */
         post: operations["decide_route_api_approvals__approval_id__decision_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/approvals/{approval_id}/conversation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Conversation */
+        get: operations["conversation_api_approvals__approval_id__conversation_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/approvals/{approval_id}/reply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reply
+         * @description Answer a waiting customer, on the channel they used. The chat stays with people until the request is decided.
+         */
+        post: operations["reply_api_approvals__approval_id__reply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/alerts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read */
+        get: operations["read_api_me_alerts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Change */
+        patch: operations["change_api_me_alerts_patch"];
+        trace?: never;
+    };
+    "/api/me/alerts/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test
+         * @description Sends the person one email, now, and says how that went: a mail server's refusal is an answer, not an error.
+         */
+        post: operations["test_api_me_alerts_test_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -355,7 +582,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** New Session */
+        /**
+         * New Session
+         * @description A visitor is nobody in particular: a name or an address they typed proves nothing, so none is taken.
+         */
         post: operations["new_session_api_chat__tenant_slug__sessions_post"];
         delete?: never;
         options?: never;
@@ -452,6 +682,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/sessions/{session_id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Session Messages
+         * @description What was said in a session, oldest first. Replies that come later, such as after a person approves something,
+         *     appear here.
+         */
+        get: operations["session_messages_v1_sessions__session_id__messages_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/runs/{run_id}": {
         parameters: {
             query?: never;
@@ -476,7 +727,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Workflows */
+        /**
+         * List Workflows
+         * @description The workflows in use, or with ``archived`` the ones put away.
+         */
         get: operations["list_workflows_api_workflows_get"];
         put?: never;
         /** Create Workflow */
@@ -496,6 +750,26 @@ export interface paths {
         };
         /** Examples */
         get: operations["examples_api_workflows_examples_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workflows/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Ready Messages
+         * @description The ready-made messages a 'send an email or text' step can use.
+         */
+        get: operations["ready_messages_api_workflows_messages_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -561,6 +835,67 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workflows/rehearse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rehearse
+         * @description Run a workflow that isn't saved yet on an example. It reads real data and decides for real, but sends, books,
+         *     changes, remembers and counts nothing, and asks nobody.
+         */
+        post: operations["rehearse_api_workflows_rehearse_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workflows/rehearse/example": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rehearsal Example
+         * @description Something to rehearse this workflow on: an invented example, and recent real events to pick instead.
+         */
+        post: operations["rehearsal_example_api_workflows_rehearse_example_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workflows/rehearsals/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Rehearsal
+         * @description What each step did or would have done, so far if it's still running.
+         */
+        get: operations["rehearsal_api_workflows_rehearsals__run_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workflows/{workflow_id}": {
         parameters: {
             query?: never;
@@ -575,8 +910,32 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Set Enabled */
-        patch: operations["set_enabled_api_workflows__workflow_id__patch"];
+        /**
+         * Update Workflow
+         * @description Turn a workflow on or off, or put it away. Archiving turns it off; bringing it back leaves it off,
+         *     so nothing starts until someone says so.
+         */
+        patch: operations["update_workflow_api_workflows__workflow_id__patch"];
+        trace?: never;
+    };
+    "/api/workflows/{workflow_id}/rehearse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rehearse Saved
+         * @description The same for a saved workflow, on its current version. It doesn't have to be turned on.
+         */
+        post: operations["rehearse_saved_api_workflows__workflow_id__rehearse_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/workflows/{workflow_id}/versions": {
@@ -725,6 +1084,80 @@ export interface paths {
         head?: never;
         /** Update Agent */
         patch: operations["update_agent_api_agents__agent_id__patch"];
+        trace?: never;
+    };
+    "/api/agents/{agent_id}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pause Agent
+         * @description Stop it before its next action. Its work waits, customers go to a person, and practice still works.
+         */
+        post: operations["pause_agent_api_agents__agent_id__pause_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/{agent_id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume Agent
+         * @description What was waiting for it carries on by itself.
+         */
+        post: operations["resume_agent_api_agents__agent_id__resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Pause Every Agent */
+        post: operations["pause_every_agent_api_agents_pause_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resume Every Agent */
+        post: operations["resume_every_agent_api_agents_resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/agents/{agent_id}/usage": {
@@ -934,6 +1367,9 @@ export interface paths {
         /**
          * Run Tests
          * @description Run the agent's tests as practice runs: on its saved settings, or on ``changes`` not saved yet.
+         *
+         *     Operators may run the tests as the agent is. Trying ``changes`` needs an admin, like saving them:
+         *     they can grant tools and raise caps, and a practice run still reads real data with them.
          */
         post: operations["run_tests_api_agents__agent_id__tests_run_post"];
         delete?: never;
@@ -977,6 +1413,42 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/agents/{agent_id}/lessons": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Lessons */
+        get: operations["list_lessons_api_agents__agent_id__lessons_get"];
+        put?: never;
+        /** Teach */
+        post: operations["teach_api_agents__agent_id__lessons_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/{agent_id}/lessons/{lesson_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Unteach */
+        delete: operations["unteach_api_agents__agent_id__lessons__lesson_id__delete"];
+        options?: never;
+        head?: never;
+        /** Reword */
+        patch: operations["reword_api_agents__agent_id__lessons__lesson_id__patch"];
         trace?: never;
     };
     "/api/connectors": {
@@ -1125,7 +1597,7 @@ export interface paths {
         };
         /**
          * Search
-         * @description Pending approvals first (they need a person), then runs, agents and workflows. RLS scopes every query.
+         * @description Pending requests first (they need a person), then runs, agents, workflows and schedules. RLS scopes it all.
          */
         get: operations["search_api_search_get"];
         put?: never;
@@ -1247,6 +1719,46 @@ export interface paths {
         patch: operations["update_schedule_api_schedules__schedule_id__patch"];
         trace?: never;
     };
+    "/api/schedules/{schedule_id}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pause Schedule
+         * @description Stop starting runs until it is resumed. Runs already going carry on.
+         */
+        post: operations["pause_schedule_api_schedules__schedule_id__pause_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/schedules/{schedule_id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume Schedule
+         * @description Start again from the next time it is due. Runs missed while it was paused are not made up.
+         */
+        post: operations["resume_schedule_api_schedules__schedule_id__resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/schedules/{schedule_id}/skip": {
         parameters: {
             query?: never;
@@ -1342,6 +1854,15 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AcceptIn */
+        AcceptIn: {
+            /** Token */
+            token: string;
+            /** Password */
+            password?: string | null;
+            /** Name */
+            name?: string | null;
+        };
         /** ActivityItem */
         ActivityItem: {
             /** Id */
@@ -1441,6 +1962,8 @@ export interface components {
              * @default
              */
             note: string;
+            /** Copied From */
+            copied_from?: string | null;
             /**
              * Channels
              * @default []
@@ -1533,6 +2056,20 @@ export interface components {
             max_cost_usd_per_run: string;
             /** Enabled */
             enabled: boolean;
+            /** Paused At */
+            paused_at?: string | null;
+            /** Paused By */
+            paused_by?: string | null;
+            /**
+             * Paused Reason
+             * @default
+             */
+            paused_reason: string;
+            /**
+             * Waiting Runs
+             * @default 0
+             */
+            waiting_runs: number;
             /**
              * Updated At
              * Format: date-time
@@ -1574,7 +2111,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "ok" | "pending_approval" | "escalated" | "ended";
+            status: "ok" | "pending_approval" | "escalated" | "with_person" | "ended";
             /** Approval Id */
             approval_id?: string | null;
         };
@@ -1607,25 +2144,6 @@ export interface components {
             memories: number;
             /** Practice Runs */
             practice_runs: number;
-        };
-        /** AgentStep */
-        AgentStep: {
-            /** Id */
-            id: string;
-            /** Next */
-            next?: string | null;
-            /**
-             * @description discriminator enum property added by openapi-typescript
-             * @enum {string}
-             */
-            type: "agent";
-            /** Role */
-            role: string;
-            /** Goal */
-            goal: string;
-            on_failure?: components["schemas"]["FailurePolicy"] | null;
-            /** Model */
-            model?: string | null;
         };
         /** AgentUsage */
         AgentUsage: {
@@ -1660,6 +2178,20 @@ export interface components {
             config: {
                 [key: string]: unknown;
             };
+        };
+        /** AlertsIn */
+        AlertsIn: {
+            requests: components["schemas"]["Wants"];
+        };
+        /** AlertsOut */
+        AlertsOut: {
+            requests: components["schemas"]["Wants"];
+            /** Email */
+            email: string;
+            /** Email On */
+            email_on: boolean;
+            /** Can Decide */
+            can_decide: boolean;
         };
         /** ApiKeyCreated */
         ApiKeyCreated: {
@@ -1767,6 +2299,27 @@ export interface components {
             comment: string | null;
             /** Escalation Level */
             escalation_level: number;
+            /**
+             * Can Decide
+             * @default false
+             */
+            can_decide: boolean;
+            /** Blocked Reason */
+            blocked_reason?: string | null;
+            customer?: components["schemas"]["CustomerOut"] | null;
+            /** Customer Message */
+            customer_message?: string | null;
+            /** About */
+            about?: string | null;
+            /** Agent Id */
+            agent_id?: string | null;
+            /** Agent Name */
+            agent_name?: string | null;
+            /** Agent Note */
+            agent_note?: string | null;
+            /** Decided By Name */
+            decided_by_name?: string | null;
+            escalates_to?: components["schemas"]["Role"] | null;
         };
         /**
          * ApprovalStatus
@@ -1789,14 +2342,25 @@ export interface components {
             /** @default operator */
             min_role: components["schemas"]["Role"];
         };
+        /**
+         * AuditAbout
+         * @enum {string}
+         */
+        AuditAbout: "people" | "approvals" | "agents" | "workflows" | "runs" | "connections";
         /** AuditOut */
         AuditOut: {
             /** Id */
             id: string;
-            /** Actor User Id */
-            actor_user_id: string | null;
+            /** Who */
+            who: string;
+            /** What */
+            what: string;
             /** Action */
             action: string;
+            /** Actor User Id */
+            actor_user_id: string | null;
+            /** Actor Api Key Id */
+            actor_api_key_id: string | null;
             /** Target Type */
             target_type: string;
             /** Target Id */
@@ -1814,6 +2378,13 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+        };
+        /** AuditPage */
+        AuditPage: {
+            /** Items */
+            items: components["schemas"]["AuditOut"][];
+            /** Next Cursor */
+            next_cursor: string | null;
         };
         /**
          * Autonomy
@@ -1972,6 +2543,28 @@ export interface components {
             /** After */
             after?: unknown;
         };
+        /** ChatLine */
+        ChatLine: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Said By
+             * @enum {string}
+             */
+            said_by: "customer" | "agent" | "person";
+            /** Name */
+            name?: string | null;
+            /** Text */
+            text: string;
+            /**
+             * Sent At
+             * Format: date-time
+             */
+            sent_at: string;
+        };
         /** Check */
         Check: {
             /** Name */
@@ -2004,6 +2597,11 @@ export interface components {
              * @default []
              */
             findings: components["schemas"]["Finding"][];
+            /**
+             * Explanation
+             * @default []
+             */
+            explanation: string[];
         };
         /** ClauseMatch */
         ClauseMatch: {
@@ -2061,6 +2659,17 @@ export interface components {
         /** ConnectorPatch */
         ConnectorPatch: {
             settings: components["schemas"]["FaultSettings"];
+        };
+        /** CustomerOut */
+        CustomerOut: {
+            /** Name */
+            name?: string | null;
+            /** Company */
+            company?: string | null;
+            /** Email */
+            email?: string | null;
+            /** Phone */
+            phone?: string | null;
         };
         /** DaySummary */
         DaySummary: {
@@ -2131,15 +2740,20 @@ export interface components {
              */
             clauses: components["schemas"]["ClauseMatch"][];
             /**
+             * Left Out
+             * @default []
+             */
+            left_out: components["schemas"]["LeftOut"][];
+            /**
              * Findings
              * @default []
              */
             findings: components["schemas"]["Finding"][];
-        };
-        /** EnabledIn */
-        EnabledIn: {
-            /** Enabled */
-            enabled: boolean;
+            /**
+             * Explanation
+             * @default []
+             */
+            explanation: string[];
         };
         /** EscalationPolicy */
         EscalationPolicy: {
@@ -2157,6 +2771,36 @@ export interface components {
              *     ]
              */
             ladder: components["schemas"]["Role"][];
+            /**
+             * Final Wait Seconds
+             * @default 86400
+             */
+            final_wait_seconds: number;
+        };
+        /** ExampleField */
+        ExampleField: {
+            /** Path */
+            path: string;
+            /** Label */
+            label: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "text" | "long_text" | "number" | "yes_no";
+            /** Hint */
+            hint?: string | null;
+        };
+        /** ExampleOut */
+        ExampleOut: {
+            /** Example */
+            example: {
+                [key: string]: unknown;
+            };
+            /** Fields */
+            fields: components["schemas"]["ExampleField"][];
+            /** Past Events */
+            past_events: components["schemas"]["PastEvent"][];
         };
         /** Expectation */
         Expectation: {
@@ -2263,6 +2907,76 @@ export interface components {
             created: boolean;
             /** Run Ids */
             run_ids: string[];
+            /** Listening */
+            listening?: number | null;
+        };
+        /** InviteCreated */
+        InviteCreated: {
+            /** Id */
+            id: string;
+            /** Email */
+            email: string;
+            role: components["schemas"]["Role"];
+            /** Invited By */
+            invited_by: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Path */
+            path: string;
+        };
+        /** InviteIn */
+        InviteIn: {
+            /** Email */
+            email: string;
+            role: components["schemas"]["Role"];
+        };
+        /** InviteOut */
+        InviteOut: {
+            /** Id */
+            id: string;
+            /** Email */
+            email: string;
+            role: components["schemas"]["Role"];
+            /** Invited By */
+            invited_by: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+        };
+        /** InviteToken */
+        InviteToken: {
+            /** Token */
+            token: string;
+        };
+        /** InviteView */
+        InviteView: {
+            /** Workspace */
+            workspace: string;
+            /** Email */
+            email: string;
+            role: components["schemas"]["Role"];
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Has Account */
+            has_account: boolean;
         };
         /** InvokeIn */
         InvokeIn: {
@@ -2281,11 +2995,69 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "ok" | "pending_approval" | "escalated" | "ended";
+            status: "ok" | "pending_approval" | "escalated" | "with_person" | "ended";
             /** Approval Id */
             approval_id?: string | null;
             /** Session Id */
             session_id: string;
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+        };
+        /** JoinedOut */
+        JoinedOut: {
+            /** Access Token */
+            access_token: string;
+            user: components["schemas"]["UserOut"];
+            /** Memberships */
+            memberships: components["schemas"]["MembershipOut"][];
+            /** Tenant Id */
+            tenant_id: string;
+        };
+        /**
+         * LeftOut
+         * @description Something the person asked for that the draft doesn't do.
+         */
+        LeftOut: {
+            /** Text */
+            text: string;
+            /** Reason */
+            reason: string;
+        };
+        /** LessonIn */
+        LessonIn: {
+            /** Content */
+            content: string;
+            /** Source Run Id */
+            source_run_id?: string | null;
+        };
+        /** LessonOut */
+        LessonOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Content */
+            content: string;
+            /** Created By Name */
+            created_by_name: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Source Run Id */
+            source_run_id: string | null;
+            /** Can Change */
+            can_change: boolean;
+        };
+        /** LessonPatch */
+        LessonPatch: {
+            /** Content */
+            content: string;
         };
         /** LoginIn */
         LoginIn: {
@@ -2293,16 +3065,6 @@ export interface components {
             email: string;
             /** Password */
             password: string;
-        };
-        /** MemberIn */
-        MemberIn: {
-            /** Email */
-            email: string;
-            /** Name */
-            name: string;
-            role: components["schemas"]["Role"];
-            /** Password */
-            password?: string | null;
         };
         /** MemberOut */
         MemberOut: {
@@ -2357,6 +3119,31 @@ export interface components {
             /** Message Id */
             message_id?: string;
         };
+        /** MessageOut */
+        MessageOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Direction
+             * @enum {string}
+             */
+            direction: "in" | "out";
+            /**
+             * From Person
+             * @default false
+             */
+            from_person: boolean;
+            /** Text */
+            text: string;
+            /**
+             * Sent At
+             * Format: date-time
+             */
+            sent_at: string;
+        };
         /** ModelOut */
         ModelOut: {
             /** Id */
@@ -2400,8 +3187,13 @@ export interface components {
              * @enum {string}
              */
             channel: "email" | "sms";
-            /** Template */
+            /**
+             * Template
+             * @default own_words
+             */
             template: string;
+            /** Message */
+            message?: string | null;
             /** To */
             to?: string | null;
             on_failure?: components["schemas"]["FailurePolicy"] | null;
@@ -2450,6 +3242,8 @@ export interface components {
             tokens_out: number;
             /** Simulated Cost */
             simulated_cost: boolean;
+            /** Simulated Share */
+            simulated_share: number | null;
             /** Approvals Pending */
             approvals_pending: number;
             /** Avg Approval Wait S */
@@ -2474,6 +3268,8 @@ export interface components {
             labor_savings_usd: number;
             /** Roi Multiple */
             roi_multiple: number | null;
+            /** Savings Basis */
+            savings_basis: string;
             /**
              * Outcomes Value Usd
              * @default 0
@@ -2493,8 +3289,39 @@ export interface components {
              */
             type: "parallel";
             /** Branches */
-            branches: components["schemas"]["AgentStep"][];
+            branches: components["schemas"]["oryn__workflows__dsl__AgentStep"][];
             on_failure?: components["schemas"]["FailurePolicy"] | null;
+        };
+        /** PasswordIn */
+        PasswordIn: {
+            /** Current Password */
+            current_password: string;
+            /** New Password */
+            new_password: string;
+        };
+        /** PasswordOut */
+        PasswordOut: {
+            /** Access Token */
+            access_token: string;
+        };
+        /** PastEvent */
+        PastEvent: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Label */
+            label: string;
+            /**
+             * Received At
+             * Format: date-time
+             */
+            received_at: string;
+            /** Payload */
+            payload: {
+                [key: string]: unknown;
+            };
         };
         /** PathGroup */
         PathGroup: {
@@ -2517,6 +3344,14 @@ export interface components {
              * @default []
              */
             notes: string[];
+        };
+        /** PauseIn */
+        PauseIn: {
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
         };
         /** PolicySet */
         PolicySet: {
@@ -2597,6 +3432,172 @@ export interface components {
             paths: components["schemas"]["PathGroup"][];
             /** Message */
             message?: string | null;
+        };
+        /**
+         * ReadyMessage
+         * @description A message a step can send as it is. ``{{first_name}}`` and the like are filled in when it's sent.
+         */
+        ReadyMessage: {
+            /** Template */
+            template: string;
+            /** Subject */
+            subject: string;
+            /** Body */
+            body: string;
+            /** For Team */
+            for_team: boolean;
+        };
+        /** RehearsalLine */
+        RehearsalLine: {
+            /** Text */
+            text: string;
+            /** Who */
+            who?: string | null;
+            /**
+             * Would
+             * @default false
+             */
+            would: boolean;
+            /**
+             * Problem
+             * @default false
+             */
+            problem: boolean;
+            message?: components["schemas"]["RehearsalMessage"] | null;
+        };
+        /** RehearsalMessage */
+        RehearsalMessage: {
+            /** Channel */
+            channel: string;
+            /** To */
+            to: string[];
+            /** Subject */
+            subject?: string | null;
+            /** Body */
+            body: string;
+        };
+        /** RehearsalOut */
+        RehearsalOut: {
+            /** Ending */
+            ending: string;
+            /** Problems */
+            problems: components["schemas"]["RehearsalProblem"][];
+            /** Steps */
+            steps: components["schemas"]["RehearsalStep"][];
+            /** Cannot Tell */
+            cannot_tell: string[];
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /** Workflow Id */
+            workflow_id: string | null;
+            /** Name */
+            name: string;
+            status: components["schemas"]["RunStatus"];
+            /** Example */
+            example: {
+                [key: string]: unknown;
+            };
+            /**
+             * If Asked
+             * @enum {string}
+             */
+            if_asked: "approve" | "decline";
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /** Ended At */
+            ended_at: string | null;
+            /** Cost Usd */
+            cost_usd: string;
+            /** Simulated Cost */
+            simulated_cost: boolean;
+            /** Limit Usd */
+            limit_usd: number | null;
+        };
+        /** RehearsalProblem */
+        RehearsalProblem: {
+            /** Step Id */
+            step_id: string | null;
+            /** Text */
+            text: string;
+        };
+        /** RehearsalStarted */
+        RehearsalStarted: {
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+        };
+        /** RehearsalStep */
+        RehearsalStep: {
+            /** Id */
+            id: string;
+            /** Type */
+            type: string;
+            /** Title */
+            title: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "waiting" | "running" | "done" | "problem" | "not_reached";
+            /**
+             * Lines
+             * @default []
+             */
+            lines: components["schemas"]["RehearsalLine"][];
+        };
+        /** RehearseExampleIn */
+        RehearseExampleIn: {
+            /** Definition */
+            definition: {
+                [key: string]: unknown;
+            };
+        };
+        /** RehearseIn */
+        RehearseIn: {
+            /** Example */
+            example: {
+                [key: string]: unknown;
+            };
+            /**
+             * If Asked
+             * @default approve
+             * @enum {string}
+             */
+            if_asked: "approve" | "decline";
+            /** Definition */
+            definition: {
+                [key: string]: unknown;
+            };
+            /** Workflow Id */
+            workflow_id?: string | null;
+        };
+        /** RehearseSavedIn */
+        RehearseSavedIn: {
+            /** Example */
+            example: {
+                [key: string]: unknown;
+            };
+            /**
+             * If Asked
+             * @default approve
+             * @enum {string}
+             */
+            if_asked: "approve" | "decline";
+        };
+        /** ReplyIn */
+        ReplyIn: {
+            /** Text */
+            text: string;
+            /** Message Id */
+            message_id: string;
         };
         /** ResultOut */
         ResultOut: {
@@ -2803,6 +3804,8 @@ export interface components {
             workflow_id: string | null;
             /** Workflow Name */
             workflow_name?: string | null;
+            /** Workflow State */
+            workflow_state?: ("on" | "off" | "archived") | null;
             /** Payload */
             payload: {
                 [key: string]: unknown;
@@ -2971,7 +3974,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "approval" | "run" | "agent" | "workflow";
+            kind: "approval" | "run" | "agent" | "workflow" | "schedule";
             /** Id */
             id: string;
             /** Title */
@@ -2981,12 +3984,21 @@ export interface components {
             /** Href */
             href: string;
         };
-        /** SessionIn */
-        SessionIn: {
-            /** Name */
-            name?: string | null;
-            /** Email */
-            email?: string | null;
+        /** SessionMessagesOut */
+        SessionMessagesOut: {
+            /** Session Id */
+            session_id: string;
+            /**
+             * Agent Id
+             * Format: uuid
+             */
+            agent_id: string;
+            /** Run Id */
+            run_id: string | null;
+            /** Status */
+            status: string;
+            /** Messages */
+            messages: components["schemas"]["MessageOut"][];
         };
         /** SessionOut */
         SessionOut: {
@@ -3135,6 +4147,13 @@ export interface components {
             /** Example Goal */
             example_goal: string;
         };
+        /** TestEmailOut */
+        TestEmailOut: {
+            /** Sent To */
+            sent_to: string;
+            /** Problem */
+            problem?: string | null;
+        };
         /** TestIn */
         TestIn: {
             /** Name */
@@ -3168,6 +4187,11 @@ export interface components {
             /** Labels */
             labels: string[];
             last: components["schemas"]["ResultOut"] | null;
+            /**
+             * Agent Changed
+             * @default false
+             */
+            agent_changed: boolean;
         };
         /** TestPatch */
         TestPatch: {
@@ -3187,6 +4211,11 @@ export interface components {
             /** Tests */
             tests: components["schemas"]["TestOut"][];
             latest: components["schemas"]["SuiteOut"] | null;
+        };
+        /** TicketOut */
+        TicketOut: {
+            /** Ticket */
+            ticket: string;
         };
         /** TimeseriesPoint */
         TimeseriesPoint: {
@@ -3238,6 +4267,11 @@ export interface components {
              * Format: date-time
              */
             sent_at: string;
+            /**
+             * From Person
+             * @default false
+             */
+            from_person: boolean;
         };
         /** Trigger */
         Trigger: {
@@ -3250,6 +4284,7 @@ export interface components {
             filter: {
                 [key: string]: string | number | boolean;
             };
+            cadence?: components["schemas"]["Cadence"] | null;
         };
         /** UserOut */
         UserOut: {
@@ -3320,13 +4355,40 @@ export interface components {
             /** Seconds */
             seconds: number;
         };
+        /** WaitingChat */
+        WaitingChat: {
+            /**
+             * Conversation Id
+             * Format: uuid
+             */
+            conversation_id: string;
+            /** Channel */
+            channel: string;
+            /** Address */
+            address: string | null;
+            /** Can Reply */
+            can_reply: boolean;
+            /** Owes Reply */
+            owes_reply: boolean;
+            /** Agent Did */
+            agent_did: components["schemas"]["oryn__services__waiting_chat__AgentStep"][];
+            /** Messages */
+            messages: components["schemas"]["ChatLine"][];
+            /** More */
+            more: boolean;
+        };
+        /**
+         * Wants
+         * @enum {string}
+         */
+        Wants: "every" | "reaches_me" | "never";
         /** WorkflowDefinition */
         WorkflowDefinition: {
             /** Name */
             name: string;
             trigger: components["schemas"]["Trigger"];
             /** Steps */
-            steps: (components["schemas"]["AgentStep"] | components["schemas"]["ConditionStep"] | components["schemas"]["ApprovalStep"] | components["schemas"]["WaitStep"] | components["schemas"]["NotifyStep"] | components["schemas"]["ParallelStep"])[];
+            steps: (components["schemas"]["oryn__workflows__dsl__AgentStep"] | components["schemas"]["ConditionStep"] | components["schemas"]["ApprovalStep"] | components["schemas"]["WaitStep"] | components["schemas"]["NotifyStep"] | components["schemas"]["ParallelStep"])[];
             /**
              * @default {
              *       "approval": {
@@ -3372,6 +4434,8 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+            /** Archived At */
+            archived_at?: string | null;
             /** Definition */
             definition: {
                 [key: string]: unknown;
@@ -3406,6 +4470,15 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+            /** Archived At */
+            archived_at?: string | null;
+        };
+        /** WorkflowPatch */
+        WorkflowPatch: {
+            /** Enabled */
+            enabled?: boolean | null;
+            /** Archived */
+            archived?: boolean | null;
         };
         /** WorkflowPolicies */
         WorkflowPolicies: {
@@ -3429,6 +4502,8 @@ export interface components {
              * @default 5000
              */
             owner_amount_usd_over: number;
+            discount_role?: components["schemas"]["Role"] | null;
+            refund_role?: components["schemas"]["Role"] | null;
         };
         /** DraftIn */
         oryn__api__routes__agents__DraftIn: {
@@ -3471,6 +4546,37 @@ export interface components {
              * @default 50
              */
             limit: number;
+        };
+        /** AgentStep */
+        oryn__services__waiting_chat__AgentStep: {
+            /** What */
+            what: string;
+            /** Ok */
+            ok: boolean;
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+        };
+        /** AgentStep */
+        oryn__workflows__dsl__AgentStep: {
+            /** Id */
+            id: string;
+            /** Next */
+            next?: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "agent";
+            /** Role */
+            role: string;
+            /** Goal */
+            goal: string;
+            on_failure?: components["schemas"]["FailurePolicy"] | null;
+            /** Model */
+            model?: string | null;
         };
     };
     responses: never;
@@ -3567,6 +4673,141 @@ export interface operations {
             };
         };
     };
+    change_password_api_auth_password_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasswordIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasswordOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    open_invite_api_auth_invites_open_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InviteToken"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InviteView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    accept_invite_api_auth_invites_accept_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AcceptIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JoinedOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    events_ticket_api_events_ticket_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TicketOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     whoami_api_health_tenant_get: {
         parameters: {
             query?: never;
@@ -3633,30 +4874,26 @@ export interface operations {
             };
         };
     };
-    invite_member_api_members_post: {
+    remove_member_api_members__user_id__delete: {
         parameters: {
             query?: never;
             header?: {
                 authorization?: string | null;
                 "x-tenant-id"?: string | null;
             };
-            path?: never;
+            path: {
+                user_id: string;
+            };
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["MemberIn"];
-            };
-        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
-            201: {
+            204: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["MemberOut"];
-                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -3695,6 +4932,106 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["MemberOut"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_invites_api_invites_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InviteOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_invite_api_invites_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InviteIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InviteCreated"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_invite_api_invites__invite_id__delete: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                invite_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -3810,6 +5147,10 @@ export interface operations {
     list_audit_api_audit_get: {
         parameters: {
             query?: {
+                about?: components["schemas"]["AuditAbout"] | null;
+                /** @description A person's id or an API key's */
+                who?: string | null;
+                cursor?: string | null;
                 limit?: number;
             };
             header?: {
@@ -3827,7 +5168,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AuditOut"][];
+                    "application/json": components["schemas"]["AuditPage"];
                 };
             };
             /** @description Validation Error */
@@ -3844,8 +5185,7 @@ export interface operations {
     events_stream_api_events_stream_get: {
         parameters: {
             query: {
-                tenant_id: string;
-                token: string;
+                ticket: string;
             };
             header?: never;
             path?: never;
@@ -3878,9 +5218,10 @@ export interface operations {
             query?: {
                 status?: components["schemas"]["RunStatus"] | null;
                 workflow_id?: string | null;
-                /** @description Case-insensitive match on the run title */
+                /** @description Title, or the customer's name, company, email or phone */
                 q?: string | null;
                 limit?: number;
+                /** @description `next_cursor` of the page before, or a time */
                 before?: string | null;
             };
             header?: {
@@ -4122,6 +5463,40 @@ export interface operations {
             };
         };
     };
+    get_approval_api_approvals__approval_id__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                approval_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     decide_route_api_approvals__approval_id__decision_post: {
         parameters: {
             query?: never;
@@ -4147,6 +5522,180 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApprovalOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    conversation_api_approvals__approval_id__conversation_get: {
+        parameters: {
+            query?: {
+                /** @description The first message you have, to get the ones before it */
+                before?: string | null;
+                limit?: number;
+            };
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                approval_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WaitingChat"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reply_api_approvals__approval_id__reply_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                approval_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplyIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_api_me_alerts_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    change_api_me_alerts_patch: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AlertsIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    test_api_me_alerts_test_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestEmailOut"];
                 };
             };
             /** @description Validation Error */
@@ -4211,11 +5760,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SessionIn"];
-            };
-        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -4445,6 +5990,46 @@ export interface operations {
             };
         };
     };
+    session_messages_v1_sessions__session_id__messages_get: {
+        parameters: {
+            query?: {
+                /** @description Only needed if you used this session id with several agents */
+                agent_id?: string | null;
+                /** @description The id of the last message you have */
+                after?: string | null;
+                limit?: number;
+            };
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionMessagesOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_run_v1_runs__run_id__get: {
         parameters: {
             query?: never;
@@ -4481,7 +6066,9 @@ export interface operations {
     };
     list_workflows_api_workflows_get: {
         parameters: {
-            query?: never;
+            query?: {
+                archived?: boolean;
+            };
             header?: {
                 authorization?: string | null;
                 "x-tenant-id"?: string | null;
@@ -4566,6 +6153,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": string[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ready_messages_api_workflows_messages_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadyMessage"][];
                 };
             };
             /** @description Validation Error */
@@ -4687,6 +6306,112 @@ export interface operations {
             };
         };
     };
+    rehearse_api_workflows_rehearse_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RehearseIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RehearsalStarted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rehearsal_example_api_workflows_rehearse_example_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RehearseExampleIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExampleOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rehearsal_api_workflows_rehearsals__run_id__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RehearsalOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_workflow_api_workflows__workflow_id__get: {
         parameters: {
             query?: never;
@@ -4721,7 +6446,7 @@ export interface operations {
             };
         };
     };
-    set_enabled_api_workflows__workflow_id__patch: {
+    update_workflow_api_workflows__workflow_id__patch: {
         parameters: {
             query?: never;
             header?: {
@@ -4735,7 +6460,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["EnabledIn"];
+                "application/json": components["schemas"]["WorkflowPatch"];
             };
         };
         responses: {
@@ -4746,6 +6471,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkflowDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rehearse_saved_api_workflows__workflow_id__rehearse_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                workflow_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RehearseSavedIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RehearsalStarted"];
                 };
             };
             /** @description Validation Error */
@@ -5134,6 +6897,146 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    pause_agent_api_agents__agent_id__pause_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PauseIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resume_agent_api_agents__agent_id__resume_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    pause_every_agent_api_agents_pause_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PauseIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resume_every_agent_api_agents_resume_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentOut"][];
                 };
             };
             /** @description Validation Error */
@@ -5697,6 +7600,150 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SuggestOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_lessons_api_agents__agent_id__lessons_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LessonOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    teach_api_agents__agent_id__lessons_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LessonIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LessonOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unteach_api_agents__agent_id__lessons__lesson_id__delete: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                agent_id: string;
+                lesson_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reword_api_agents__agent_id__lessons__lesson_id__patch: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                agent_id: string;
+                lesson_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LessonPatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LessonOut"];
                 };
             };
             /** @description Validation Error */
@@ -6352,6 +8399,74 @@ export interface operations {
                 "application/json": components["schemas"]["SchedulePatch"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScheduleOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    pause_schedule_api_schedules__schedule_id__pause_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                schedule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScheduleOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resume_schedule_api_schedules__schedule_id__resume_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                schedule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

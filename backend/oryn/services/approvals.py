@@ -19,9 +19,14 @@ from oryn.observability.bus import LiveEvent, get_event_bus
 from oryn.orchestration.models import ApprovalDecisionSignal
 from oryn.policies.approval import ProposedAction, WorkflowPolicies, evaluate_approval
 from oryn.policies.edits import EditError, apply_edits
+from oryn.services.decision_rules import blocked_reason, deciders, is_own_sign_off
+from oryn.services.handovers import DONE, HAND_BACK, has_just_written
+from oryn.services.pausing import paused
 from oryn.tools.registry import ToolArgsError, default_registry
 
 MAX_ANSWER_CHARS = 2000
+AUDITED = {HAND_BACK: "customer.handed_back", DONE: "customer.closed"}
+PEOPLE_ONLY = "approvals must be decided by a person signed in to Oryn OS"
 
 
 class DecisionError(Exception):
@@ -32,6 +37,13 @@ class DecisionError(Exception):
 
 def _unprocessable(detail: str) -> DecisionError:
     return DecisionError(422, detail)
+
+
+def _too_late(a: Approval) -> DecisionError:
+    if a.status != ApprovalStatus.cancelled:
+        return DecisionError(409, f"already {a.status.value}")
+    why = f" {a.comment[0].upper()}{a.comment[1:].rstrip('.')}." if a.comment else ""
+    return DecisionError(409, f"This was withdrawn, so there's nothing left to decide.{why}")
 
 
 def _only(kind: RequestKind, given: dict[str, Any], allowed: set[str]) -> None:
@@ -111,6 +123,19 @@ async def _resolve(
         if choice not in (a.options or []):
             raise _unprocessable(f"choose one of: {', '.join(a.options or [])}")
         return choice != "stop", {"choice": choice}
+    if kind is RequestKind.customer:  # nobody is told no here: they hand the chat back, or are done with it
+        _only(kind, given, {"choice"})
+        if choice not in (a.options or []):
+            raise _unprocessable("Hand the chat back to the agent, or close it as done. To answer the customer, reply.")
+        if choice == DONE and has_just_written(a, datetime.now(UTC)):
+            raise DecisionError(
+                409,
+                "The customer has just written again, so the chat is still open. Read it before you close the chat.",
+            )
+        agent = a.requested_by_agent_id if choice == HAND_BACK else None
+        if agent and (why := await paused(s, agent)):
+            raise DecisionError(409, f"{why.rstrip('.')}. Resume it first, or answer the customer yourself.")
+        return True, {"choice": choice}
     _only(kind, given, set())  # gate, budget: a plain yes or no
     return approved, None
 
@@ -134,18 +159,18 @@ async def decide(
     if ctx.via == "api_key":
         # Approvals are a human control. An API key (an integration or MCP client) must not be able to
         # approve actions, least of all the ones it requested itself.
-        raise DecisionError(403, "approvals must be decided by a person signed in to Oryn OS")
+        raise DecisionError(403, PEOPLE_ONLY)
     async with tenant_session(ctx.tenant_id) as s:
         a = await s.get(Approval, approval_id)
         if a is None:
             raise DecisionError(404, "approval not found")
-        if not role_at_least(ctx.role, a.min_role):
-            raise DecisionError(403, f"this approval requires role {a.min_role.value} or higher")
         run = await s.get(Run, a.run_id)
-        if run and ctx.user_id and run.started_by_user_id == ctx.user_id:
-            raise DecisionError(403, "you started this run, so someone else must approve it")
+        if reason := blocked_reason(a, run, user_id=ctx.user_id, role=ctx.role, people=await deciders(s)):
+            raise DecisionError(403, reason)
+        # Only possible when nobody else could have decided (see decision_rules).
+        own = is_own_sign_off(RequestKind(a.kind), run.started_by_user_id if run else None, ctx.user_id)
         if a.status != ApprovalStatus.pending:
-            raise DecisionError(409, f"already {a.status.value}")
+            raise _too_late(a)
         approved, response = await _resolve(s, a, run, ctx.role, approved, edited_args, answer, choice)
         # Atomic compare-and-set: exactly one decision can win, however many people click.
         new = ApprovalStatus.approved if approved else ApprovalStatus.rejected
@@ -164,15 +189,22 @@ async def decide(
             )
         ).scalar_one_or_none()
         if won is None:
-            raise DecisionError(409, f"already {a.status.value}")
+            await s.refresh(a)
+            raise _too_late(a)
         await record_audit(
             s,
             ctx,
-            f"approval.{new.value}",
+            AUDITED.get((response or {}).get("choice", ""), f"approval.{new.value}"),
             "approval",
             approval_id,
             before={"status": "pending"},
-            after={"status": new.value, "comment": comment, "response": response},
+            after={
+                "status": new.value,
+                "kind": a.kind,
+                "comment": comment,
+                "response": response,
+                **({"approved_own": True} if own and approved else {}),
+            },
         )
         await s.refresh(a)
         workflow_id = run.temporal_workflow_id if run else None
@@ -189,11 +221,12 @@ async def decide(
                 ),
             )
         except RPCError as e:
-            # The decision is already recorded; a run that has since finished or been cancelled
-            # simply has nobody waiting for it any more.
-            if e.status != RPCStatusCode.NOT_FOUND:
-                raise
-            log.info("approval.signal_skipped", approval_id=str(approval_id), reason="workflow not running")
+            # The decision is already recorded, so this is not a failed decision. A run that has since finished
+            # or been cancelled has nobody waiting for it; if it just can't be reached now, the recovery loop
+            # sends the decision again.
+            gone = e.status == RPCStatusCode.NOT_FOUND
+            reason = "workflow not running" if gone else f"will be sent again: {e}"
+            log.info("approval.signal_skipped", approval_id=str(approval_id), reason=reason)
     await get_event_bus().publish(
         LiveEvent(
             type="approval.decided",

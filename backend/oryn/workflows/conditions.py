@@ -97,7 +97,7 @@ def parse(expr: str) -> Ast:
     return Ast(tuple(tuple(g) for g in groups))
 
 
-def _resolve(scope: dict[str, Any], path: str) -> Any:
+def resolve_path(scope: dict[str, Any], path: str) -> Any:
     cur: Any = scope
     for part in path.split("."):
         if not isinstance(cur, dict) or part not in cur:
@@ -116,7 +116,7 @@ def _num(x: Any) -> float | None:
 
 
 def _cmp(c: Cmp, scope: dict[str, Any]) -> bool:
-    left = _resolve(scope, c.path)
+    left = resolve_path(scope, c.path)
     if c.op is None:
         return bool(left)
     right = c.value

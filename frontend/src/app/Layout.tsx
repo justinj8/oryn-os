@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   Bot,
   CalendarDays,
@@ -18,21 +18,21 @@ import {
   Settings as SettingsIcon,
   Sun,
   Workflow,
-  X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { api, type S } from "@/api/client";
 import { useAuth } from "@/auth/AuthProvider";
 import { IconTile, type TileColor } from "@/components/brand/IconTile";
 import { LogoMark } from "@/components/brand/Logo";
 import { ActivityButton, StatusButton } from "@/components/chrome/Popovers";
 import { ThemeToggle } from "@/components/chrome/ThemeToggle";
 import { CommandPalette } from "@/components/command/CommandPalette";
-import { Avatar, ChromeContext, cx, Kbd } from "@/components/ui";
+import { Avatar, ChromeContext, cx, Dialog, Kbd } from "@/components/ui";
 import { useLiveEvents } from "@/hooks/useLiveEvents";
 import { useShortcuts } from "@/hooks/useShortcuts";
 import { useTheme, type Theme } from "@/hooks/useTheme";
+import { useWaiting } from "@/hooks/useWaiting";
+import { useWaitingTitle } from "@/lib/title";
 
 type NavItem = { to: string; label: string; icon: typeof Gauge; end?: boolean; key: string; color: TileColor };
 const NAV: { group?: string; items: NavItem[] }[] = [
@@ -137,13 +137,8 @@ function navClass(isActive: boolean) {
 }
 
 function Sidebar({ live, theme, setTheme }: { live: boolean; theme: Theme; setTheme: (t: Theme) => void }) {
-  const { user, logout, tenant } = useAuth();
-  const pending = useQuery({
-    queryKey: ["approvals", "pending", tenant?.tenant_id],
-    queryFn: () => api.get<S["ApprovalOut"][]>("/api/approvals", { status: "pending" }),
-    enabled: !!tenant,
-  });
-  const pendingCount = pending.data?.length ?? 0;
+  const { user, logout } = useAuth();
+  const { mine, count } = useWaiting();
   return (
     <div className="flex h-full flex-col gap-4 px-2.5 pt-2.5 pb-2.5">
       <WorkspaceMenu />
@@ -156,9 +151,9 @@ function Sidebar({ live, theme, setTheme }: { live: boolean; theme: Theme; setTh
                 <NavLink key={to} to={to} end={end} title={`${label} (G then ${key})`} className={({ isActive }) => navClass(isActive)}>
                   <IconTile icon={icon} color={color} size={20} />
                   <span>{label}</span>
-                  {to === "/approvals" && pendingCount > 0 && (
-                    <span className="ml-auto rounded-full bg-hold px-1.5 text-[11px] font-semibold text-white tabular-nums" aria-label={`${pendingCount} pending`}>
-                      {pendingCount}
+                  {to === "/approvals" && mine.length > 0 && (
+                    <span className="ml-auto rounded-full bg-hold px-1.5 text-[11px] font-semibold text-white tabular-nums" aria-label={`${count} waiting on you`}>
+                      {count}
                     </span>
                   )}
                 </NavLink>
@@ -207,11 +202,6 @@ function Sidebar({ live, theme, setTheme }: { live: boolean; theme: Theme; setTh
 }
 
 function ShortcutsDialog({ onClose }: { onClose: () => void }) {
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", k);
-    return () => window.removeEventListener("keydown", k);
-  }, [onClose]);
   const rows: [string, string[]][] = [
     ["Open the command menu", [isMac ? "⌘" : "Ctrl", "K"]],
     ["Search", ["/"]],
@@ -221,34 +211,20 @@ function ShortcutsDialog({ onClose }: { onClose: () => void }) {
     ["Show this list", ["?"]],
   ];
   return (
-    <div className="fixed inset-0 z-50 flex animate-[dim_200ms_ease-out] items-center justify-center bg-black/25 px-4" onMouseDown={onClose} role="presentation">
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Keyboard shortcuts"
-        onMouseDown={(e) => e.stopPropagation()}
-        className="material w-full max-w-sm animate-[pop_240ms_var(--ease-spring)] rounded-2xl p-5 shadow-[var(--pop-shadow)]"
-      >
-        <div className="mb-2 flex items-center justify-between">
-          <h2 className="text-[15px] font-semibold">Keyboard shortcuts</h2>
-          <button onClick={onClose} className="flex h-6 w-6 items-center justify-center rounded-full bg-fill text-ink-3 hover:text-ink" aria-label="Close">
-            <X size={12} strokeWidth={2.5} />
-          </button>
-        </div>
-        <dl className="divide-y divide-line text-[13px]">
-          {rows.map(([label, keys]) => (
-            <div key={label} className="flex items-center justify-between py-1.5">
-              <dt className="text-ink-2">{label}</dt>
-              <dd className="flex gap-1">
-                {keys.map((k) => (
-                  <Kbd key={k}>{k}</Kbd>
-                ))}
-              </dd>
-            </div>
-          ))}
-        </dl>
-      </div>
-    </div>
+    <Dialog open onClose={onClose} title="Keyboard shortcuts">
+      <dl className="divide-y divide-line text-[13px]">
+        {rows.map(([label, keys]) => (
+          <div key={label} className="flex items-center justify-between py-1.5">
+            <dt className="text-ink-2">{label}</dt>
+            <dd className="flex gap-1">
+              {keys.map((k) => (
+                <Kbd key={k}>{k}</Kbd>
+              ))}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </Dialog>
   );
 }
 
@@ -268,10 +244,12 @@ export function Layout() {
   const section = loc.pathname.split("/")[1];
 
   useEffect(() => {
-    scroller.current?.scrollTo({ top: 0 });
+    if (scroller.current) scroller.current.scrollTop = 0;
   }, [section]);
 
   const go = Object.fromEntries(NAV.flatMap((g) => g.items).map((i) => [i.key.toLowerCase(), () => nav(i.to)]));
+  const { mine, count } = useWaiting();
+  useWaitingTitle(mine.length ? count : "");
   useShortcuts({ onPalette: () => setPalette((p) => !p), onHelp: () => setHelp(true), go });
 
   const chrome = useMemo(

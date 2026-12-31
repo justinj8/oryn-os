@@ -1,14 +1,16 @@
 """Operator features: period comparison, re-running a run, the activity feed and system status."""
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+import pytest
 from sqlalchemy import select
 
 from oryn.core.db import owner_session
 from oryn.core.tenancy import Role
-from oryn.models import Approval, ApprovalStatus, AuditLog, Event, Outcome, OutcomeType, Run, RunStatus
+from oryn.models import Approval, ApprovalStatus, AuditLog, Event, Outcome, OutcomeType, Run, RunStatus, User
 from tests.factories import auth_headers, make_member
 from tests.orchestration.wf_helpers import GOLDEN, LEAD, worker
 from tests.workflow_factory import make_workflow
@@ -101,6 +103,7 @@ async def test_rerun_starts_only_the_same_workflow_from_the_original_event(api, 
         assert r.status_code == 202, r.text
         new_ids = r.json()["run_ids"]
         assert len(new_ids) == 1
+        assert r.json()["listening"] == 1  # only the run's own workflow counts, not the other listener
         async with owner_session() as s:
             new = await s.get(Run, uuid.UUID(new_ids[0]))
             event = await s.get(Event, new.trigger_event_id)
@@ -125,6 +128,62 @@ async def test_rerun_is_idempotent_per_key(api, tenant, temporal_env, acts) -> N
         first = (await api.post(f"/api/runs/{rid}/rerun", headers=h)).json()["run_ids"]
         second = (await api.post(f"/api/runs/{rid}/rerun", headers=h)).json()["run_ids"]
         assert first == second and len(first) == 1
+
+
+async def _scheduled(api, tenant, acts, h: dict) -> tuple[str, str]:
+    """A schedule that asks an admin before each run, and a run of it that ended."""
+    wf = await make_workflow(tenant, GOLDEN)
+    body = {
+        "name": "Weekly price email",
+        "workflow_id": str(wf),
+        "payload": LEAD,
+        "cadence": {"kind": "daily", "times": ["09:00"]},
+        "require_approval": True,
+        "approval_role": "admin",
+    }
+    r = await api.post("/api/schedules", json=body, headers=h)
+    assert r.status_code == 201, r.text
+    sid = r.json()["id"]
+    rid = (await api.post(f"/api/schedules/{sid}/run-now", headers=h)).json()["run_id"]
+    async with owner_session() as s:
+        run = await s.get(Run, uuid.UUID(rid))
+        run.status, run.ended_at = RunStatus.failed, datetime.now(UTC)
+    return sid, rid
+
+
+async def test_running_a_scheduled_run_again_asks_again(api, tenant, temporal_env, acts) -> None:
+    op, admin = await make_member(tenant, Role.operator), await make_member(tenant, Role.admin)
+    _, rid = await _scheduled(api, tenant, acts, auth_headers(admin, tenant))
+    h = {**auth_headers(op, tenant), "Idempotency-Key": "click-1"}
+    clicks = await asyncio.gather(*(api.post(f"/api/runs/{rid}/rerun", headers=h) for _ in range(2)))
+    assert [r.status_code for r in clicks] == [202, 202], [r.text for r in clicks]
+    assert clicks[0].json()["run_ids"] == clicks[1].json()["run_ids"]
+    assert sorted(r.json()["created"] for r in clicks) == [False, True]
+    async with worker(temporal_env.client, acts):
+        waiting = await _until_asked(tenant)
+        assert "Go ahead with the scheduled" in waiting.description and waiting.min_role == Role.admin
+        await api.post(f"/api/runs/{waiting.run_id}/cancel", headers=auth_headers(admin, tenant))
+
+
+async def _until_asked(tenant) -> Approval:
+    for _ in range(100):
+        async with owner_session() as s:
+            q = select(Approval).join(Run).where(Approval.tenant_id == tenant.id, Run.title.like("Weekly%"))
+            for a in (await s.execute(q.where(Run.started_by_user_id.is_not(None), Run.status != "failed"))).scalars():
+                return a
+        await asyncio.sleep(0.1)
+    raise AssertionError("nobody was asked")
+
+
+async def test_a_run_whose_schedule_is_gone_cannot_be_run_again(api, tenant, temporal_env, acts) -> None:
+    h = auth_headers(await make_member(tenant, Role.admin), tenant)
+    sid, rid = await _scheduled(api, tenant, acts, h)
+    assert (await api.get(f"/api/runs/{rid}", headers=h)).json()["rerunnable"] is True
+    assert (await api.delete(f"/api/schedules/{sid}", headers=h)).status_code == 204
+    assert (await api.get(f"/api/runs/{rid}", headers=h)).json()["rerunnable"] is False
+    assert (await api.get("/api/runs", headers=h)).json()["items"][0]["rerunnable"] is False
+    r = await api.post(f"/api/runs/{rid}/rerun", headers=h)
+    assert r.status_code == 409 and "schedule" in r.json()["detail"]
 
 
 async def test_rerun_refuses_runs_still_in_flight(api, tenant) -> None:
@@ -190,6 +249,90 @@ async def test_activity_lists_what_needs_attention_newest_first(api, tenant) -> 
     assert times == sorted(times, reverse=True)
 
 
+async def test_activity_opens_the_request_itself_and_says_who_decided(api, tenant) -> None:
+    run = await _run(tenant, title="Ticket for Ann", status=RunStatus.waiting_approval)
+    maria = await make_member(tenant, Role.admin, email="maria@acme.test")
+    now = datetime.now(UTC)
+    shared = {"tenant_id": tenant.id, "run_id": run, "action_args": {}, "risk_reasons": [], "min_role": Role.operator}
+    async with owner_session() as s:
+        (await s.get(User, maria.id)).name = "Maria Lopez"
+        waiting = Approval(
+            **shared, step_id="a", description="Refund", idempotency_key="a", status="pending", requested_at=now
+        )
+        s.add(waiting)
+        s.add(
+            Approval(
+                **shared,
+                step_id="b",
+                description="Discount",
+                idempotency_key="b",
+                status="rejected",
+                requested_at=now - timedelta(minutes=5),
+                decided_at=now - timedelta(minutes=4),
+                decided_by=maria.id,
+                comment="Too much",
+            )
+        )
+        s.add(
+            Approval(
+                **shared,
+                step_id="c",
+                description="Credit",
+                idempotency_key="c",
+                status="rejected",
+                requested_at=now - timedelta(minutes=9),
+                decided_at=now - timedelta(minutes=8),
+                comment="no decision within the time limit",
+            )
+        )
+        await s.flush()
+        href = f"/approvals/{waiting.id}"
+    items = (await api.get("/api/activity", headers=auth_headers(maria, tenant))).json()
+    by = {(i["kind"], i["title"]): i for i in items}
+    assert by[("approval_requested", "Refund")]["href"] == href
+    assert by[("approval_decided", "Rejected: Discount")]["detail"] == "Maria Lopez: Too much"
+    assert by[("approval_decided", "Rejected: Credit")]["detail"] == "Nobody decided in time"
+
+
+@pytest.mark.parametrize(
+    ("kind", "status", "response", "said"),
+    [
+        ("action", "approved", None, "Approved"),
+        ("customer", "approved", {"choice": "hand_back"}, "Handed back"),
+        ("customer", "approved", {"choice": "done"}, "Closed"),
+        ("customer", "cancelled", None, "Closed"),
+        ("question", "approved", {"answer": "INV-1003"}, "Answered"),
+        ("question", "rejected", None, "Not answered"),
+        ("failure", "approved", {"choice": "skip"}, "Skipped"),
+        ("failure", "rejected", None, "Stopped"),
+        ("budget", "approved", None, "More allowed"),
+    ],
+)
+async def test_activity_says_what_was_done_with_each_kind_of_request(api, tenant, kind, status, response, said) -> None:
+    run, person = await _run(tenant), await make_member(tenant, Role.admin)
+    async with owner_session() as s:
+        s.add(
+            Approval(
+                tenant_id=tenant.id,
+                run_id=run,
+                step_id="a",
+                kind=kind,
+                description="It",
+                idempotency_key="a",
+                action_args={},
+                risk_reasons=[],
+                min_role=Role.operator,
+                status=status,
+                response=response,
+                requested_at=datetime.now(UTC),
+                decided_at=datetime.now(UTC),
+                decided_by=person.id,
+            )
+        )
+    items = (await api.get("/api/activity", headers=auth_headers(person, tenant))).json()
+    assert [i["title"] for i in items if i["kind"] == "approval_decided"] == [f"{said}: It"]
+
+
 async def test_activity_is_paged_by_time(api, tenant) -> None:
     for i in range(5):
         await _run(tenant, title=f"fail {i}", status=RunStatus.failed, days_ago=0.01 * (i + 1))
@@ -213,6 +356,26 @@ async def test_system_status_checks_every_dependency(api, tenant, temporal_env, 
     assert checks["Database"]["ok"] and checks["Redis"]["ok"] and checks["Temporal"]["ok"]
     assert all(isinstance(c["latency_ms"], (int, float)) for c in body["checks"])
     assert body["ok"] is all(c["ok"] for c in body["checks"])
+
+
+async def test_system_status_answers_when_temporal_is_down(tenant, monkeypatch) -> None:
+    from httpx import ASGITransport, AsyncClient
+
+    from oryn.api.app import create_app
+
+    async def refused(*_: object, **__: object) -> None:
+        raise RuntimeError("Failed client connect: tcp connect error: Connection refused (os error 111)")
+
+    monkeypatch.setattr("oryn.orchestration.client._client", None)
+    monkeypatch.setattr("oryn.orchestration.client.Client.connect", refused)
+    viewer = await make_member(tenant, Role.viewer)
+    async with AsyncClient(transport=ASGITransport(app=create_app()), base_url="http://t") as api:
+        r = await api.get("/api/system/status", headers=auth_headers(viewer, tenant))
+    assert r.status_code == 200, r.text
+    checks = {c["name"]: c for c in r.json()["checks"]}
+    assert r.json()["ok"] is False and checks["Database"]["ok"] and checks["Redis"]["ok"]
+    assert not checks["Temporal"]["ok"] and not checks["Workers"]["ok"]
+    assert "tcp connect" not in r.text and "Runs can't start" in checks["Temporal"]["detail"]
 
 
 async def test_runs_say_whether_they_can_be_rerun(api, tenant) -> None:

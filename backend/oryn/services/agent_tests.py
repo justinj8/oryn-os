@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio.client import Client
 
@@ -20,6 +20,8 @@ from oryn.workflows.dsl import AgentStep, Trigger, WorkflowDefinition
 
 PRACTICE = "practice"
 LIVE = (RunStatus.running, RunStatus.waiting_approval)
+# A run that broke shows nothing about the agent: "never sends a text" would hold for one that did nothing at all.
+BROKEN = {RunStatus.failed: "The run failed", RunStatus.cancelled: "The run was cancelled"}
 
 
 def practice_run(
@@ -70,6 +72,10 @@ async def start(client: Client, inputs: list[RunInput], task_queue: str) -> None
         )
 
 
+async def latest_version(s: AsyncSession, agent_id: uuid.UUID) -> int | None:
+    return await s.scalar(select(func.max(AgentVersion.version)).where(AgentVersion.agent_id == agent_id))
+
+
 async def run_suite(
     s: AsyncSession,
     agent: Agent,
@@ -77,16 +83,11 @@ async def run_suite(
     user_id: uuid.UUID | None,
     overrides: dict[str, Any] | None = None,
 ) -> tuple[AgentTestSuite, list[RunInput]]:
-    version = (
-        await s.execute(
-            select(AgentVersion.version).where(AgentVersion.agent_id == agent.id).order_by(AgentVersion.version.desc())
-        )
-    ).scalar()
     suite = AgentTestSuite(
         tenant_id=agent.tenant_id,
         agent_id=agent.id,
         draft=bool(overrides),
-        version=None if overrides else version,
+        version=None if overrides else await latest_version(s, agent.id),
         started_by=user_id,
     )
     s.add(suite)
@@ -141,6 +142,11 @@ async def refresh(s: AsyncSession, results: list[AgentTestResult]) -> None:
             r.status, r.summary = "error", "The practice run for this test is gone."
             continue
         if run.status in LIVE:
+            continue
+        if run.status in BROKEN:
+            why = run.error or run.outcome_summary
+            r.status, r.summary = "error", f"{BROKEN[run.status]}{f': {why}' if why else '.'}"
+            r.cost_usd = Decimal(run.total_cost_usd or 0)
             continue
         trace = await trace_of(s, run)
         expectations = [Expectation.model_validate(e) for e in (tests[r.test_id].expectations or [])]

@@ -1,7 +1,7 @@
 """Inputs, outputs and graph state for one agent step. All Temporal-serializable (pydantic)."""
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Literal, TypedDict
 
@@ -46,6 +46,7 @@ class PendingAction(BaseModel):
     kind: PendingKind = "action"
     question: str | None = None
     options: list[str] = []
+    note: str | None = None  # what the agent wrote next to the call, for the person deciding
 
 
 class BudgetUsage(BaseModel):
@@ -94,6 +95,8 @@ class AgentStepInput(BaseModel):
     inbound_message: str | None = None
     conversation_id: uuid.UUID | None = None
     channel: str | None = None
+    # The request a person has just settled by handing the chat back: this step is the one that acts on their note.
+    handed_back: uuid.UUID | None = None
     time_offset_seconds: float = 0
     # How many times a person allowed this step to go past its caps (each one adds the caps again).
     budget_extensions: int = 0
@@ -102,11 +105,14 @@ class AgentStepInput(BaseModel):
     model: str | None = None  # a workflow step's or scheduled task's model, over the agent's own
     # A practice run: reads are real, anything with a side effect is simulated, nobody is asked.
     practice: bool = False
+    # Practice only: what the person who would have been asked says to an action that needs approval.
+    if_asked: Literal["approve", "decline"] = "approve"
     # Practice only: unsaved settings to try in place of the agent's saved ones (never written back).
     agent_overrides: dict[str, Any] | None = None
 
 
-Status = Literal["finished", "handoff", "pending_action", "escalated", "failed", "over_budget"]
+# paused: someone paused the agent. What this step was given is on its thread, so calling it again carries on.
+Status = Literal["finished", "handoff", "pending_action", "escalated", "failed", "over_budget", "paused"]
 
 
 class AgentStepOutput(BaseModel):
@@ -155,11 +161,13 @@ class StepScope:
     max_tokens: int
     max_cost: Decimal
     agent_span: uuid.UUID
-    # Caps measure from here: 0 for a workflow step (including after an approval resume), the thread's
-    # running totals for a new conversation turn, so caps apply per turn rather than per conversation.
+    # Caps measure from here: 0 for a workflow step, the thread's totals when the turn began for a
+    # conversation (approval resumes included), so caps apply per turn rather than per conversation.
     base_iterations: int = 0
     base_tokens: int = 0
     base_cost: Decimal = Decimal(0)
     budget_multiplier: int = 1  # 1 + the budget extensions a person granted
     # Who it can hand off to (key -> name), or None to not check.
     teammates: dict[str, str] | None = None
+    # The conversations of earlier attempts at this step (a failure policy starts a fresh one each time).
+    earlier_attempts: list[list[ChatMessage]] = field(default_factory=list)

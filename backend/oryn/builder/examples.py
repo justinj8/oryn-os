@@ -11,7 +11,7 @@ EXAMPLES = [
     "Every Monday, have the reporting agent send the weekly KPI report to the owner.",
     "When a new message is received, have the scheduling agent book a cleaning appointment. Wait 1 day, then send "
     "them an appointment reminder.",
-    "When a new lead arrives, if the budget is over $10,000, get an owner's approval, otherwise have the sales agent "
+    "When a new lead arrives, if the budget is over $10,000, get an owner's approval. Then have the sales agent "
     "qualify the lead and propose a quote.",
     "When a new lead arrives, have the sales agent qualify the lead and propose a quote. If it fails, try again once, "
     "then ask a manager. Spend at most $1 per run.",

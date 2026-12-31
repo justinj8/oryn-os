@@ -12,14 +12,15 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 
 from oryn.api.deps import TenantContext, require_role
 from oryn.core.audit import record_audit
 from oryn.core.db import tenant_session
 from oryn.core.tenancy import Role
-from oryn.models import Approval, ApprovalStatus, Run, RunStatus, SbCalendarEvent, Schedule
+from oryn.models import Approval, ApprovalStatus, Run, RunStatus, SbCalendarEvent, Schedule, Workflow
 from oryn.scheduling.cadence import CadenceError, zone
+from oryn.services import agents
 from oryn.services import schedules as svc
 
 router = APIRouter(prefix="/api/calendar", tags=["calendar"])
@@ -108,14 +109,24 @@ async def calendar(
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from e
 
         if "scheduled" in wanted and end > now:
-            for sched in (await s.execute(select(Schedule).where(Schedule.enabled.is_(True)))).scalars():
+            on = and_(Workflow.enabled.is_(True), Workflow.archived_at.is_(None))
+            due = (
+                select(Schedule)
+                .outerjoin(Workflow, Workflow.id == Schedule.workflow_id)
+                .where(Schedule.enabled.is_(True), or_(Schedule.workflow_id.is_(None), on))
+            )
+            paused = await agents.paused_users(s)
+            for sched in (await s.execute(due)).scalars():
+                about = svc.describe_schedule(sched)
+                if names := paused.get(sched.workflow_id or sched.id):
+                    about += f" · {' and '.join(names)} {'is' if len(names) == 1 else 'are'} paused"
                 for at, skipped in svc.upcoming(sched, max(start, now), end, limit=200, now=now):
                     items.append(
                         CalendarItem(
                             id=f"scheduled:{sched.id}:{at.isoformat()}",
                             kind="scheduled",
                             title=sched.name,
-                            subtitle=svc.describe_schedule(sched),
+                            subtitle=about,
                             starts_at=at,
                             status="skipped" if skipped else "upcoming",
                             href=f"/schedules/{sched.id}",
@@ -205,7 +216,7 @@ async def calendar(
                 func.count(),
                 func.count().filter(Run.status.in_([RunStatus.failed, RunStatus.escalated])),
             )
-            .where(Run.started_at >= start, Run.started_at < end)
+            .where(Run.started_at >= start, Run.started_at < end, Run.kind != "practice")
             .group_by(local_day)
             .order_by(local_day)
         )

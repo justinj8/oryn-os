@@ -131,6 +131,17 @@ test("a template or a copy fills the form, and a taken key blocks creating", asy
   expect(screen.getByRole("button", { name: "Create agent" })).toBeDisabled();
 });
 
+test("a copy says which agent it came from, so it starts with the same lessons", async () => {
+  signInAs("admin");
+  const spy = respond((url) => common(url));
+  renderWithApp(<Routes><Route path="/agents/new" element={<AgentNew />} /></Routes>, "/agents/new");
+  await act(() => userEvent.click(screen.getByRole("radio", { name: "Copy an agent" })));
+  await screen.findByRole("option", { name: "Sales" });
+  await act(() => userEvent.selectOptions(screen.getByLabelText("Agent to copy"), "a1"));
+  await act(() => userEvent.click(screen.getByRole("button", { name: "Create agent" })));
+  await waitFor(() => expect(sent(spy, "POST", "/api/agents")[0]).toMatchObject({ copied_from: "a1", note: "Copied from Sales" }));
+});
+
 test("an agent's page shows its scorecard, history and users, and a practice run shows what it would do", async () => {
   signInAs("admin");
   let polls = 0;
@@ -148,7 +159,7 @@ test("an agent's page shows its scorecard, history and users, and a practice run
     if (url.pathname === "/api/runs/r1/spans")
       return [
         { id: "s1", kind: "tool_call", name: "crm.find_contact", status: "ok", output: { contact: {} } },
-        { id: "s2", kind: "decision", name: "practice: would ask an operator to approve crm.apply_discount (discount 15% exceeds 10% policy)", status: "ok", output: {} },
+        { id: "s2", kind: "decision", name: "practice: would ask an operator to approve crm.apply_discount (a discount of 15% is over the 10% limit)", status: "ok", output: {} },
         { id: "s3", kind: "tool_call", name: "calendar.book", status: "ok", output: { practice: true, performed: false } },
       ];
     return common(url);

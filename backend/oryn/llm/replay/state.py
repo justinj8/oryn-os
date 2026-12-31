@@ -1,9 +1,19 @@
 import json
 import random
+import re
 from dataclasses import dataclass, field
+from datetime import date, datetime
 from typing import Any
 
 from oryn.llm.types import ChatMessage, ReplayContext, ToolCall
+
+# How often a tool may fail in a turn before the agent gives up (2 unless listed). Losing a slot to
+# someone else isn't a fault: there are other times to offer.
+TRIES = {"calendar.book": 3}
+
+
+def from_the_team(m: ChatMessage) -> bool:
+    return m.role == "user" and m.content.startswith("<team_update>")
 
 
 @dataclass
@@ -63,6 +73,13 @@ class ReplayState:
     def bb(self) -> dict[str, Any]:
         return self.ctx.blackboard
 
+    @property
+    def today(self) -> date | None:
+        """The day it is where the business is, as the agent was told it."""
+        told = next((m.now for m in reversed(self.messages) if m.now), "")
+        found = re.search(r"\d+ [A-Z][a-z]+ \d{4}", told)
+        return datetime.strptime(found[0], "%d %B %Y").date() if found else None
+
     def last(self, tool: str, turn_only: bool = True) -> Call | None:
         for c in reversed(self.turn_calls if turn_only else self.calls):
             if c.name == tool:
@@ -78,7 +95,8 @@ class ReplayState:
         return self.last(tool, turn_only) is not None
 
     def user_texts(self) -> list[str]:
-        return [m.content for m in self.messages if m.role == "user"]
+        """What the customer said (or, in a workflow, the task). What the team said to the agent isn't theirs."""
+        return [m.content for m in self.messages if m.role == "user" and not from_the_team(m)]
 
     def last_user(self) -> str:
         texts = self.user_texts()
@@ -88,12 +106,12 @@ class ReplayState:
         return "\n".join(self.user_texts())
 
     def repeated_failure(self) -> str | None:
-        """A tool that has failed twice in this turn → the agent should stop and escalate."""
+        """A tool that keeps failing in this turn → the agent should stop and escalate."""
         failures: dict[str, int] = {}
         for c in self.turn_calls:
             if c.result is not None and "error" in c.result:
                 failures[c.name] = failures.get(c.name, 0) + 1
-                if failures[c.name] >= 2:
+                if failures[c.name] >= TRIES.get(c.name, 2):
                     return c.name
         return None
 

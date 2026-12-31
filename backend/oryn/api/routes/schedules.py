@@ -3,7 +3,7 @@
 import contextlib
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, Field
@@ -15,11 +15,25 @@ from oryn.core.audit import record_audit
 from oryn.core.db import tenant_session
 from oryn.core.tenancy import Role
 from oryn.models import Agent, Schedule, Workflow
-from oryn.orchestration.client import get_task_queue, temporal_client
+from oryn.orchestration.client import temporal_client
 from oryn.scheduling.cadence import Cadence, CadenceError, describe, occurrences, validate
 from oryn.services import schedules as svc
+from oryn.services.inputs import Moment
 
 router = APIRouter(prefix="/api/schedules", tags=["schedules"])
+
+WorkflowState = Literal["on", "off", "archived"]
+# Why "Run now" started nothing, in words.
+NOT_STARTED = {
+    "off": "its workflow is off; turn the workflow on first",
+    "archived": "its workflow is archived; bring the workflow back first",
+}
+
+
+def workflow_state(wf: Workflow | None) -> WorkflowState | None:
+    if wf is None:
+        return None
+    return "archived" if wf.archived_at is not None else "on" if wf.enabled else "off"
 
 
 class ScheduleOut(BaseModel):
@@ -29,6 +43,7 @@ class ScheduleOut(BaseModel):
     target: str
     workflow_id: uuid.UUID | None
     workflow_name: str | None = None
+    workflow_state: WorkflowState | None = None  # nothing runs unless it is on; none for an agent's task
     payload: dict[str, Any]
     agent_role: str | None
     goal: str | None
@@ -54,15 +69,19 @@ class ScheduleOut(BaseModel):
     created_at: datetime
 
     @classmethod
-    def of(cls, s: Schedule, workflow_name: str | None, now: datetime) -> "ScheduleOut":
-        nxt = [t for t, skipped in svc.upcoming(s, now, now + timedelta(days=366), limit=12) if not skipped][:3]
+    def of(cls, s: Schedule, wf: Workflow | None, now: datetime) -> "ScheduleOut":
+        state = workflow_state(wf)
+        nxt: list[datetime] = []
+        if s.enabled and state in (None, "on"):
+            nxt = [t for t, skipped in svc.upcoming(s, now, now + timedelta(days=366), limit=12) if not skipped][:3]
         return cls(
             id=s.id,
             name=s.name,
             enabled=s.enabled,
             target=s.target,
             workflow_id=s.workflow_id,
-            workflow_name=workflow_name,
+            workflow_name=wf.name if wf else None,
+            workflow_state=state,
             payload=s.payload or {},
             agent_role=s.agent_role,
             goal=s.goal,
@@ -84,7 +103,7 @@ class ScheduleOut(BaseModel):
             last_fired_at=s.last_fired_at,
             last_run_id=s.last_run_id,
             last_outcome=s.last_outcome,
-            next_runs=nxt if s.enabled else [],
+            next_runs=nxt,
             created_at=s.created_at,
         )
 
@@ -100,9 +119,9 @@ class SchedulePatch(BaseModel):
     on_failure: dict[str, Any] | None = None
     cadence: Cadence | None = None
     timezone: str | None = None
-    starts_at: datetime | None = None
-    ends_at: datetime | None = None
-    max_runs: int | None = Field(None, ge=1)
+    starts_at: Moment | None = None
+    ends_at: Moment | None = None
+    max_runs: int | None = Field(None, ge=1, le=1_000_000)
     overlap: str | None = None
     catch_up: bool | None = None
     jitter_seconds: int | None = Field(None, ge=0, le=3600)
@@ -113,8 +132,8 @@ class SchedulePatch(BaseModel):
 class PreviewIn(BaseModel):
     cadence: Cadence
     timezone: str = "UTC"
-    starts_at: datetime | None = None
-    ends_at: datetime | None = None
+    starts_at: Moment | None = None
+    ends_at: Moment | None = None
     count: int = Field(5, ge=1, le=20)
 
 
@@ -125,7 +144,7 @@ class PreviewOut(BaseModel):
 
 
 class SkipIn(BaseModel):
-    occurrence: datetime
+    occurrence: Moment
     skip: bool = True
 
 
@@ -148,16 +167,20 @@ async def _get(s, schedule_id: uuid.UUID) -> Schedule:
 async def _out(s, sched: Schedule) -> ScheduleOut:
     wf = await s.get(Workflow, sched.workflow_id) if sched.workflow_id else None
     await s.refresh(sched)
-    return ScheduleOut.of(sched, wf.name if wf else None, datetime.now(UTC))
+    return ScheduleOut.of(sched, wf, datetime.now(UTC))
 
 
 @router.get("", response_model=list[ScheduleOut])
 async def list_schedules(ctx: TenantContext = Depends(require_role(Role.viewer))) -> list[ScheduleOut]:
     now = datetime.now(UTC)
     async with tenant_session(ctx.tenant_id) as s:
-        names = dict((await s.execute(select(Workflow.id, Workflow.name))).all())
-        rows = (await s.execute(select(Schedule).order_by(Schedule.name))).scalars().all()
-        return [ScheduleOut.of(r, names.get(r.workflow_id) if r.workflow_id else None, now) for r in rows]
+        rows = await s.execute(
+            select(Schedule, Workflow)
+            .outerjoin(Workflow, Workflow.id == Schedule.workflow_id)
+            .where(Workflow.archived_at.is_(None))  # put away with its workflow, and back when it comes back
+            .order_by(Schedule.name)
+        )
+        return [ScheduleOut.of(sched, wf, now) for sched, wf in rows.tuples()]
 
 
 class DefaultsOut(BaseModel):
@@ -272,6 +295,7 @@ async def update_schedule(
         if spec.enabled and (errors := svc.validation_errors(spec, spec.timezone or sched.timezone, datetime.now(UTC))):
             raise _unprocessable(errors)
         before = {k: str(getattr(sched, k)) for k in changes}
+        moved = (spec.cadence, spec.timezone) != (current.cadence, current.timezone)
         for k in changes:
             value = getattr(spec, k)
             if k == "cadence":
@@ -279,7 +303,7 @@ async def update_schedule(
             elif k == "on_failure":
                 value = spec.on_failure.model_dump(mode="json") if spec.on_failure else None
             setattr(sched, k, value)
-        if "cadence" in changes or "timezone" in changes:
+        if moved:
             sched.skip_occurrences = []  # skipped instants belong to the old cadence
         sched.generation += 1
         await record_audit(
@@ -289,6 +313,42 @@ async def update_schedule(
         out = await _out(s, sched)
     await svc.sync(client, sched)
     return out
+
+
+async def _set_enabled(ctx: TenantContext, client: Client, schedule_id: uuid.UUID, enabled: bool) -> ScheduleOut:
+    async with tenant_session(ctx.tenant_id) as s:
+        sched = await _get(s, schedule_id)
+        if sched.enabled is enabled:
+            return await _out(s, sched)
+        sched.enabled = enabled
+        sched.generation += 1
+        if enabled and svc.plan(sched, sched.generation, datetime.now(UTC))[0] == "finished":
+            raise _unprocessable(["this schedule has no runs left; change when it runs before resuming it"])
+        await record_audit(s, ctx, f"schedule.{'resumed' if enabled else 'paused'}", "schedule", sched.id)
+        await s.flush()
+        out = await _out(s, sched)
+    await svc.sync(client, sched)
+    return out
+
+
+@router.post("/{schedule_id}/pause", response_model=ScheduleOut)
+async def pause_schedule(
+    schedule_id: uuid.UUID,
+    ctx: TenantContext = Depends(require_role(Role.operator)),
+    client: Client = Depends(temporal_client),
+) -> ScheduleOut:
+    """Stop starting runs until it is resumed. Runs already going carry on."""
+    return await _set_enabled(ctx, client, schedule_id, False)
+
+
+@router.post("/{schedule_id}/resume", response_model=ScheduleOut)
+async def resume_schedule(
+    schedule_id: uuid.UUID,
+    ctx: TenantContext = Depends(require_role(Role.operator)),
+    client: Client = Depends(temporal_client),
+) -> ScheduleOut:
+    """Start again from the next time it is due. Runs missed while it was paused are not made up."""
+    return await _set_enabled(ctx, client, schedule_id, True)
 
 
 @router.delete("/{schedule_id}", status_code=204)
@@ -346,18 +406,15 @@ async def run_now(
     client: Client = Depends(temporal_client),
 ) -> RunNowOut:
     """Run the task once, now, outside its cadence. Doesn't count toward max runs."""
-    from oryn.orchestration.run_workflow import OrynRunWorkflow
-
+    ran = await svc.run_now(client, ctx.tenant_id, schedule_id, ctx.user_id)
     async with tenant_session(ctx.tenant_id) as s:
         sched = await _get(s, schedule_id)
-        prepared = await svc.prepare_run(s, sched, datetime.now(UTC), manual=True, started_by=ctx.user_id)
+        if ran is None:
+            wf = await s.get(Workflow, sched.workflow_id) if sched.workflow_id else None
+            why = NOT_STARTED.get(workflow_state(wf) or "", "what it runs no longer exists")
+            raise HTTPException(status.HTTP_409_CONFLICT, f"couldn't start it: {why}")
         await record_audit(s, ctx, "schedule.run_now", "schedule", sched.id)
-    if prepared.run_input is None or prepared.workflow_id is None:
-        raise HTTPException(status.HTTP_409_CONFLICT, f"couldn't start it: {prepared.outcome.replace('_', ' ')}")
-    await client.start_workflow(
-        OrynRunWorkflow.run, prepared.run_input, id=prepared.workflow_id, task_queue=get_task_queue()
-    )
-    return RunNowOut(run_id=prepared.run_input.run_id, outcome=prepared.outcome)
+    return RunNowOut(run_id=ran[0].id, outcome="started")
 
 
 __all__ = ["CadenceError", "router"]
